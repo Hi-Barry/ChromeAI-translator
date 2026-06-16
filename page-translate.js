@@ -362,12 +362,14 @@
     // 译文隐藏 → 显示（零 API 调用）
     if (translationsHidden) {
       showTranslations();
+      updateFABState();
       return;
     }
 
     // 译文存在 → 隐藏（零 API 调用）
     if (hasExistingTranslation()) {
       hideTranslations();
+      updateFABState();
       return;
     }
 
@@ -399,6 +401,7 @@
       showToast(err.message || '翻译失败');
     } finally {
       isTranslating = false;
+      updateFABState();
     }
   }
 
@@ -442,13 +445,20 @@
     }, 5000);
   }
 
-  // ==================== FAB + 菜单 UI ====================
+  // ==================== FAB 按钮（译 ↔ 原切换） ====================
 
-  var fabMenu = null;
+  function updateFABState() {
+    var fab = document.querySelector('.ai-translate-fab');
+    if (!fab) return;
+    if (hasExistingTranslation() && !translationsHidden) {
+      fab.textContent = '原';
+      fab.setAttribute('title', '查看原文');
+    } else {
+      fab.textContent = '译';
+      fab.setAttribute('title', '双语翻译');
+    }
+  }
 
-  /**
-   * 创建 FAB 悬浮按钮
-   */
   function createFAB() {
     var existingFab = document.querySelector('.ai-translate-fab');
     if (existingFab) return;
@@ -456,102 +466,15 @@
     var fab = document.createElement('div');
     fab.className = 'ai-translate-fab';
     fab.textContent = '译';
-    fab.setAttribute('title', '全文翻译');
+    fab.setAttribute('title', '双语翻译');
 
     fab.addEventListener('click', function (e) {
       e.stopPropagation();
-      toggleMenu();
+      toggleTranslate();
     });
 
     document.body.appendChild(fab);
     console.log(LOG_PREFIX, 'FAB created');
-  }
-
-  function toggleMenu() {
-    if (fabMenu) {
-      removeMenu();
-      return;
-    }
-    createMenu();
-  }
-
-  function removeMenu() {
-    if (fabMenu) {
-      fabMenu.remove();
-      fabMenu = null;
-    }
-  }
-
-  function createMenu() {
-    removeMenu();
-
-    var menu = document.createElement('div');
-    menu.className = 'ai-translate-menu';
-    fabMenu = menu;
-
-    var translateLabel = translationsHidden ? '🌐 显示译文' :
-      (hasExistingTranslation() ? '👁️ 隐藏译文' : '🌐 双语翻译');
-    var revertLabel = hasExistingTranslation() ? '🗑️ 清除缓存' : '↩️ 还原原文';
-
-    menu.innerHTML =
-      '<button class="ai-translate-menu-btn" data-action="translate">' + translateLabel + '</button>' +
-      '<button class="ai-translate-menu-btn" data-action="revert">' + revertLabel + '</button>' +
-      '<button class="ai-translate-menu-btn" data-action="close">✕ 关闭</button>';
-
-    menu.addEventListener('click', function (e) {
-      var btn = e.target.closest('.ai-translate-menu-btn');
-      if (!btn) return;
-      var action = btn.getAttribute('data-action');
-      handleMenuAction(action, btn);
-    });
-
-    // 点击菜单外关闭
-    setTimeout(function () {
-      document.addEventListener('click', handleOutsideMenuClick);
-    }, 0);
-
-    var fab = document.querySelector('.ai-translate-fab');
-    if (fab && fab.parentNode) {
-      fab.parentNode.insertBefore(menu, fab.nextSibling);
-    } else {
-      document.body.appendChild(menu);
-    }
-  }
-
-  function handleOutsideMenuClick(e) {
-    if (!fabMenu) {
-      document.removeEventListener('click', handleOutsideMenuClick);
-      return;
-    }
-    if (!fabMenu.contains(e.target) && !e.target.closest('.ai-translate-fab')) {
-      removeMenu();
-      document.removeEventListener('click', handleOutsideMenuClick);
-    }
-  }
-
-  function handleMenuAction(action, btn) {
-    switch (action) {
-      case 'translate':
-        btn.disabled = true;
-        if (!translationsHidden && !hasExistingTranslation()) {
-          btn.textContent = '⏳ 翻译中...';
-          btn.classList.add('is-busy');
-        }
-        toggleTranslate().finally(function () {
-          btn.disabled = false;
-          btn.classList.remove('is-busy');
-          btn.classList.remove('is-done');
-          removeMenu();
-        });
-        break;
-      case 'revert':
-        revertAll();
-        removeMenu();
-        break;
-      case 'close':
-        removeMenu();
-        break;
-    }
   }
 
   // ==================== 消息监听 ====================
@@ -563,6 +486,12 @@
       }).catch(function (err) {
         sendResponse({ success: false, error: err.message });
       });
+      return true;
+    }
+    if (request.action === 'clear-page-translate-cache') {
+      revertAll();
+      updateFABState();
+      sendResponse({ success: true });
       return true;
     }
     return false;

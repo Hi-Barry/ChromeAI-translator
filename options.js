@@ -21,6 +21,7 @@ const elements = {
   popupBorderWidth: document.getElementById('popupBorderWidth'),
   popupBorderWidthValue: document.getElementById('popupBorderWidthValue'),
   showPageTranslateFab: document.getElementById('showPageTranslateFab'),
+  clearFabCacheBtn: document.getElementById('clearFabCacheBtn'),
   testBtn: document.getElementById('testBtn'),
   saveBtn: document.getElementById('saveBtn'),
   resetBtn: document.getElementById('resetBtn'),
@@ -363,11 +364,37 @@ function updateModeHint(apiKey) {
   }
 }
 
+// ==================== 清除全文翻译缓存 ====================
+
+async function clearFabCache() {
+  elements.clearFabCacheBtn.disabled = true;
+  elements.clearFabCacheBtn.textContent = '⏳ 正在清除...';
+  try {
+    const tabs = await chrome.tabs.query({});
+    let count = 0;
+    for (const tab of tabs) {
+      try {
+        await chrome.tabs.sendMessage(tab.id, { action: 'clear-page-translate-cache' });
+        count++;
+      } catch (e) {
+        // 该标签页未加载内容脚本，跳过
+      }
+    }
+    showStatus(`已清除 ${count} 个标签页的全文翻译缓存`, 'success');
+  } catch (error) {
+    showStatus('清除缓存失败: ' + error.message, 'error');
+  } finally {
+    elements.clearFabCacheBtn.disabled = false;
+    elements.clearFabCacheBtn.textContent = '🗑️ 清除全文翻译缓存';
+  }
+}
+
 // ==================== 事件监听 ====================
 
 elements.saveBtn.addEventListener('click', saveConfig);
 elements.resetBtn.addEventListener('click', resetConfig);
 elements.testBtn.addEventListener('click', testApiConnection);
+elements.clearFabCacheBtn.addEventListener('click', clearFabCache);
 elements.model.addEventListener('change', toggleCustomModelInput);
 
 // 语言包相关事件

@@ -181,7 +181,12 @@
             <input type="checkbox" id="showPageTranslateFab">
             <span>显示全文翻译悬浮按钮</span>
           </label>
-          <p class="help-text">在页面右下角显示「译」悬浮按钮，点击后可对全文进行双语翻译（原文不动，下方追加翻译）</p>
+          <p class="help-text">在页面右下角显示「译」悬浮按钮，点击后可对全文进行双语对照翻译，再次点击切回原文</p>
+        </div>
+
+        <div class="form-group">
+          <button id="clearFabCacheBtn" class="btn btn-test">🗑️ 清除全文翻译缓存</button>
+          <p class="help-text">清除所有标签页中全文翻译的缓存数据（含 IndexedDB 持久化缓存）</p>
         </div>
       </section>
 
