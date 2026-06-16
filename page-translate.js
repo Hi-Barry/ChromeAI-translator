@@ -315,13 +315,9 @@
     div.style.letterSpacing = orig.letterSpacing;
     div.style.wordSpacing = orig.wordSpacing;
 
-    // 限制最大宽度 == 原文宽度，防止撑开布局
-    div.style.maxWidth = blockEl.offsetWidth + 'px';
-    if (orig.boxSizing) div.style.boxSizing = orig.boxSizing;
-
     // 不移除/修改原文和译文的外边距——插入的块级元素自然跟随原文下方，
-    // 让页面自身的 CSS 控制父容器布局。暴力负边距或强制 margin 会破坏
-    // flex/grid 容器等复杂布局（如 GitHub 页面）。
+    // 让页面自身的 CSS 控制父容器布局。暴力负边距或强制 max-width 会破坏
+    // flex/grid 容器和 inline 排版（如 GitHub 页面 offsetWidth 为 1px 导致竖排）。
 
     blockEl.after(div);
   }
