@@ -15,6 +15,10 @@
   var MIN_TEXT_LENGTH = 2;
   var CONCURRENCY_LOCAL = 5;       // LOCAL 模式并发数
   var BATCH_SIZE_REMOTE = 10;      // REMOTE 模式每批段落数
+  // 翻译结果缓存：{原文文本 → 译文文本}，切换显示/隐藏不需重新翻译
+  var translationCache = new Map();
+  // 译文是否处于隐藏状态（DOM 节点保留，仅 display:none）
+  var translationsHidden = false;
 
   // ==================== DOM 引擎 ====================
 
@@ -124,7 +128,13 @@
         await Promise.allSettled(
           batch.map(async function (block) {
             try {
+              var cached = translationCache.get(block.text);
+              if (cached !== undefined) {
+                insertTranslation(block.element, cached);
+                return;
+              }
               var translation = await translateSingle(block.text);
+              translationCache.set(block.text, translation);
               insertTranslation(block.element, translation);
             } catch (err) {
               console.warn(LOG_PREFIX, 'Block translation failed:', err);
@@ -151,6 +161,7 @@
           var parsed = parseBatchResponse(response, rBatch.length);
           for (var p = 0; p < rBatch.length; p++) {
             if (parsed[p]) {
+              translationCache.set(rBatch[p].text, parsed[p]);
               insertTranslation(rBatch[p].element, parsed[p]);
             }
           }
@@ -209,7 +220,31 @@
     for (var j = 0; j < originals.length; j++) {
       originals[j].removeAttribute('data-ai-translated');
     }
+    translationCache.clear();
+    translationsHidden = false;
     console.log(LOG_PREFIX, 'Reverted all translations');
+  }
+
+  function hideTranslations() {
+    var nodes = document.querySelectorAll('.ai-translation');
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      el.style.display = 'none';
+      el.setAttribute('data-ai-hidden', 'true');
+    }
+    translationsHidden = true;
+    console.log(LOG_PREFIX, 'Translations hidden');
+  }
+
+  function showTranslations() {
+    var nodes = document.querySelectorAll('[data-ai-hidden]');
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      el.style.display = '';
+      el.removeAttribute('data-ai-hidden');
+    }
+    translationsHidden = false;
+    console.log(LOG_PREFIX, 'Translations shown');
   }
 
   /**
@@ -241,17 +276,25 @@
 
   var isTranslating = false;
 
-  async function startFullPageTranslate() {
+  async function toggleTranslate() {
     if (isTranslating) return;
+
+    // 译文隐藏 → 显示（零 API 调用）
+    if (translationsHidden) {
+      showTranslations();
+      return;
+    }
+
+    // 译文存在 → 隐藏（零 API 调用）
+    if (hasExistingTranslation()) {
+      hideTranslations();
+      return;
+    }
+
+    // 无译文 → 执行翻译
     isTranslating = true;
 
     try {
-      // 如果已有翻译则先还原
-      if (hasExistingTranslation()) {
-        revertAll();
-      }
-
-      // 获取配置和有效模式
       var config = await window.loadConfig();
       var mode = window.getEffectiveMode(config);
 
@@ -261,7 +304,6 @@
 
       console.log(LOG_PREFIX, 'Starting full-page translate, mode:', mode);
 
-      // 收集文本块
       var blocks = collectTextBlocks(document.body);
       if (blocks.length === 0) {
         console.log(LOG_PREFIX, 'No text blocks found');
@@ -269,11 +311,9 @@
       }
       console.log(LOG_PREFIX, 'Found', blocks.length, 'text blocks');
 
-      // 翻译 + 边翻边插入（translateBlocks 内部调用 insertTranslation）
       await translateBlocks(blocks, mode);
     } catch (err) {
       console.error(LOG_PREFIX, 'Full-page translate failed:', err);
-      // 清理进度条
       var bar = document.getElementById('ai-translate-progress-bar');
       if (bar) bar.remove();
       showToast(err.message || '翻译失败');
@@ -369,9 +409,13 @@
     menu.className = 'ai-translate-menu';
     fabMenu = menu;
 
+    var translateLabel = translationsHidden ? '🌐 显示译文' :
+      (hasExistingTranslation() ? '👁️ 隐藏译文' : '🌐 双语翻译');
+    var revertLabel = hasExistingTranslation() ? '🗑️ 清除缓存' : '↩️ 还原原文';
+
     menu.innerHTML =
-      '<button class="ai-translate-menu-btn" data-action="translate">🌐 双语翻译</button>' +
-      '<button class="ai-translate-menu-btn" data-action="revert">↩️ 还原原文</button>' +
+      '<button class="ai-translate-menu-btn" data-action="translate">' + translateLabel + '</button>' +
+      '<button class="ai-translate-menu-btn" data-action="revert">' + revertLabel + '</button>' +
       '<button class="ai-translate-menu-btn" data-action="close">✕ 关闭</button>';
 
     menu.addEventListener('click', function (e) {
@@ -409,20 +453,15 @@
     switch (action) {
       case 'translate':
         btn.disabled = true;
-        btn.textContent = '⏳ 翻译中...';
-        btn.classList.add('is-busy');
-        startFullPageTranslate().then(function () {
+        if (!translationsHidden && !hasExistingTranslation()) {
+          btn.textContent = '⏳ 翻译中...';
+          btn.classList.add('is-busy');
+        }
+        toggleTranslate().finally(function () {
           btn.disabled = false;
-          btn.textContent = '✅ 翻译完成';
           btn.classList.remove('is-busy');
-          btn.classList.add('is-done');
-          setTimeout(function () {
-            removeMenu();
-          }, 1200);
-        }).catch(function () {
-          btn.disabled = false;
-          btn.textContent = '🌐 双语翻译';
-          btn.classList.remove('is-busy');
+          btn.classList.remove('is-done');
+          removeMenu();
         });
         break;
       case 'revert':
@@ -439,7 +478,7 @@
 
   chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
     if (request.action === 'trigger-page-translate') {
-      startFullPageTranslate().then(function () {
+      toggleTranslate().then(function () {
         sendResponse({ success: true });
       }).catch(function (err) {
         sendResponse({ success: false, error: err.message });
