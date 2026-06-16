@@ -284,6 +284,13 @@
     div.style.maxWidth = blockEl.offsetWidth + 'px';
     if (orig.boxSizing) div.style.boxSizing = orig.boxSizing;
 
+    // 抵消原文的 margin-bottom，使译文紧贴原文下方显示，不被下一段内容割裂
+    var origMB = parseFloat(orig.marginBottom) || 0;
+    if (origMB > 0) {
+      div.style.setProperty('margin-top', (0 - origMB) + 'px', 'important');
+    }
+    div.style.setProperty('margin-bottom', '6px', 'important');
+
     blockEl.after(div);
   }
 
