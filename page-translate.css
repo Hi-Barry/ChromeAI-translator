@@ -1,33 +1,15 @@
 /**
  * Page Translate Styles - 全文翻译双语对照
+ * 最小化样式干预：只负责结构性展示，不影响父容器布局。
+ * 字体/颜色/字号由 JS 从原文复制 inline style。
  */
 
 /* ==================== 翻译行 ==================== */
 .ai-translation {
-  /* 结构样式保留 !important（确保布局正确） */
   display: block !important;
-  padding: 2px 0 6px 12px !important;
-  margin: 0 0 4px 0 !important;
-  border-left: 3px solid #667eea !important;
-  background: rgba(102, 126, 234, 0.04) !important;
-  border-radius: 0 3px 3px 0 !important;
-  word-wrap: break-word !important;
   overflow-wrap: break-word !important;
-  pointer-events: auto !important;
-  /* 字体/颜色由 JS 从原文复制，此处不设置 */
-}
-
-/* 翻译行鼠标悬停时高亮 */
-.ai-translation:hover {
-  background: rgba(102, 126, 234, 0.08) !important;
-}
-
-/* 翻译行内的代码块 */
-.ai-translation code {
-  background: rgba(102, 126, 234, 0.1) !important;
-  padding: 1px 4px !important;
-  border-radius: 3px !important;
-  font-size: 0.9em !important;
+  word-wrap: break-word !important;
+  /* 不移除外边距——由页面自身的 CSS 控制容器内块级元素间距 */
 }
 
 /* ==================== 进度条 ==================== */

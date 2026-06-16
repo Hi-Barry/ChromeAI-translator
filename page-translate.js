@@ -319,12 +319,9 @@
     div.style.maxWidth = blockEl.offsetWidth + 'px';
     if (orig.boxSizing) div.style.boxSizing = orig.boxSizing;
 
-    // 抵消原文的 margin-bottom，使译文紧贴原文下方显示，不被下一段内容割裂
-    var origMB = parseFloat(orig.marginBottom) || 0;
-    if (origMB > 0) {
-      div.style.setProperty('margin-top', (0 - origMB) + 'px', 'important');
-    }
-    div.style.setProperty('margin-bottom', '6px', 'important');
+    // 不移除/修改原文和译文的外边距——插入的块级元素自然跟随原文下方，
+    // 让页面自身的 CSS 控制父容器布局。暴力负边距或强制 margin 会破坏
+    // flex/grid 容器等复杂布局（如 GitHub 页面）。
 
     blockEl.after(div);
   }
