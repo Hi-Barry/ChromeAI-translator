@@ -113,6 +113,8 @@
       var el = elements[i];
       if (!isVisible(el)) continue;
       if (el.hasAttribute('data-ai-translated')) continue;
+      // 跳过按钮/链接/标签页等交互元素内部的文本，防止翻译 UI 控件
+      if (el.closest('button, a[href], [role="button"], [role="tab"], summary, select, input, textarea')) continue;
       var text = el.textContent.trim();
       if (text.length < MIN_TEXT_LENGTH) continue;
       blocks.push({ element: el, text: text });
