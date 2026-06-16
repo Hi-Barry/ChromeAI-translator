@@ -20,6 +20,7 @@ const elements = {
   popupBorderColorValue: document.getElementById('popupBorderColorValue'),
   popupBorderWidth: document.getElementById('popupBorderWidth'),
   popupBorderWidthValue: document.getElementById('popupBorderWidthValue'),
+  showPageTranslateFab: document.getElementById('showPageTranslateFab'),
   testBtn: document.getElementById('testBtn'),
   saveBtn: document.getElementById('saveBtn'),
   resetBtn: document.getElementById('resetBtn'),
@@ -221,6 +222,7 @@ async function loadConfig() {
     elements.popupBorderColorValue.textContent = config.popupBorderColor || DEFAULT_CONFIG.popupBorderColor;
     elements.popupBorderWidth.value = config.popupBorderWidth || DEFAULT_CONFIG.popupBorderWidth;
     elements.popupBorderWidthValue.textContent = (config.popupBorderWidth || DEFAULT_CONFIG.popupBorderWidth) + 'px';
+    elements.showPageTranslateFab.checked = config.showPageTranslateFab || false;
     
     // 检查是否需要显示自定义模型输入框
     toggleCustomModelInput();
@@ -249,7 +251,8 @@ async function saveConfig() {
     fontSize: parseInt(elements.fontSize.value, 10),
     popupWidth: parseInt(elements.popupWidth.value, 10),
     popupBorderColor: elements.popupBorderColor.value,
-    popupBorderWidth: parseInt(elements.popupBorderWidth.value, 10)
+    popupBorderWidth: parseInt(elements.popupBorderWidth.value, 10),
+    showPageTranslateFab: elements.showPageTranslateFab.checked
   };
 
   // 本地模式不需要 API Key

@@ -618,6 +618,25 @@ async function handleTranslation(text, tabId) {
   return { translation, mode: effectiveMode };
 }
 
+// ==================== 右键菜单 ====================
+
+// 创建「翻译此页」右键菜单
+chrome.runtime.onInstalled.addListener(function () {
+  chrome.contextMenus.create({
+    id: 'translate-page',
+    title: '🌐 翻译此页',
+    contexts: ['page']
+  });
+});
+
+chrome.contextMenus.onClicked.addListener(function (info, tab) {
+  if (info.menuItemId === 'translate-page' && tab && tab.id) {
+    chrome.tabs.sendMessage(tab.id, { action: 'trigger-page-translate' }).catch(function () {
+      // 页面可能没有加载 page-translate.js，静默失败
+    });
+  }
+});
+
 // ==================== 快捷键 ====================
 
 // 监听快捷键命令

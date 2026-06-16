@@ -41,7 +41,9 @@ const DEFAULT_CONFIG = {
   // 翻译弹窗边框颜色（默认与翻译文字颜色一致#1a365d）
   popupBorderColor: '#1a365d',
   // 翻译弹窗边框宽度（px）
-  popupBorderWidth: 2
+  popupBorderWidth: 2,
+  // 全文翻译悬浮按钮
+  showPageTranslateFab: false
 };
 
 // 支持思考模式的模型正则模式

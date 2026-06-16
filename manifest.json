@@ -11,7 +11,8 @@
   "permissions": [
     "storage",
     "activeTab",
-    "scripting"
+    "scripting",
+    "contextMenus"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -21,6 +22,12 @@
       "matches": ["<all_urls>"],
       "js": ["config.js", "content.js"],
       "css": ["translator-popup.css"],
+      "run_at": "document_end"
+    },
+    {
+      "matches": ["<all_urls>"],
+      "js": ["page-translate.js"],
+      "css": ["page-translate.css"],
       "run_at": "document_end"
     }
   ],
