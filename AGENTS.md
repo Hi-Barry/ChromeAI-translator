@@ -1,7 +1,7 @@
 # ChromeAI-translator Knowledge Base
 
-**Generated:** 2026-06-16T14:08:00+08:00
-**Commit:** `4afeabd`
+**Generated:** 2026-06-16T14:30:00+08:00
+**Commit:** `240cb00`
 **Branch:** `main`
 
 ## Overview
@@ -25,7 +25,7 @@ Chrome Extension (MV3) for bilingual translation. Two transport modes: Chrome bu
 16 source files, ~2800 lines. Everything at root level.
 
 ## File Changes
-- `page-translate.js` (+519 lines): Full-page translation engine with DOM engine, translation pipeline, FAB UI, caching mechanism, hide/show toggle
+- `page-translate.js` (+599 lines): Full-page translation engine with DOM engine, translation pipeline, FAB UI, Map + IndexedDB 两级缓存, hide/show toggle
 - `page-translate.css` (+160 lines): Translation row styles, progress bar, FAB button, menu styles
 - `config.js`: Added `showPageTranslateFab: false` to DEFAULT_CONFIG
 - `options.html` / `options.js`: Added "显示全文翻译悬浮按钮" checkbox
@@ -44,6 +44,7 @@ Chrome Extension (MV3) for bilingual translation. Two transport modes: Chrome bu
 | Config defaults + lang maps | [config.js](config.js:27) | `DEFAULT_CONFIG`, `BUILTIN_AI_LANG_MAP` |
 | Translation mode logic | [config.js](config.js:161) | `getEffectiveMode()` — auto-downgrade to LOCAL when no API key |
 | Settings page | [options.js](options.js) | Save/load, test connection, lang pack status |
+| Full-page translation | [page-translate.js](page-translate.js:1) | DOM engine, FAB UI, toggleTranslate, Map + IndexedDB cache |
 | Communication protocol | [background.js](background.js:573) | `chrome.runtime.onMessage` — action: 'translate' / 'testConnection' |
 
 ## Conventions
@@ -52,6 +53,7 @@ Chrome Extension (MV3) for bilingual translation. Two transport modes: Chrome bu
 - **Translation modes**: `TRANSLATION_MODE.LOCAL` (offline AI) / `TRANSLATION_MODE.REMOTE` (LLM API). Modes defined as const object in [config.js:7](config.js:7).
 - **MAIN world injection**: Built-in AI translation runs via `chrome.scripting.executeScript(world: 'MAIN')` because `window.Translator` only exists in page main world. The injected function ([background.js:359](background.js:359)) must be fully self-contained — no closures, no extension API references.
 - **Cache key**: Translation cache keys include translation mode (`text|mode`) to prevent LOCAL/REMOTE cache pollution ([content.js:38](content.js:38)).
+- **Two-tier cache**: Full-page translation uses Map (in-memory, fastest) + IndexedDB (persistent, survives refresh). Check order: Map → IndexedDB → API ([page-translate.js](page-translate.js:23)).
 - **Streaming**: Thinking models (DeepSeek-R1, Qwen3, etc.) use SSE streaming ([background.js:27](background.js:27)) to avoid timeout from large `reasoning_content`.
 - **Retry**: Remote API failures get max 2 retries with 1s backoff ([background.js:197](background.js:197)). Non-retriable: HTTP errors (400+), abort errors.
 
