@@ -155,3 +155,96 @@
   width: 3px;
   left: 1px;
 }
+
+/* ==================== 选择图标 ==================== */
+.ai-translator-selection-icon {
+  position: fixed;
+  width: 32px;
+  height: 32px;
+  background: #ffffff;
+  border: 1.5px solid #667eea;
+  border-radius: 50%;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  cursor: pointer;
+  z-index: 2147483647 !important;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  line-height: 1;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+  animation: ai-translator-icon-pop 0.2s ease-out;
+  user-select: none;
+  pointer-events: auto;
+}
+
+.ai-translator-selection-icon:hover {
+  transform: scale(1.15);
+  box-shadow: 0 4px 14px rgba(102, 126, 234, 0.35);
+}
+
+.ai-translator-selection-icon:active {
+  transform: scale(0.95);
+}
+
+@keyframes ai-translator-icon-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* ==================== Pin/固定按钮 ==================== */
+.ai-translator-popup .translator-pin-btn {
+  position: absolute;
+  top: 6px;
+  right: 36px;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.06);
+  color: #555;
+  font-size: 13px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s, transform 0.15s, opacity 0.15s ease;
+  z-index: 1;
+  padding: 0;
+  line-height: 1;
+  opacity: 0;
+}
+
+.ai-translator-popup:hover .translator-pin-btn {
+  opacity: 1;
+}
+
+.ai-translator-popup .translator-pin-btn:hover {
+  background: rgba(0, 0, 0, 0.12);
+}
+
+.ai-translator-popup .translator-pin-btn:active {
+  transform: scale(0.9);
+}
+
+.ai-translator-popup .translator-pin-btn.pinned {
+  background: #dce3f8;
+  color: #4a6cf7;
+  box-shadow: 0 0 0 1px rgba(74, 108, 247, 0.25);
+}
+
+/* ==================== 复制按钮 hover 显示 ==================== */
+.ai-translator-popup .translator-copy-btn {
+  opacity: 0;
+  transition: background 0.15s, transform 0.15s, opacity 0.15s ease;
+}
+
+.ai-translator-popup:hover .translator-copy-btn {
+  opacity: 1;
+}

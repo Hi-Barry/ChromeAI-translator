@@ -17,6 +17,15 @@ if (window.translatorContentScriptLoaded) {
   // 加载超时定时器
   let loadingTimer = null;
 
+  // 选择图标
+  let selectionIcon = null;
+  let selectionIconTimer = null;
+  let pendingTranslateText = '';
+  let isPinned = false;
+  let lastMouseX = 0;
+  let lastMouseY = 0;
+  const SELECTION_ICON_TIMEOUT = 5000;
+
   // 用户偏好配置（从 chrome.storage.sync 加载）
   let userConfig = {
     fontSize: DEFAULT_CONFIG.fontSize,
@@ -170,6 +179,131 @@ if (window.translatorContentScriptLoaded) {
     chrome.storage.sync.set({ popupWidth: dragCurrentWidth });
   }
 
+  // ==================== 选择图标 ====================
+  function createSelectionIcon(text, x, y) {
+    removeSelectionIcon();
+    pendingTranslateText = text;
+
+    const icon = document.createElement('div');
+    icon.className = 'ai-translator-selection-icon';
+    icon.textContent = '📖';
+    icon.style.left = (x + 12) + 'px';
+    icon.style.top = (y + 12) + 'px';
+
+    icon.addEventListener('click', function (e) {
+      e.stopPropagation();
+      triggerTranslationFromIcon();
+    });
+
+    // 自动消失
+    selectionIconTimer = setTimeout(removeSelectionIcon, SELECTION_ICON_TIMEOUT);
+
+    document.body.appendChild(icon);
+    selectionIcon = icon;
+  }
+
+  function removeSelectionIcon() {
+    if (selectionIconTimer !== null) {
+      clearTimeout(selectionIconTimer);
+      selectionIconTimer = null;
+    }
+    if (selectionIcon) {
+      selectionIcon.remove();
+      selectionIcon = null;
+    }
+    pendingTranslateText = '';
+  }
+
+  function triggerTranslationFromIcon() {
+    const text = pendingTranslateText;
+    removeSelectionIcon();
+    if (!text || text.length < 2) return;
+
+    selectedText = text;
+    const cachedResult = getCache(text);
+    if (cachedResult) {
+      createTranslatorPopup(text);
+      updateTranslationResult(cachedResult);
+      return;
+    }
+
+    createTranslatorPopup(text);
+    requestTranslation(text)
+      .then(({ translation, mode }) => {
+        setCache({ text, mode }, translation);
+        updateTranslationResult(translation);
+      })
+      .catch(error => {
+        showTranslationError(error);
+      });
+  }
+
+  // ==================== 弹窗固定 + 原地更新 ====================
+  function reusePopupForNewTranslation(text) {
+    selectedText = text;
+
+    // 清除旧定时器
+    if (loadingTimer !== null) {
+      clearTimeout(loadingTimer);
+      loadingTimer = null;
+    }
+
+    const popup = document.getElementById('ai-translator-popup');
+    if (!popup) {
+      // 弹窗不存在（异常情况），降级为正常创建
+      const cached = getCache(text);
+      if (cached) {
+        createTranslatorPopup(text);
+        updateTranslationResult(cached);
+      } else {
+        createTranslatorPopup(text);
+        requestTranslation(text)
+          .then(({ translation, mode }) => {
+            setCache({ text, mode }, translation);
+            updateTranslationResult(translation);
+          })
+          .catch(error => {
+            showTranslationError(error);
+          });
+      }
+      return;
+    }
+
+    const textEl = popup.querySelector('.translated-text');
+    if (textEl) {
+      textEl.textContent = '正在翻译...';
+    }
+
+    // 重启加载超时提示
+    loadingTimer = setTimeout(() => {
+      const el = popup.querySelector('.translated-text');
+      if (el && el.textContent === '正在翻译...') {
+        el.innerHTML = '⏳ 翻译耗时较长，请耐心等待...';
+      }
+    }, 8000);
+
+    // 检查缓存
+    const cachedResult = getCache(text);
+    if (cachedResult) {
+      if (loadingTimer !== null) {
+        clearTimeout(loadingTimer);
+        loadingTimer = null;
+      }
+      updateTranslationResult(cachedResult);
+      return;
+    }
+
+    // 发起新翻译
+    requestTranslation(text)
+      .then(({ translation, mode }) => {
+        setCache({ text, mode }, translation);
+        updateTranslationResult(translation);
+      })
+      .catch(error => {
+        showTranslationError(error);
+      });
+  }
+
   // ==================== 文本选择处理 ====================
   function getSelectedText() {
     const selection = window.getSelection();
@@ -195,7 +329,9 @@ if (window.translatorContentScriptLoaded) {
       loadingTimer = null;
     }
     selectedText = '';
+    isPinned = false;
     document.removeEventListener('click', handleOutsideClick);
+    removeSelectionIcon();
   }
 
   // ==================== 弹窗创建与管理 ====================
@@ -212,6 +348,7 @@ if (window.translatorContentScriptLoaded) {
 
     popup.innerHTML = `
       <div class="translator-resize-handle" id="translator-resize-handle"></div>
+      <button class="translator-pin-btn" id="translator-pin-btn" title="固定弹窗">📌</button>
       <button class="translator-copy-btn" id="translator-copy-btn" title="复制翻译结果">📋</button>
       <div class="translator-text translated-text" style="font-size: ${userConfig.fontSize}px; line-height: 1.7; color: ${userConfig.popupBorderColor};">正在翻译...</div>
     `;
@@ -230,6 +367,22 @@ if (window.translatorContentScriptLoaded) {
     const resizeHandle = popup.querySelector('#translator-resize-handle');
     if (resizeHandle) {
       resizeHandle.addEventListener('mousedown', handleResizeMouseDown);
+    }
+
+    // 固定按钮事件
+    const pinBtn = popup.querySelector('#translator-pin-btn');
+    if (pinBtn) {
+      if (isPinned) {
+        pinBtn.classList.add('pinned');
+        pinBtn.title = '取消固定';
+      }
+      pinBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        isPinned = !isPinned;
+        pinBtn.classList.toggle('pinned');
+        pinBtn.textContent = isPinned ? '📍' : '📌';
+        pinBtn.title = isPinned ? '取消固定' : '固定弹窗';
+      });
     }
 
     // 复制按钮事件
@@ -283,6 +436,11 @@ if (window.translatorContentScriptLoaded) {
   function handleOutsideClick(event) {
     const popup = document.getElementById('ai-translator-popup');
     if (popup && !popup.contains(event.target)) {
+      // 固定状态 → 不关闭弹窗
+      if (isPinned) {
+        return;
+      }
+
       const selection = window.getSelection();
       const clickedText = selection.toString().trim();
 
@@ -366,6 +524,11 @@ if (window.translatorContentScriptLoaded) {
       return;
     }
 
+    // 点击选择图标本身不处理（图标自己的监听处理）
+    if (selectionIcon && selectionIcon.contains(event.target)) {
+      return;
+    }
+
     if (mouseUpTimer !== null) {
       clearTimeout(mouseUpTimer);
     }
@@ -382,34 +545,30 @@ if (window.translatorContentScriptLoaded) {
         return;
       }
 
-      selectedText = text;
       console.log('[AI Translator] Selected text:', text.substring(0, 50) + (text.length > 50 ? '...' : ''));
 
-      localStorage.removeItem('ai-translator-clear-cache');
-      const cachedResult = getCache(text);
-      if (cachedResult) {
-        console.log('[AI Translator] Cache hit');
-        createTranslatorPopup(text);
-        updateTranslationResult(cachedResult);
+      // 固定状态下选中新文本 → 原地更新弹窗内容，不闪动
+      if (isPinned && existingPopup) {
+        reusePopupForNewTranslation(text);
         return;
       }
 
-      createTranslatorPopup(text);
+      // 记录鼠标位置用于定位选择图标
+      lastMouseX = event.clientX;
+      lastMouseY = event.clientY;
 
-      requestTranslation(text)
-        .then(({ translation, mode }) => {
-          setCache({ text, mode }, translation);
-          updateTranslationResult(translation);
-        })
-        .catch(error => {
-          showTranslationError(error);
-        });
+      // 移除旧图标
+      removeSelectionIcon();
+
+      // 显示选择图标
+      createSelectionIcon(text, lastMouseX, lastMouseY);
     }, 200);
   }
 
   function handleKeyDown(event) {
     if (event.key === 'Escape') {
       closeExistingPopup();
+      removeSelectionIcon();
       return;
     }
   }
@@ -449,9 +608,17 @@ if (window.translatorContentScriptLoaded) {
     return false;
   });
 
+  // 全局点击检测：点击非图标区域时移除选择图标
+  function handleDocumentMouseDown(event) {
+    if (selectionIcon && !selectionIcon.contains(event.target)) {
+      removeSelectionIcon();
+    }
+  }
+
   // 绑定事件监听器
   document.addEventListener('mouseup', handleMouseUp);
   document.addEventListener('keydown', handleKeyDown);
+  document.addEventListener('mousedown', handleDocumentMouseDown);
 
   // 初始化时加载 UI 偏好配置
   loadUIConfig();
