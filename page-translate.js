@@ -15,7 +15,6 @@
   var MIN_TEXT_LENGTH = 2;
   var CONCURRENCY_LOCAL = 5;       // LOCAL 模式并发数
   var BATCH_SIZE_REMOTE = 10;      // REMOTE 模式每批段落数
-  var MAX_TEXT_LENGTH = 500;       // 内置 AI 单次最大字符数，超长则按句拆分
   // 翻译结果缓存：{原文文本 → 译文文本}，切换显示/隐藏不需重新翻译
   var translationCache = new Map();
   // 译文是否处于隐藏状态（DOM 节点保留，仅 display:none）
@@ -140,39 +139,36 @@
   }
 
   /**
-   * 按句拆分超长文本，用于绕过内置 AI API 的字符数限制
+   * 按英文句末分句。Chrome 内置 AI Translator API 按单句输入输出，
+   * 多句段落必须拆开逐句翻译，否则只返回第一句。
    */
-  function splitText(text) {
-    if (text.length <= MAX_TEXT_LENGTH) return [text];
-    var chunks = [];
-    // 英文句末：句号/问号/感叹号 + 空格 + 大写字母
+  function splitSentences(text) {
     var re = /[.!?](?=\s+[A-Z0-9"'])/g;
+    var chunks = [];
     var prev = 0;
     var match;
     while ((match = re.exec(text)) !== null) {
-      if (match.index + 1 - prev > MAX_TEXT_LENGTH) break;
       chunks.push(text.slice(prev, match.index + 1).trim());
       prev = match.index + 1;
     }
-    chunks.push(text.slice(prev).trim());
-    return chunks;
+    var remaining = text.slice(prev).trim();
+    if (remaining) chunks.push(remaining);
+    return chunks.filter(Boolean);
   }
 
   /**
-   * 翻译文本，超出内置 AI 字符限制时自动拆分后合并。
-   * 首先归一化空白（textContent 保留的换行符可能导致内置 AI API 只处理第一句）。
+   * 翻译文本：归一化空白 → 分句 → 逐句翻译 → 拼接。
+   * 遇到单句文本直接透传，多句按序逐句翻译。
    */
   async function translateWithSplitting(text) {
-    // 将换行/连续空白压缩为单空格，消除 textContent 中的 HTML 格式换行
     text = text.replace(/\s+/g, ' ').trim();
-    var chunks = splitText(text);
+    var chunks = splitSentences(text);
     if (chunks.length === 1) {
       return await translateSingle(text);
     }
     var results = [];
     for (var i = 0; i < chunks.length; i++) {
-      var translated = await translateSingle(chunks[i]);
-      results.push(translated);
+      results.push(await translateSingle(chunks[i]));
     }
     return results.join('');
   }
