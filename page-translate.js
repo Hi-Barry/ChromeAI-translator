@@ -20,6 +20,73 @@
   // 译文是否处于隐藏状态（DOM 节点保留，仅 display:none）
   var translationsHidden = false;
 
+  // ==================== IndexedDB 持久化缓存 ====================
+
+  var DB_NAME = 'ChromeAITranslateCache';
+  var DB_VERSION = 1;
+  var STORE_NAME = 'translations';
+  var _db = null;
+
+  function openDB() {
+    if (_db) return Promise.resolve(_db);
+    return new Promise(function (resolve, reject) {
+      var request = indexedDB.open(DB_NAME, DB_VERSION);
+      request.onupgradeneeded = function (e) {
+        var db = e.target.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          db.createObjectStore(STORE_NAME, { keyPath: 'sourceText' });
+        }
+      };
+      request.onsuccess = function (e) {
+        _db = e.target.result;
+        resolve(_db);
+      };
+      request.onerror = function (e) {
+        console.warn(LOG_PREFIX, 'IndexedDB open failed:', e.target.error);
+        resolve(null);
+      };
+    });
+  }
+
+  function dbGet(sourceText) {
+    return openDB().then(function (db) {
+      if (!db) return undefined;
+      return new Promise(function (resolve) {
+        var tx = db.transaction(STORE_NAME, 'readonly');
+        var store = tx.objectStore(STORE_NAME);
+        var req = store.get(sourceText);
+        req.onsuccess = function () {
+          resolve(req.result ? req.result.translatedText : undefined);
+        };
+        req.onerror = function () {
+          resolve(undefined);
+        };
+      });
+    });
+  }
+
+  function dbSet(sourceText, translatedText) {
+    openDB().then(function (db) {
+      if (!db) return;
+      var tx = db.transaction(STORE_NAME, 'readwrite');
+      var store = tx.objectStore(STORE_NAME);
+      store.put({ sourceText: sourceText, translatedText: translatedText, createdAt: Date.now() });
+    }).catch(function (err) {
+      console.warn(LOG_PREFIX, 'IndexedDB write failed:', err);
+    });
+  }
+
+  function dbClear() {
+    openDB().then(function (db) {
+      if (!db) return;
+      var tx = db.transaction(STORE_NAME, 'readwrite');
+      var store = tx.objectStore(STORE_NAME);
+      store.clear();
+    }).catch(function (err) {
+      console.warn(LOG_PREFIX, 'IndexedDB clear failed:', err);
+    });
+  }
+
   // ==================== DOM 引擎 ====================
 
   /**
@@ -128,14 +195,25 @@
         await Promise.allSettled(
           batch.map(async function (block) {
             try {
+              // 1. 查 Map 缓存（同步，最快）
               var cached = translationCache.get(block.text);
               if (cached !== undefined) {
                 insertTranslation(block.element, cached);
                 return;
               }
+              // 2. 查 IndexedDB 持久化缓存（异步，页面刷新后仍可用）
+              var dbCached = await dbGet(block.text);
+              if (dbCached !== undefined) {
+                translationCache.set(block.text, dbCached);
+                insertTranslation(block.element, dbCached);
+                return;
+              }
+              // 3. 调用翻译 API
               var translation = await translateSingle(block.text);
               translationCache.set(block.text, translation);
               insertTranslation(block.element, translation);
+              // 4. 异步写入 IndexedDB，不阻塞 UI
+              dbSet(block.text, translation);
             } catch (err) {
               console.warn(LOG_PREFIX, 'Block translation failed:', err);
             }
@@ -163,6 +241,7 @@
             if (parsed[p]) {
               translationCache.set(rBatch[p].text, parsed[p]);
               insertTranslation(rBatch[p].element, parsed[p]);
+              dbSet(rBatch[p].text, parsed[p]);
             }
           }
         } catch (err) {
@@ -222,6 +301,7 @@
     }
     translationCache.clear();
     translationsHidden = false;
+    dbClear();
     console.log(LOG_PREFIX, 'Reverted all translations');
   }
 
