@@ -15,6 +15,7 @@
   var MIN_TEXT_LENGTH = 2;
   var CONCURRENCY_LOCAL = 5;       // LOCAL 模式并发数
   var BATCH_SIZE_REMOTE = 10;      // REMOTE 模式每批段落数
+  var MAX_TEXT_LENGTH = 500;       // 内置 AI 单次最大字符数，超长则按句拆分
   // 翻译结果缓存：{原文文本 → 译文文本}，切换显示/隐藏不需重新翻译
   var translationCache = new Map();
   // 译文是否处于隐藏状态（DOM 节点保留，仅 display:none）
@@ -139,6 +140,44 @@
   }
 
   /**
+   * 按句拆分超长文本，用于绕过内置 AI API 的字符数限制
+   */
+  function splitText(text) {
+    if (text.length <= MAX_TEXT_LENGTH) return [text];
+    var chunks = [];
+    // 英文句末：句号/问号/感叹号 + 空格 + 大写字母
+    var re = /[.!?](?=\s+[A-Z0-9"'])/g;
+    var prev = 0;
+    var match;
+    while ((match = re.exec(text)) !== null) {
+      if (match.index + 1 - prev > MAX_TEXT_LENGTH) break;
+      chunks.push(text.slice(prev, match.index + 1).trim());
+      prev = match.index + 1;
+    }
+    chunks.push(text.slice(prev).trim());
+    return chunks;
+  }
+
+  /**
+   * 翻译文本，超出内置 AI 字符限制时自动拆分后合并。
+   * 首先归一化空白（textContent 保留的换行符可能导致内置 AI API 只处理第一句）。
+   */
+  async function translateWithSplitting(text) {
+    // 将换行/连续空白压缩为单空格，消除 textContent 中的 HTML 格式换行
+    text = text.replace(/\s+/g, ' ').trim();
+    var chunks = splitText(text);
+    if (chunks.length === 1) {
+      return await translateSingle(text);
+    }
+    var results = [];
+    for (var i = 0; i < chunks.length; i++) {
+      var translated = await translateSingle(chunks[i]);
+      results.push(translated);
+    }
+    return results.join('');
+  }
+
+  /**
    * 解析 REMOTE 批处理返回的编号格式
    * 期望格式: [1] 翻译文本\n[2] 翻译文本\n...
    * 失败时返回整个文本作为单条结果
@@ -208,8 +247,8 @@
                 insertTranslation(block.element, dbCached);
                 return;
               }
-              // 3. 调用翻译 API
-              var translation = await translateSingle(block.text);
+              // 3. 调用翻译 API（超长文本自动按句拆分后逐段翻译再合并）
+              var translation = await translateWithSplitting(block.text);
               translationCache.set(block.text, translation);
               insertTranslation(block.element, translation);
               // 4. 异步写入 IndexedDB，不阻塞 UI
