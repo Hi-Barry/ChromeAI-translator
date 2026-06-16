@@ -309,7 +309,7 @@
     var nodes = document.querySelectorAll('.ai-translation');
     for (var i = 0; i < nodes.length; i++) {
       var el = nodes[i];
-      el.style.display = 'none';
+      el.style.setProperty('display', 'none', 'important');
       el.setAttribute('data-ai-hidden', 'true');
     }
     translationsHidden = true;
