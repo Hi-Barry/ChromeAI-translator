@@ -1,14 +1,11 @@
-/**
- * Options Page Logic - 设置页面逻辑
- */
+// ==================== 1. DOM References ====================
 
-// DOM 元素
-const elements = {
+const dom = {
   apiKey: document.getElementById('apiKey'),
   apiBaseUrl: document.getElementById('apiBaseUrl'),
   model: document.getElementById('model'),
   customModel: document.getElementById('customModel'),
-  customModelGroup: document.querySelector('.custom-model-group'),
+  customModelGroup: document.getElementById('customModelGroup'),
   targetLanguage: document.getElementById('targetLanguage'),
   systemPrompt: document.getElementById('systemPrompt'),
   disableThinking: document.getElementById('disableThinking'),
@@ -25,103 +22,123 @@ const elements = {
   testBtn: document.getElementById('testBtn'),
   saveBtn: document.getElementById('saveBtn'),
   resetBtn: document.getElementById('resetBtn'),
-  status: document.getElementById('status'),
-  // 翻译模式相关
+  toastHost: document.getElementById('toastHost'),
   modeLocal: document.getElementById('modeLocal'),
   modeRemote: document.getElementById('modeRemote'),
   modeHint: document.getElementById('modeHint'),
+  modeBadge: document.getElementById('modeBadge'),
   builtInAIStatus: document.getElementById('builtInAIStatus'),
-  // 语言包相关
-  langPackStatusIcon: document.getElementById('langPackStatusIcon'),
+  apiKeyRequired: document.getElementById('apiKeyRequired'),
+  langPackSection: document.getElementById('langPackSection'),
+  langPackIndicator: document.getElementById('langPackIndicator'),
   langPackStatusText: document.getElementById('langPackStatusText'),
   installLangPackBtn: document.getElementById('installLangPackBtn'),
   checkLangPackBtn: document.getElementById('checkLangPackBtn'),
-  langPackHint: document.getElementById('langPackHint')
+  langPackHint: document.getElementById('langPackHint'),
 };
 
-// ==================== Range 滑块实时预览 ====================
+// ==================== 2. Toast ====================
 
-elements.fontSize.addEventListener('input', () => {
-  elements.fontSizeValue.textContent = elements.fontSize.value + 'px';
-});
-
-elements.popupWidth.addEventListener('input', () => {
-  elements.popupWidthValue.textContent = elements.popupWidth.value + 'px';
-});
-
-elements.popupBorderWidth.addEventListener('input', () => {
-  elements.popupBorderWidthValue.textContent = elements.popupBorderWidth.value + 'px';
-});
-
-// 颜色选择器实时预览
-elements.popupBorderColor.addEventListener('input', () => {
-  elements.popupBorderColorValue.textContent = elements.popupBorderColor.value;
-});
-
-// ==================== 预设 URL ====================
-
-function initPresetUrls() {
-  document.querySelectorAll('.preset-url').forEach(link => {
-    link.addEventListener('click', (e) => {
-      e.preventDefault();
-      const url = e.target.dataset.url;
-      if (url) {
-        elements.apiBaseUrl.value = url;
-        showStatus(`已设置 API 地址: ${url}`, 'info');
-      }
-    });
-  });
+function toast(message, type = 'success') {
+  const el = document.createElement('div');
+  el.className = 'toast toast-' + type;
+  el.textContent = message;
+  el.addEventListener('click', () => el.remove());
+  dom.toastHost.appendChild(el);
+  setTimeout(() => { if (el.parentNode) el.remove(); }, 3500);
 }
 
-// ==================== 状态消息 ====================
-
-function showStatus(message, type = 'success') {
-  elements.status.textContent = message;
-  elements.status.className = `status status-${type}`;
-  elements.status.style.display = 'block';
-  
-  setTimeout(() => {
-    elements.status.style.display = 'none';
-  }, 4000);
+function setButtonLoading(btn, loading) {
+  btn.disabled = loading;
+  btn.classList.toggle('is-loading', loading);
 }
 
-// ==================== Chrome 内置 AI 和语言包状态检测 ====================
+// ==================== 3. Update Mode Badge ====================
 
-/**
- * 检测 Chrome 内置翻译 API 和语言包状态
- */
+function getEffectiveModeFromUI() {
+  if (dom.modeLocal.checked) return TRANSLATION_MODE.LOCAL;
+  if (!dom.apiKey.value.trim()) return 'degraded';
+  return TRANSLATION_MODE.REMOTE;
+}
+
+function updateModeBadge() {
+  const mode = getEffectiveModeFromUI();
+  dom.modeBadge.dataset.mode = mode;
+  if (mode === TRANSLATION_MODE.LOCAL) {
+    dom.modeBadge.textContent = '离线翻译';
+  } else if (mode === 'degraded') {
+    dom.modeBadge.textContent = '已降级·离线';
+  } else {
+    dom.modeBadge.textContent = '远程翻译';
+  }
+}
+
+// ==================== 4. Translation Mode ====================
+
+function updateModeHint() {
+  const isLocal = dom.modeLocal.checked;
+  const hasKey = dom.apiKey.value.trim() !== '';
+
+  if (isLocal) {
+    dom.modeHint.textContent = '使用 Chrome 内置离线 AI，无需联网，无需 API 密钥';
+    dom.modeHint.className = 'hint hint-info';
+  } else if (!hasKey) {
+    dom.modeHint.textContent = '未配置 API 密钥，将自动降级为离线翻译';
+    dom.modeHint.className = 'hint hint-warning';
+  } else {
+    dom.modeHint.textContent = '已配置 API 密钥，使用大语言模型翻译';
+    dom.modeHint.className = 'hint hint-info';
+  }
+
+  dom.apiKeyRequired.hidden = isLocal;
+  updateModeBadge();
+}
+
+// ==================== 5. Language Pack ====================
+
+function setLangPackIndicator(status) {
+  dom.langPackIndicator.dataset.status = status;
+}
+
+function setLangPackStatus(text, hint = '', showInstall = false, showCheck = false) {
+  dom.langPackStatusText.textContent = text;
+  dom.langPackHint.textContent = hint;
+  dom.installLangPackBtn.hidden = !showInstall;
+  dom.checkLangPackBtn.hidden = !showCheck;
+}
+
 async function checkLanguagePackStatus() {
-  elements.langPackStatusIcon.textContent = '⏳';
-  elements.langPackStatusText.textContent = '正在检测...';
-  elements.installLangPackBtn.style.display = 'none';
-  elements.checkLangPackBtn.style.display = 'none';
+  setLangPackIndicator('checking');
+  setLangPackStatus('正在检测...', '', false, false);
+  dom.langPackSection.hidden = false;
 
-  // 1. 检查 API 是否可用
   const hasNew = typeof window.Translator !== 'undefined' && typeof window.Translator.create === 'function';
   const hasOld = !!(window.ai?.translator?.create);
   const TranslatorAPI = hasNew ? window.Translator : (hasOld ? window.ai.translator : null);
 
   if (!TranslatorAPI) {
-    elements.langPackStatusIcon.textContent = '❌';
-    elements.langPackStatusText.textContent = 'Chrome 内置翻译 API 不可用';
-    elements.langPackHint.textContent = '请确保：1) Chrome 版本 ≥ 131  2) 已开启 chrome://flags/#translation-api';
+    setLangPackIndicator('api-unavailable');
+    setLangPackStatus(
+      'Chrome 内置翻译 API 不可用',
+      '请确保：1) Chrome 版本 ≥ 131  2) 已开启 chrome://flags/#translation-api',
+      false, false
+    );
     return;
   }
 
-  elements.langPackStatusIcon.textContent = '✅';
-  elements.langPackStatusText.textContent = 'API 已就绪';
-
-  // 2. 检查语言包状态
   if (!TranslatorAPI.availability) {
-    elements.langPackStatusText.textContent = 'API 已就绪（无法检测语言包状态，旧版 API）';
-    elements.langPackHint.textContent = '如果翻译一直卡住，请尝试访问 chrome://on-device-translation-internals/ 手动安装。';
-    elements.installLangPackBtn.style.display = 'inline-block';
+    setLangPackIndicator('ready');
+    setLangPackStatus(
+      'API 已就绪（无法检测语言包状态，旧版 API）',
+      '如果翻译一直卡住，请尝试访问 chrome://on-device-translation-internals/ 手动安装。',
+      true, false
+    );
     return;
   }
 
   try {
-    const targetLang = elements.targetLanguage.value;
-    const targetBCP = mapToBuiltInAILanguage(targetLang);
+    const targetLang = dom.targetLanguage.value;
+    const targetBCP = window.mapToBuiltInAILanguage(targetLang);
 
     const status = await TranslatorAPI.availability({
       sourceLanguage: 'en',
@@ -129,200 +146,104 @@ async function checkLanguagePackStatus() {
     });
 
     if (status === 'readily' || status === 'available') {
-      elements.langPackStatusIcon.textContent = '✅';
-      elements.langPackStatusText.textContent = '语言包已安装 (en ↔ ' + targetBCP + ')，可离线使用';
-      elements.langPackHint.textContent = '翻译模型已就绪，选中文本即可离线翻译。';
-      elements.installLangPackBtn.style.display = 'none';
+      setLangPackIndicator('ready');
+      setLangPackStatus(
+        '语言包已安装 (en \u2192 ' + targetBCP + ')，可离线使用',
+        '翻译模型已就绪，选中文本即可离线翻译。',
+        false, true
+      );
     } else if (status === 'after-download' || status === 'downloadable') {
-      elements.langPackStatusIcon.textContent = '📥';
-      elements.langPackStatusText.textContent = '语言包未安装 (en ↔ ' + targetBCP + ')，需要下载';
-      elements.langPackHint.textContent = '首次使用需下载语言包（约200MB，一次性），之后永久离线使用。';
-      elements.installLangPackBtn.style.display = 'inline-block';
+      setLangPackIndicator('downloadable');
+      setLangPackStatus(
+        '语言包未安装 (en \u2192 ' + targetBCP + ')，需要下载',
+        '首次使用需下载语言包（约 200MB，一次性），之后永久离线使用。',
+        true, true
+      );
     } else if (status === 'unavailable') {
-      elements.langPackStatusIcon.textContent = '⚠️';
-      elements.langPackStatusText.textContent = '语言对 (en ↔ ' + targetBCP + ') 暂不支持';
-      elements.langPackHint.textContent = '当前语言对暂无离线翻译包支持。';
+      setLangPackIndicator('unavailable');
+      setLangPackStatus(
+        '语言对 (en \u2192 ' + targetBCP + ') 暂不支持',
+        '当前语言对暂无离线翻译包支持。',
+        false, true
+      );
     } else {
-      elements.langPackStatusIcon.textContent = '❓';
-      elements.langPackStatusText.textContent = '未知状态: ' + status;
-      elements.installLangPackBtn.style.display = 'inline-block';
+      setLangPackIndicator('downloadable');
+      setLangPackStatus(
+        '未知状态: ' + status,
+        '',
+        true, true
+      );
     }
   } catch (e) {
-    elements.langPackStatusIcon.textContent = '⚠️';
-    elements.langPackStatusText.textContent = '检测失败: ' + e.message;
-    elements.langPackHint.textContent = '请尝试手动访问 chrome://on-device-translation-internals/ 查看语言包状态。';
-    elements.installLangPackBtn.style.display = 'inline-block';
+    setLangPackIndicator('error');
+    setLangPackStatus(
+      '检测失败: ' + e.message,
+      '请尝试手动访问 chrome://on-device-translation-internals/ 查看语言包状态。',
+      true, true
+    );
   }
-
-  elements.checkLangPackBtn.style.display = 'inline-block';
 }
 
-/**
- * 打开语言包安装页面
- */
 function installLanguagePack() {
   chrome.tabs.create({ url: 'chrome://on-device-translation-internals/' });
 }
 
-/**
- * 检查 API 基本可用性（轻量版，页面加载时运行）
- */
-function checkBuiltInAIAvailability() {
+function checkBuiltInAI() {
   const hasNew = typeof window.Translator !== 'undefined' && typeof window.Translator.create === 'function';
   const hasOld = !!(window.ai?.translator?.create);
 
   if (hasNew || hasOld) {
-    showBuiltInAIStatus('available', '✅ Chrome 内置翻译 API 可用');
-    // 进一步检测语言包
+    dom.builtInAIStatus.hidden = true;
     checkLanguagePackStatus();
   } else {
-    showBuiltInAIStatus('unavailable',
-      '⚠️ Chrome 内置翻译 API 不可用。请确保：\n' +
-      '1) Chrome 版本 ≥ 131\n' +
-      '2) 已开启 chrome://flags/#translation-api');
-    elements.langPackStatusIcon.textContent = '❌';
-    elements.langPackStatusText.textContent = 'API 不可用，无法检测语言包';
+    dom.builtInAIStatus.hidden = false;
+    dom.builtInAIStatus.dataset.type = 'unavailable';
+    dom.builtInAIStatus.textContent =
+      'Chrome 内置翻译 API 不可用。请确保：1) Chrome 版本 ≥ 131  2) 已开启 chrome://flags/#translation-api';
+
+    setLangPackIndicator('api-unavailable');
+    dom.langPackSection.hidden = false;
+    dom.langPackStatusText.textContent = 'API 不可用，无法检测语言包';
+    dom.installLangPackBtn.hidden = true;
+    dom.checkLangPackBtn.hidden = true;
   }
 }
 
-function showBuiltInAIStatus(type, message) {
-  elements.builtInAIStatus.style.display = 'block';
-  elements.builtInAIStatus.textContent = message;
-  elements.builtInAIStatus.className = `builtin-ai-status builtin-ai-${type}`;
+// ==================== 6. API Config ====================
+
+function bindPresetUrls() {
+  document.querySelectorAll('.preset-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      dom.apiBaseUrl.value = btn.dataset.url;
+      toast('已设置 API 地址: ' + btn.dataset.url, 'info');
+    });
+  });
 }
-
-// ==================== 配置加载 ====================
-
-async function loadConfig() {
-  try {
-    const config = await chrome.storage.sync.get(DEFAULT_CONFIG);
-    
-    elements.apiKey.value = config.apiKey || '';
-    elements.apiBaseUrl.value = config.apiBaseUrl || DEFAULT_CONFIG.apiBaseUrl;
-    elements.model.value = config.model || DEFAULT_CONFIG.model;
-    elements.customModel.value = config.customModel || '';
-    elements.targetLanguage.value = config.targetLanguage || DEFAULT_CONFIG.targetLanguage;
-    elements.systemPrompt.value = config.systemPrompt || DEFAULT_CONFIG.systemPrompt;
-    elements.disableThinking.checked = config.disableThinking !== undefined ? config.disableThinking : DEFAULT_CONFIG.disableThinking;
-    
-    // 翻译模式
-    const mode = config.translationMode || DEFAULT_CONFIG.translationMode;
-    if (mode === TRANSLATION_MODE.LOCAL) {
-      elements.modeLocal.checked = true;
-    } else {
-      elements.modeRemote.checked = true;
-    }
-    updateModeHint(config.apiKey || '');
-
-    // 界面设置
-    elements.fontSize.value = config.fontSize || DEFAULT_CONFIG.fontSize;
-    elements.fontSizeValue.textContent = (config.fontSize || DEFAULT_CONFIG.fontSize) + 'px';
-    elements.popupWidth.value = config.popupWidth || DEFAULT_CONFIG.popupWidth;
-    elements.popupWidthValue.textContent = (config.popupWidth || DEFAULT_CONFIG.popupWidth) + 'px';
-    elements.popupBorderColor.value = config.popupBorderColor || DEFAULT_CONFIG.popupBorderColor;
-    elements.popupBorderColorValue.textContent = config.popupBorderColor || DEFAULT_CONFIG.popupBorderColor;
-    elements.popupBorderWidth.value = config.popupBorderWidth || DEFAULT_CONFIG.popupBorderWidth;
-    elements.popupBorderWidthValue.textContent = (config.popupBorderWidth || DEFAULT_CONFIG.popupBorderWidth) + 'px';
-    elements.showPageTranslateFab.checked = config.showPageTranslateFab || false;
-    
-    // 检查是否需要显示自定义模型输入框
-    toggleCustomModelInput();
-    
-    console.log('[AI Translator] Config loaded');
-  } catch (error) {
-    console.error('[AI Translator] Failed to load config:', error);
-    showStatus('加载配置失败', 'error');
-  }
-}
-
-// ==================== 配置保存 ====================
-
-async function saveConfig() {
-  const translationMode = elements.modeLocal.checked ? TRANSLATION_MODE.LOCAL : TRANSLATION_MODE.REMOTE;
-
-  const config = {
-    translationMode: translationMode,
-    apiKey: elements.apiKey.value.trim(),
-    apiBaseUrl: elements.apiBaseUrl.value.trim() || DEFAULT_CONFIG.apiBaseUrl,
-    model: elements.model.value,
-    customModel: elements.customModel.value.trim(),
-    targetLanguage: elements.targetLanguage.value,
-    systemPrompt: elements.systemPrompt.value.trim() || DEFAULT_CONFIG.systemPrompt,
-    disableThinking: elements.disableThinking.checked,
-    fontSize: parseInt(elements.fontSize.value, 10),
-    popupWidth: parseInt(elements.popupWidth.value, 10),
-    popupBorderColor: elements.popupBorderColor.value,
-    popupBorderWidth: parseInt(elements.popupBorderWidth.value, 10),
-    showPageTranslateFab: elements.showPageTranslateFab.checked
-  };
-
-  // 本地模式不需要 API Key
-  if (translationMode === TRANSLATION_MODE.REMOTE) {
-    if (!config.apiKey) {
-      showStatus('远程翻译模式需要配置 API 密钥', 'error');
-      elements.apiKey.focus();
-      return;
-    }
-  }
-
-  try {
-    await chrome.storage.sync.set(config);
-    showStatus('设置已保存！', 'success');
-    console.log('[AI Translator] Config saved, translationMode:', translationMode);
-  } catch (error) {
-    console.error('[AI Translator] Failed to save config:', error);
-    showStatus('保存失败: ' + error.message, 'error');
-  }
-}
-
-// ==================== 重置配置 ====================
-
-async function resetConfig() {
-  if (!confirm('确定要重置所有设置为默认值吗？')) {
-    return;
-  }
-
-  try {
-    await chrome.storage.sync.set(DEFAULT_CONFIG);
-    loadConfig();
-    showStatus('已重置为默认设置', 'success');
-    console.log('[AI Translator] Config reset');
-  } catch (error) {
-    console.error('[AI Translator] Failed to reset config:', error);
-    showStatus('重置失败: ' + error.message, 'error');
-  }
-}
-
-// ==================== 自定义模型切换 ====================
 
 function toggleCustomModelInput() {
-  const isCustom = elements.model.value === 'custom';
-  elements.customModelGroup.style.display = isCustom ? 'block' : 'none';
+  dom.customModelGroup.hidden = dom.model.value !== 'custom';
 }
 
-// ==================== 测试连接 ====================
-
 async function testApiConnection() {
-  const apiKey = elements.apiKey.value.trim();
-  const apiBaseUrl = elements.apiBaseUrl.value.trim() || DEFAULT_CONFIG.apiBaseUrl;
-  const model = elements.model.value;
-  const customModel = elements.customModel.value.trim();
-  
+  const apiKey = dom.apiKey.value.trim();
+  const apiBaseUrl = dom.apiBaseUrl.value.trim() || DEFAULT_CONFIG.apiBaseUrl;
+
   if (!apiKey) {
-    showStatus('请先输入API密钥', 'error');
-    elements.apiKey.focus();
+    toast('请先输入 API 密钥', 'error');
+    dom.apiKey.focus();
     return;
   }
 
+  const model = dom.model.value;
+  const customModel = dom.customModel.value.trim();
   const actualModel = model === 'custom' ? customModel : model;
 
   if (!actualModel) {
-    showStatus('请选择或输入模型', 'error');
+    toast('请选择或输入模型', 'error');
     return;
   }
 
-  showStatus('正在测试连接...', 'info');
-  elements.testBtn.disabled = true;
+  setButtonLoading(dom.testBtn, true);
 
   try {
     const response = await chrome.runtime.sendMessage({
@@ -331,44 +252,122 @@ async function testApiConnection() {
     });
 
     if (response && response.success) {
-      showStatus('✅ API连接成功！', 'success');
+      toast('API 连接成功', 'success');
     } else {
-      const errorMsg = response?.error || '未知错误';
-      showStatus('❌ 连接失败: ' + errorMsg, 'error');
+      toast('连接失败: ' + (response?.error || '未知错误'), 'error');
     }
   } catch (error) {
-    console.error('[AI Translator] Test connection error:', error);
-    showStatus('❌ 连接失败: ' + error.message, 'error');
+    toast('连接失败: ' + error.message, 'error');
   } finally {
-    elements.testBtn.disabled = false;
+    setButtonLoading(dom.testBtn, false);
   }
 }
 
-/**
- * 更新翻译模式提示信息
- * 根据当前选择的模式和 API Key 状态显示相应提示
- */
-function updateModeHint(apiKey) {
-  const isLocal = elements.modeLocal.checked;
-  const hasKey = apiKey && apiKey.trim() !== '';
+// ==================== 7. Settings CRUD ====================
 
-  if (isLocal) {
-    elements.modeHint.textContent = '✅ 当前使用 Chrome 内置离线 AI 翻译，无需联网，无需 API 密钥。首次使用需下载翻译模型。';
-    elements.modeHint.className = 'help-text';
-  } else if (!hasKey) {
-    elements.modeHint.textContent = '⚠️ 当前未配置 API 密钥，将自动降级为 Chrome 内置离线 AI 翻译。请在下方的 API 配置区域填写密钥以启用 LLM 翻译。';
-    elements.modeHint.className = 'help-text';
-  } else {
-    elements.modeHint.textContent = '✅ 已配置 API 密钥，将使用大语言模型进行翻译。切换到离线翻译可保护隐私、无需联网。';
-    elements.modeHint.className = 'help-text';
+async function loadSettings() {
+  try {
+    const config = await chrome.storage.sync.get(DEFAULT_CONFIG);
+
+    dom.apiKey.value = config.apiKey || '';
+    dom.apiBaseUrl.value = config.apiBaseUrl || DEFAULT_CONFIG.apiBaseUrl;
+    dom.model.value = config.model || DEFAULT_CONFIG.model;
+    dom.customModel.value = config.customModel || '';
+    dom.targetLanguage.value = config.targetLanguage || DEFAULT_CONFIG.targetLanguage;
+    dom.systemPrompt.value = config.systemPrompt || DEFAULT_CONFIG.systemPrompt;
+    dom.disableThinking.checked = config.disableThinking !== undefined ? config.disableThinking : DEFAULT_CONFIG.disableThinking;
+
+    const mode = config.translationMode || DEFAULT_CONFIG.translationMode;
+    if (mode === TRANSLATION_MODE.LOCAL) {
+      dom.modeLocal.checked = true;
+    } else {
+      dom.modeRemote.checked = true;
+    }
+    updateModeHint();
+
+    dom.fontSize.value = config.fontSize || DEFAULT_CONFIG.fontSize;
+    dom.fontSizeValue.textContent = (config.fontSize || DEFAULT_CONFIG.fontSize) + 'px';
+    dom.popupWidth.value = config.popupWidth || DEFAULT_CONFIG.popupWidth;
+    dom.popupWidthValue.textContent = (config.popupWidth || DEFAULT_CONFIG.popupWidth) + 'px';
+    dom.popupBorderColor.value = config.popupBorderColor || DEFAULT_CONFIG.popupBorderColor;
+    dom.popupBorderColorValue.textContent = (config.popupBorderColor || DEFAULT_CONFIG.popupBorderColor).toUpperCase();
+    dom.popupBorderWidth.value = config.popupBorderWidth || DEFAULT_CONFIG.popupBorderWidth;
+    dom.popupBorderWidthValue.textContent = (config.popupBorderWidth || DEFAULT_CONFIG.popupBorderWidth) + 'px';
+    dom.showPageTranslateFab.checked = config.showPageTranslateFab || false;
+
+    toggleCustomModelInput();
+  } catch (error) {
+    console.error('[AI Translator] Failed to load config:', error);
+    toast('加载配置失败', 'error');
   }
 }
 
-// ==================== 清除全文翻译缓存 ====================
+async function saveSettings() {
+  const translationMode = dom.modeLocal.checked ? TRANSLATION_MODE.LOCAL : TRANSLATION_MODE.REMOTE;
+
+  const config = {
+    translationMode,
+    apiKey: dom.apiKey.value.trim(),
+    apiBaseUrl: dom.apiBaseUrl.value.trim() || DEFAULT_CONFIG.apiBaseUrl,
+    model: dom.model.value,
+    customModel: dom.customModel.value.trim(),
+    targetLanguage: dom.targetLanguage.value,
+    systemPrompt: dom.systemPrompt.value.trim() || DEFAULT_CONFIG.systemPrompt,
+    disableThinking: dom.disableThinking.checked,
+    fontSize: parseInt(dom.fontSize.value, 10),
+    popupWidth: parseInt(dom.popupWidth.value, 10),
+    popupBorderColor: dom.popupBorderColor.value,
+    popupBorderWidth: parseInt(dom.popupBorderWidth.value, 10),
+    showPageTranslateFab: dom.showPageTranslateFab.checked,
+  };
+
+  if (translationMode === TRANSLATION_MODE.REMOTE && !config.apiKey) {
+    toast('远程翻译模式需要配置 API 密钥', 'error');
+    dom.apiKey.focus();
+    return;
+  }
+
+  try {
+    await chrome.storage.sync.set(config);
+    toast('设置已保存', 'success');
+  } catch (error) {
+    toast('保存失败: ' + error.message, 'error');
+  }
+}
+
+async function resetSettings() {
+  if (!confirm('确定要重置所有设置为默认值吗？')) return;
+
+  try {
+    await chrome.storage.sync.set(DEFAULT_CONFIG);
+    await loadSettings();
+    toast('已重置为默认设置', 'success');
+  } catch (error) {
+    toast('重置失败: ' + error.message, 'error');
+  }
+}
+
+// ==================== 8. UI Controls ====================
+
+function bindRangePreviews() {
+  dom.fontSize.addEventListener('input', () => {
+    dom.fontSizeValue.textContent = dom.fontSize.value + 'px';
+  });
+  dom.popupWidth.addEventListener('input', () => {
+    dom.popupWidthValue.textContent = dom.popupWidth.value + 'px';
+  });
+  dom.popupBorderWidth.addEventListener('input', () => {
+    dom.popupBorderWidthValue.textContent = dom.popupBorderWidth.value + 'px';
+  });
+  dom.popupBorderColor.addEventListener('input', () => {
+    dom.popupBorderColorValue.textContent = dom.popupBorderColor.value.toUpperCase();
+  });
+}
 
 async function clearFabCache() {
-  elements.clearFabCacheBtn.disabled = true;
-  elements.clearFabCacheBtn.textContent = '⏳ 正在清除...';
+  setButtonLoading(dom.clearFabCacheBtn, true);
+  dom.clearFabCacheBtn.textContent = '正在清除...';
+
   try {
     const tabs = await chrome.tabs.query({});
     let count = 0;
@@ -377,62 +376,57 @@ async function clearFabCache() {
         await chrome.tabs.sendMessage(tab.id, { action: 'clear-page-translate-cache' });
         count++;
       } catch (e) {
-        // 该标签页未加载内容脚本，跳过
+        // 标签页未加载内容脚本，跳过
       }
     }
-    showStatus(`已清除 ${count} 个标签页的全文翻译缓存`, 'success');
+    toast('已清除 ' + count + ' 个标签页的全文翻译缓存', 'success');
   } catch (error) {
-    showStatus('清除缓存失败: ' + error.message, 'error');
+    toast('清除缓存失败: ' + error.message, 'error');
   } finally {
-    elements.clearFabCacheBtn.disabled = false;
-    elements.clearFabCacheBtn.textContent = '🗑️ 清除全文翻译缓存';
+    setButtonLoading(dom.clearFabCacheBtn, false);
+    dom.clearFabCacheBtn.textContent = '清除全文翻译缓存';
   }
 }
 
-// ==================== 事件监听 ====================
+// ==================== 9. Event Binding ====================
 
-elements.saveBtn.addEventListener('click', saveConfig);
-elements.resetBtn.addEventListener('click', resetConfig);
-elements.testBtn.addEventListener('click', testApiConnection);
-elements.clearFabCacheBtn.addEventListener('click', clearFabCache);
-elements.model.addEventListener('change', toggleCustomModelInput);
+function bindEvents() {
+  dom.saveBtn.addEventListener('click', saveSettings);
+  dom.resetBtn.addEventListener('click', resetSettings);
+  dom.testBtn.addEventListener('click', testApiConnection);
+  dom.clearFabCacheBtn.addEventListener('click', clearFabCache);
+  dom.model.addEventListener('change', toggleCustomModelInput);
+  dom.installLangPackBtn.addEventListener('click', installLanguagePack);
+  dom.checkLangPackBtn.addEventListener('click', checkLanguagePackStatus);
 
-// 语言包相关事件
-elements.installLangPackBtn.addEventListener('click', installLanguagePack);
-elements.checkLangPackBtn.addEventListener('click', checkLanguagePackStatus);
+  dom.targetLanguage.addEventListener('change', () => {
+    if (dom.modeLocal.checked) checkLanguagePackStatus();
+  });
 
-// 目标语言切换时重新检测语言包
-elements.targetLanguage.addEventListener('change', () => {
-  if (elements.modeLocal.checked) {
-    checkLanguagePackStatus();
-  }
-});
+  dom.modeLocal.addEventListener('change', () => {
+    if (dom.modeLocal.checked) {
+      updateModeHint();
+      checkLanguagePackStatus();
+    }
+  });
 
-// 翻译模式切换联动
-elements.modeLocal.addEventListener('change', () => {
-  if (elements.modeLocal.checked) {
-    updateModeHint(elements.apiKey.value);
-    checkLanguagePackStatus();
-  }
-});
+  dom.modeRemote.addEventListener('change', () => {
+    if (dom.modeRemote.checked) updateModeHint();
+  });
 
-elements.modeRemote.addEventListener('change', () => {
-  if (elements.modeRemote.checked) {
-    updateModeHint(elements.apiKey.value);
-  }
-});
+  dom.apiKey.addEventListener('input', updateModeHint);
+}
 
-// API Key 输入时实时更新提示
-elements.apiKey.addEventListener('input', () => {
-  updateModeHint(elements.apiKey.value);
-});
+// ==================== 10. Init ====================
 
-// 页面加载时读取配置
-document.addEventListener('DOMContentLoaded', () => {
-  loadConfig();
-  initPresetUrls();
-  // 延迟检测内置 AI 可用性（等 DOM 渲染完成）
-  setTimeout(checkBuiltInAIAvailability, 500);
-});
+function init() {
+  loadSettings();
+  bindPresetUrls();
+  bindRangePreviews();
+  bindEvents();
+  requestAnimationFrame(checkBuiltInAI);
+}
+
+document.addEventListener('DOMContentLoaded', init);
 
 console.log('[AI Translator] Options page loaded');

@@ -3,211 +3,176 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AI翻译助手 - 设置</title>
+  <title>AI 翻译助手 - 设置</title>
   <link rel="stylesheet" href="options.css">
 </head>
 <body>
-  <div class="container">
-    <header class="header">
-      <h1>🌐 AI翻译助手设置</h1>
-      <p class="subtitle">配置您的翻译API和偏好设置</p>
+  <div class="card">
+    <header class="card-header">
+      <h1 class="card-title">AI 翻译助手</h1>
+      <span class="mode-badge" id="modeBadge" data-mode="remote">远程翻译</span>
     </header>
 
-    <main class="main">
-      <section class="section">
-        <h2>翻译模式</h2>
-        <div class="form-group">
-          <div class="radio-group" id="translationModeGroup">
-            <label class="radio-label">
+    <div class="toast-host" id="toastHost" aria-live="polite"></div>
+
+    <main class="card-body">
+      <div class="card-body-col">
+        <section class="section">
+          <h2 class="section-title">翻译模式</h2>
+          <div class="radio-group" id="modeGroup">
+            <label class="radio-card">
               <input type="radio" name="translationMode" value="local" id="modeLocal">
-              <span class="radio-title">📦 Chrome 离线翻译（内置 AI）</span>
-              <span class="radio-desc">使用 Chrome 内置 AI 翻译模型，无需联网，翻译完全在本地设备上进行</span>
+              <div class="radio-card-body">
+                <span class="radio-card-title">Chrome 离线翻译</span>
+                <span class="radio-card-desc">无需联网，翻译完全在本地完成，保护隐私</span>
+              </div>
             </label>
-            <label class="radio-label">
+            <label class="radio-card">
               <input type="radio" name="translationMode" value="remote" id="modeRemote">
-              <span class="radio-title">🤖 远程翻译（大语言模型）</span>
-              <span class="radio-desc">使用 OpenAI 兼容 API 的大语言模型进行翻译，需配置 API 密钥</span>
+              <div class="radio-card-body">
+                <span class="radio-card-title">远程 LLM 翻译</span>
+                <span class="radio-card-desc">使用 OpenAI 兼容 API，翻译质量更高</span>
+              </div>
             </label>
           </div>
-          <div id="builtInAIStatus" class="builtin-ai-status" style="display:none;"></div>
-          <p class="help-text" id="modeHint">选择翻译方式。未配置 API 密钥时将自动使用离线翻译。</p>
-        </div>
-      </section>
-
-      <section class="section" id="langPackSection">
-        <h2>📦 离线翻译语言包</h2>
-        <div class="form-group">
-          <div id="langPackStatus" class="lang-pack-status">
-            <span id="langPackStatusIcon">⏳</span>
-            <span id="langPackStatusText">正在检测...</span>
+          <p class="hint" id="modeHint">未配置 API 密钥时自动降级为离线翻译</p>
+          <div class="api-status" id="builtInAIStatus" hidden></div>
+          <div class="lang-pack" id="langPackSection" hidden>
+            <div class="lang-pack-row">
+              <span class="indicator-dot" id="langPackIndicator"></span>
+              <span id="langPackStatusText">检测语言包...</span>
+            </div>
+            <div class="lang-pack-actions">
+              <button id="installLangPackBtn" class="btn btn-sm" hidden>安装语言包</button>
+              <button id="checkLangPackBtn" class="btn btn-ghost btn-sm" hidden>重新检测</button>
+            </div>
+            <p class="hint" id="langPackHint"></p>
           </div>
-          <button id="installLangPackBtn" class="btn btn-primary" style="display:none;">
-            📥 安装语言包
-          </button>
-          <button id="checkLangPackBtn" class="btn btn-test" style="display:none;">
-            🔄 重新检测
-          </button>
-          <p class="help-text" id="langPackHint">
-            离线翻译需要安装 Google TranslateKit 语言包（一次性下载，之后完全离线使用）。
-          </p>
-        </div>
-      </section>
+        </section>
 
-      <section class="section">
-        <h2>API 配置</h2>
-        <div class="form-group">
-          <label for="apiKey">API 密钥</label>
-          <input type="password" id="apiKey" placeholder="输入您的 OpenAI API 密钥">
-          <p class="help-text">支持 OpenAI、Azure OpenAI 等兼容 OpenAI API 格式的服务</p>
-        </div>
-
-        <div class="form-group">
-          <label for="apiBaseUrl">API Base URL</label>
-          <input type="url" id="apiBaseUrl" placeholder="https://api.openai.com/v1">
-          <p class="help-text">
-            常用服务：
-            <a href="#" class="preset-url" data-url="https://api.openai.com/v1">OpenAI官方</a> |
-            <a href="#" class="preset-url" data-url="https://api.siliconflow.cn/v1">SiliconFlow</a> |
-            <a href="#" class="preset-url" data-url="https://api.deepseek.com/v1">DeepSeek</a>
-          </p>
-        </div>
-
-        <div class="form-group">
-          <button id="testBtn" class="btn btn-test">🔍 测试连接</button>
-          <p class="help-text">点击测试按钮验证 API 配置是否正确</p>
-        </div>
-      </section>
-
-      <section class="section">
-        <h2>模型配置</h2>
-        <div class="form-group">
-          <label for="model">模型</label>
-          <select id="model">
-            <optgroup label="OpenAI">
-              <option value="gpt-4o-mini" selected>GPT-4o-mini</option>
-              <option value="gpt-4o">GPT-4o</option>
-            </optgroup>
-            <optgroup label="DeepSeek（推理模型）">
-              <option value="deepseek-chat">DeepSeek Chat</option>
-              <option value="deepseek-reasoner">DeepSeek Reasoner（支持思考模式）</option>
-            </optgroup>
-            <optgroup label="其他">
-              <option value="custom">自定义模型</option>
-            </optgroup>
-          </select>
-          <p class="help-text">DeepSeek Reasoner 等推理模型支持关闭思考模式以获得更快的响应</p>
-        </div>
-
-        <div class="form-group custom-model-group" style="display: none;">
-          <label for="customModel">自定义模型名称</label>
-          <input type="text" id="customModel" placeholder="例如: gpt-4-vision-preview">
-        </div>
-
-        <div class="form-group">
-          <label class="checkbox-label">
-            <input type="checkbox" id="disableThinking">
-            <span>关闭思考模式（对推理/思考模型有效）</span>
-          </label>
-          <p class="help-text">启用后可关闭思考模式以加快响应速度、避免超时。适用于 Qwen3/3.5、GLM-4.5+、GLM-5、DeepSeek-R1、Hunyuan-A13B 等推理模型。开启思考模式时自动使用流式请求。</p>
-        </div>
-      </section>
-
-      <section class="section">
-        <h2>翻译设置</h2>
-        <div class="form-group">
-          <label for="targetLanguage">目标语言</label>
-          <select id="targetLanguage">
-            <option value="zh-CN" selected>简体中文</option>
-            <option value="zh-TW">繁体中文</option>
-            <option value="en">English</option>
-            <option value="ja">日本語</option>
-            <option value="ko">한국어</option>
-            <option value="fr">Français</option>
-            <option value="de">Deutsch</option>
-            <option value="es">Español</option>
-            <option value="ru">Русский</option>
-          </select>
-        </div>
-
-        <div class="form-group">
-          <label for="systemPrompt">System Prompt (系统提示词)</label>
-          <textarea id="systemPrompt" rows="4" placeholder="输入自定义的翻译提示词"></textarea>
-          <p class="help-text">
-            自定义AI的翻译风格和行为。留空使用默认提示词。
-          </p>
-        </div>
-      </section>
-
-      <section class="section">
-        <h2>界面设置</h2>
-        <div class="form-group">
-          <label for="fontSize">翻译结果字体大小</label>
-          <div class="range-group">
-            <input type="range" id="fontSize" min="10" max="28" step="1" value="14">
-            <span class="range-value" id="fontSizeValue">14px</span>
+        <section class="section">
+          <h2 class="section-title">翻译设置</h2>
+          <div class="form-group">
+            <label for="targetLanguage">目标语言</label>
+            <select id="targetLanguage">
+              <option value="zh-CN">简体中文</option>
+              <option value="zh-TW">繁体中文</option>
+              <option value="en">English</option>
+              <option value="ja">日本語</option>
+              <option value="ko">한국어</option>
+              <option value="fr">Français</option>
+              <option value="de">Deutsch</option>
+              <option value="es">Español</option>
+              <option value="ru">Русский</option>
+            </select>
           </div>
-          <p class="help-text">调整翻译弹窗中文字的大小（10px - 28px）</p>
-        </div>
-
-        <div class="form-group">
-          <label for="popupWidth">默认弹窗宽度</label>
-          <div class="range-group">
-            <input type="range" id="popupWidth" min="200" max="800" step="20" value="280">
-            <span class="range-value" id="popupWidthValue">280px</span>
+          <div class="form-group">
+            <label for="systemPrompt">System Prompt</label>
+            <textarea id="systemPrompt" rows="3" placeholder="自定义翻译风格，留空使用默认"></textarea>
           </div>
-          <p class="help-text">翻译弹窗的默认宽度（也可在弹窗左边缘拖拽调整）</p>
-        </div>
+        </section>
+      </div>
 
-        <div class="form-group">
-          <label for="popupBorderColor">弹窗边框颜色</label>
-          <div class="color-group">
-            <input type="color" id="popupBorderColor" value="#1a365d">
-            <span class="color-value" id="popupBorderColorValue">#1a365d</span>
+      <div class="card-body-col">
+        <section class="section" id="apiSection">
+          <h2 class="section-title">API 配置</h2>
+          <div class="form-group">
+            <label for="apiKey">API 密钥 <span class="required" id="apiKeyRequired" hidden>*</span></label>
+            <input type="password" id="apiKey" placeholder="sk-..." autocomplete="off" spellcheck="false">
           </div>
-          <p class="help-text">翻译弹窗边框颜色（与翻译文字颜色保持一致）</p>
-        </div>
-
-        <div class="form-group">
-          <label for="popupBorderWidth">弹窗边框宽度</label>
-          <div class="range-group">
-            <input type="range" id="popupBorderWidth" min="1" max="8" step="1" value="2">
-            <span class="range-value" id="popupBorderWidthValue">2px</span>
+          <div class="form-group">
+            <label for="apiBaseUrl">API 地址</label>
+            <input type="url" id="apiBaseUrl" placeholder="https://api.openai.com/v1" spellcheck="false">
+            <div class="preset-row">
+              <button type="button" class="preset-btn" data-url="https://api.openai.com/v1">OpenAI</button>
+              <button type="button" class="preset-btn" data-url="https://api.siliconflow.cn/v1">SiliconFlow</button>
+              <button type="button" class="preset-btn" data-url="https://api.deepseek.com/v1">DeepSeek</button>
+            </div>
           </div>
-          <p class="help-text">边框的粗细程度（1px - 8px）</p>
-        </div>
+          <div class="form-group">
+            <label for="model">模型</label>
+            <select id="model">
+              <optgroup label="OpenAI">
+                <option value="gpt-4o-mini" selected>GPT-4o-mini</option>
+                <option value="gpt-4o">GPT-4o</option>
+              </optgroup>
+              <optgroup label="DeepSeek">
+                <option value="deepseek-chat">DeepSeek Chat</option>
+                <option value="deepseek-reasoner">DeepSeek Reasoner</option>
+              </optgroup>
+              <optgroup label="其他">
+                <option value="custom">自定义模型</option>
+              </optgroup>
+            </select>
+          </div>
+          <div class="form-group" id="customModelGroup" hidden>
+            <label for="customModel">自定义模型名称</label>
+            <input type="text" id="customModel" placeholder="gpt-4-vision-preview" spellcheck="false">
+          </div>
+          <div class="form-inline">
+            <label class="checkbox-label">
+              <input type="checkbox" id="disableThinking">
+              <span>关闭思考模式</span>
+            </label>
+            <button id="testBtn" class="btn btn-outline">测试连接</button>
+          </div>
+        </section>
 
-        <div class="form-group">
-          <label class="checkbox-label">
-            <input type="checkbox" id="showPageTranslateFab">
-            <span>显示全文翻译悬浮按钮</span>
-          </label>
-          <p class="help-text">在页面右下角显示「译」悬浮按钮，点击后可对全文进行双语对照翻译，再次点击切回原文</p>
-        </div>
+        <section class="section">
+          <h2 class="section-title">界面设置</h2>
+          <div class="settings-grid">
+            <div class="form-group">
+              <label for="fontSize">字体大小 <span class="range-label" id="fontSizeValue">14px</span></label>
+              <input type="range" id="fontSize" min="10" max="28" step="1" value="14">
+            </div>
+            <div class="form-group">
+              <label for="popupWidth">弹窗宽度 <span class="range-label" id="popupWidthValue">280px</span></label>
+              <input type="range" id="popupWidth" min="200" max="800" step="20" value="280">
+            </div>
+            <div class="form-group">
+              <label for="popupBorderWidth">边框宽度 <span class="range-label" id="popupBorderWidthValue">2px</span></label>
+              <input type="range" id="popupBorderWidth" min="1" max="8" step="1" value="2">
+            </div>
+            <div class="form-group">
+              <label for="popupBorderColor">边框颜色</label>
+              <div class="color-wrap">
+                <input type="color" id="popupBorderColor" value="#1a365d">
+                <span class="color-hex" id="popupBorderColorValue">#1A365D</span>
+              </div>
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="checkbox-label">
+              <input type="checkbox" id="showPageTranslateFab">
+              <span>显示全文翻译悬浮按钮</span>
+            </label>
+          </div>
+          <button id="clearFabCacheBtn" class="btn btn-ghost btn-sm">清除全文翻译缓存</button>
+        </section>
+      </div>
 
-        <div class="form-group">
-          <button id="clearFabCacheBtn" class="btn btn-test">🗑️ 清除全文翻译缓存</button>
-          <p class="help-text">清除所有标签页中全文翻译的缓存数据（含 IndexedDB 持久化缓存）</p>
+      <section class="section section-full">
+        <h2 class="section-title">快捷键</h2>
+        <div class="shortcut-list">
+          <div class="shortcut-item">
+            <kbd>Ctrl+Shift+T</kbd>
+            <span>翻译选中文本</span>
+          </div>
+          <div class="shortcut-item">
+            <kbd>Esc</kbd>
+            <span>关闭翻译窗口</span>
+          </div>
         </div>
-      </section>
-
-      <section class="section">
-        <h2>快捷键</h2>
-        <div class="shortcut-info">
-          <p><strong>Ctrl+Shift+T</strong> - 翻译选中的文本</p>
-          <p><strong>Esc</strong> - 关闭翻译窗口</p>
-          <p class="help-text">可在 Chrome 扩展设置中自定义快捷键</p>
-        </div>
+        <p class="hint">可在 <a href="chrome://extensions/shortcuts" target="_blank">Chrome 扩展快捷键设置</a> 中自定义</p>
       </section>
     </main>
 
-    <footer class="footer">
-      <button id="saveBtn" class="btn btn-primary">💾 保存设置</button>
-      <button id="resetBtn" class="btn btn-secondary">🔄 重置默认</button>
-      <div id="status" class="status"></div>
+    <footer class="card-footer">
+      <button id="resetBtn" class="btn btn-ghost">重置默认</button>
+      <button id="saveBtn" class="btn btn-primary">保存设置</button>
     </footer>
   </div>
 
-  <!-- 加载共享配置 -->
   <script src="config.js"></script>
   <script src="options.js"></script>
 </body>

@@ -103,22 +103,76 @@
   }
 
   /**
-   * 收集页面中的 <p> 和 <h1>~<h6> 元素进行翻译
+   * 收集页面内容进行翻译
+   *
+   * 策略：优先在语义化内容容器（article/main/#readme 等）内查找，
+   * 找不到时回退到全页搜索，但排除导航/页眉/页脚/侧边栏等 UI 区域。
    */
   function collectTextBlocks(root) {
     var blocks = [];
-    var elements = root.querySelectorAll('p, h1, h2, h3, h4, h5, h6');
+    var diagLogs = [];
 
-    for (var i = 0; i < elements.length; i++) {
-      var el = elements[i];
-      if (!isVisible(el)) continue;
-      if (el.hasAttribute('data-ai-translated')) continue;
-      // 跳过按钮/链接/标签页等交互元素内部的文本，防止翻译 UI 控件
-      if (el.closest('button, a[href], [role="button"], [role="tab"], summary, select, input, textarea')) continue;
-      var text = el.textContent.trim();
-      if (text.length < MIN_TEXT_LENGTH) continue;
-      blocks.push({ element: el, text: text });
+    // 按精确度降序选择内容容器，避免嵌套重复
+    var searchRoots;
+    var isFallback = false;
+
+    // 1) article 最精确（如 GitHub 的 README）
+    var articles = root.querySelectorAll('article');
+    if (articles.length > 0) {
+      searchRoots = articles;
+      diagLogs.push('STEP1: found ' + articles.length + ' <article>');
+    } else {
+      // 2) main / #readme / markdown-body 次之
+      var mains = root.querySelectorAll('main, [role="main"], #readme, .markdown-body, .readme-holder');
+      if (mains.length > 0) {
+        searchRoots = mains;
+        diagLogs.push('STEP2: found ' + mains.length + ' <main>/[role=main]');
+        // Show first main's class/id for identification
+        var firstMain = mains[0];
+        diagLogs.push('  first main: <' + firstMain.tagName + (firstMain.id ? ' #' + firstMain.id : '') + (firstMain.className ? ' class="' + firstMain.className.substring(0, 60) + '"' : '') + '>');
+        // Check what child sections exist in main
+        diagLogs.push('  children in main: ' + Array.from(firstMain.children).map(function(c) { return '<' + c.tagName + (c.id ? ' #' + c.id : '') + ' class="' + (c.className ? c.className.substring(0, 30) : '') + '">'; }).join(', '));
+      } else {
+        // 3) 回退：全页搜索，排除 UI 区域
+        searchRoots = [root];
+        isFallback = true;
+        diagLogs.push('STEP3: fallback full-document');
+      }
     }
+
+    for (var sr = 0; sr < searchRoots.length; sr++) {
+      var scope = searchRoots[sr];
+      var elements = scope.querySelectorAll(
+        'p, h1, h2, h3, h4, h5, h6, li, td, th, blockquote'
+      );
+
+      diagLogs.push('  scope has ' + elements.length + ' matching elements');
+
+      var filteredInvisible = 0, filteredInteractive = 0, filteredLiBlock = 0, filteredShort = 0, filteredTranslated = 0, filteredDetails = 0, filteredUIRegion = 0;
+
+      for (var i = 0; i < elements.length; i++) {
+        var el = elements[i];
+        if (!isVisible(el)) { filteredInvisible++; continue; }
+        if (el.hasAttribute('data-ai-translated')) { filteredTranslated++; continue; }
+        if (el.closest('details:not([open])')) { filteredDetails++; continue; }
+        if (el.closest('button, a[href], [role="button"], [role="tab"], summary, select, input, textarea')) { filteredInteractive++; continue; }
+        if (isFallback && el.closest('nav, header, footer, aside, [role="navigation"], [role="banner"], [role="contentinfo"]')) { filteredUIRegion++; continue; }
+        if (el.tagName === 'LI') {
+          var hasBlockChild = el.querySelector('p, h1, h2, h3, h4, h5, h6, ul, ol, div');
+          if (hasBlockChild) { filteredLiBlock++; continue; }
+        }
+        var text = el.textContent.trim();
+        if (text.length < MIN_TEXT_LENGTH) { filteredShort++; continue; }
+        blocks.push({ element: el, text: text });
+      }
+
+      diagLogs.push('  filters: invisible=' + filteredInvisible + ' interactive=' + filteredInteractive + ' li-blockchild=' + filteredLiBlock + ' short=' + filteredShort + ' translated=' + filteredTranslated + ' details=' + filteredDetails + ' ui-region=' + filteredUIRegion);
+    }
+
+    diagLogs.push('FINAL: ' + blocks.length + ' blocks collected');
+    diagLogs.push('TAGS: ' + blocks.map(function(b) { return b.element.tagName + '("' + b.text.substring(0, 30) + '...")'; }).join(', '));
+    console.log(LOG_PREFIX, 'collectTextBlocks diagnostic:\n' + diagLogs.join('\n'));
+    console.log(LOG_PREFIX, 'collectTextBlocks FULL:', JSON.stringify(blocks.map(function(b) { return { tag: b.element.tagName, text: b.text.substring(0, 60), parent: b.element.parentElement ? b.element.parentElement.className || b.element.parentElement.tagName : '?' }; })));
 
     return blocks;
   }
@@ -297,31 +351,60 @@
 
   /**
    * 在原文块后插入翻译行
-   * 复制原文的字体/颜色/宽度等 computed 样式，保持视觉一致
+   * 根据元素类型选择合法包装标签：
+   * - <li> → 用 <li> 包装，使 <ul>/<ol> 结构合法
+   * - <td>/<th> → 用 <div> 追加为单元格子元素
+   * - 其他（p/h1-h6/blockquote）→ 用 <div> 跟在原文后（合法块级相邻）
+   * 复制原文的字体/文本样式，保持视觉一致
    */
   function insertTranslation(blockEl, translation) {
-    var div = document.createElement('div');
-    div.className = 'ai-translation';
-    div.textContent = translation;
-    div.setAttribute('data-ai-is-translation', 'true');
+    var tag = blockEl.tagName;
+    var wrapper;
+
+    if (tag === 'LI') {
+      // <li> 后插入 <div> 在 <ul>/<ol> 中非法，浏览器会重排 DOM。
+      // 用 <li class="ai-translation"> 替代 <div>，保持在列表结构内。
+      wrapper = document.createElement('li');
+    } else if (tag === 'TD' || tag === 'TH') {
+      // <td>/<th> 后不能直接插块级兄弟（表格模型限制）。
+      // 将译文 <div> 追加为单元格子元素。
+      wrapper = document.createElement('div');
+    } else {
+      // p, h1-h6, blockquote 等：块级兄弟，<div> 合法
+      wrapper = document.createElement('div');
+    }
+
+    wrapper.className = 'ai-translation';
+    wrapper.textContent = translation;
+    wrapper.setAttribute('data-ai-is-translation', 'true');
     blockEl.setAttribute('data-ai-translated', 'true');
 
     // 复制原文的字体/文本样式
     var orig = window.getComputedStyle(blockEl);
-    div.style.fontFamily = orig.fontFamily;
-    div.style.fontSize = orig.fontSize;
-    div.style.fontWeight = orig.fontWeight;
-    div.style.lineHeight = orig.lineHeight;
-    div.style.color = orig.color;
-    div.style.textAlign = orig.textAlign;
-    div.style.letterSpacing = orig.letterSpacing;
-    div.style.wordSpacing = orig.wordSpacing;
+    wrapper.style.fontFamily = orig.fontFamily;
+    wrapper.style.fontSize = orig.fontSize;
+    wrapper.style.fontWeight = orig.fontWeight;
+    wrapper.style.lineHeight = orig.lineHeight;
+    wrapper.style.color = orig.color;
+    wrapper.style.textAlign = orig.textAlign;
+    wrapper.style.letterSpacing = orig.letterSpacing;
+    wrapper.style.wordSpacing = orig.wordSpacing;
 
     // 不移除/修改原文和译文的外边距——插入的块级元素自然跟随原文下方，
     // 让页面自身的 CSS 控制父容器布局。暴力负边距或强制 max-width 会破坏
     // flex/grid 容器和 inline 排版（如 GitHub 页面 offsetWidth 为 1px 导致竖排）。
 
-    blockEl.after(div);
+    if (tag === 'TD' || tag === 'TH') {
+      // 表格单元格：追加为子元素（<td><div class="ai-translation">译文</div></td>）
+      blockEl.appendChild(wrapper);
+    } else if (tag === 'LI') {
+      // 列表项：在父 <ul>/<ol> 中插入同级 <li class="ai-translation">，
+      // 放在原文 <li> 后面
+      blockEl.parentNode.insertBefore(wrapper, blockEl.nextSibling);
+    } else {
+      // 普通块级元素：跟在原文后
+      blockEl.after(wrapper);
+    }
   }
 
   /**

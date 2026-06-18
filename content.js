@@ -547,6 +547,9 @@ if (window.translatorContentScriptLoaded) {
 
       console.log('[AI Translator] Selected text:', text.substring(0, 50) + (text.length > 50 ? '...' : ''));
 
+      // 记录已处理的文本，防止同一文本重复触发
+      selectedText = text;
+
       // 固定状态下选中新文本 → 原地更新弹窗内容，不闪动
       if (isPinned && existingPopup) {
         reusePopupForNewTranslation(text);
@@ -610,6 +613,10 @@ if (window.translatorContentScriptLoaded) {
 
   // 全局点击检测：点击非图标区域时移除选择图标
   function handleDocumentMouseDown(event) {
+    // 双击/三连击的第二击 mousedown 不移除图标——
+    // 此时单词刚被选中，移除图标会导致显示→消失→再显示的闪烁
+    if (event.detail >= 2) return;
+
     if (selectionIcon && !selectionIcon.contains(event.target)) {
       removeSelectionIcon();
     }
