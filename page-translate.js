@@ -11,6 +11,8 @@
 
   // ==================== 常量 ====================
 
+  var fabDismissed = false;
+
   var LOG_PREFIX = '[AI Translator][Page]';
   var MIN_TEXT_LENGTH = 2;
   var CONCURRENCY_LOCAL = 5;       // LOCAL 模式并发数
@@ -580,6 +582,7 @@
   }
 
   function createFAB() {
+    if (fabDismissed) return;
     var existingFab = document.querySelector('.ai-translate-fab');
     if (existingFab) return;
 
@@ -592,6 +595,17 @@
       e.stopPropagation();
       toggleTranslate();
     });
+
+    var closeBtn = document.createElement('span');
+    closeBtn.className = 'ai-translate-fab-close';
+    closeBtn.textContent = '\u00D7';
+    closeBtn.setAttribute('title', '隐藏此按钮（刷新后重新显示）');
+    closeBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      fabDismissed = true;
+      fab.remove();
+    });
+    fab.appendChild(closeBtn);
 
     document.body.appendChild(fab);
     console.log(LOG_PREFIX, 'FAB created');
