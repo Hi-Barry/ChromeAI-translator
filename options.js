@@ -20,6 +20,7 @@ const dom = {
   popupBorderWidth: document.getElementById('popupBorderWidth'),
   popupBorderWidthValue: document.getElementById('popupBorderWidthValue'),
   showPageTranslateFab: document.getElementById('showPageTranslateFab'),
+  autoInterceptPdf: document.getElementById('autoInterceptPdf'),
   clearFabCacheBtn: document.getElementById('clearFabCacheBtn'),
   testBtn: document.getElementById('testBtn'),
   saveBtn: document.getElementById('saveBtn'),
@@ -298,6 +299,7 @@ async function loadSettings() {
     dom.popupBorderWidth.value = config.popupBorderWidth || DEFAULT_CONFIG.popupBorderWidth;
     dom.popupBorderWidthValue.textContent = (config.popupBorderWidth || DEFAULT_CONFIG.popupBorderWidth) + 'px';
     dom.showPageTranslateFab.checked = config.showPageTranslateFab || false;
+    dom.autoInterceptPdf.checked = config.autoInterceptPdf !== undefined ? config.autoInterceptPdf : DEFAULT_CONFIG.autoInterceptPdf;
 
     toggleCustomModelInput();
   } catch (error) {
@@ -324,6 +326,7 @@ async function saveSettings() {
     popupBorderColor: dom.popupBorderColor.value,
     popupBorderWidth: parseInt(dom.popupBorderWidth.value, 10),
     showPageTranslateFab: dom.showPageTranslateFab.checked,
+    autoInterceptPdf: dom.autoInterceptPdf.checked,
   };
 
   if (translationMode === TRANSLATION_MODE.REMOTE && !config.apiKey) {

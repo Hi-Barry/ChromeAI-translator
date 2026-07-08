@@ -49,7 +49,9 @@ const DEFAULT_CONFIG = {
   // 翻译弹窗位置 {x,y}（px，相对视口左上）— null = 跟随选中位置
   popupPos: null,
   // 全文翻译悬浮按钮
-  showPageTranslateFab: false
+  showPageTranslateFab: false,
+  // PDF 自动拦截（访问 .pdf URL 自动跳转到扩展查看器）
+  autoInterceptPdf: true
 };
 
 // 支持思考模式的模型正则模式
