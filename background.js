@@ -649,8 +649,22 @@ chrome.contextMenus.onClicked.addListener(function (info, tab) {
 
 // ==================== PDF 自动拦截 ====================
 
-function openPdfViewer(pdfUrl) {
-  const viewerUrl = chrome.runtime.getURL('pdf-viewer.html') + '?file=' + encodeURIComponent(pdfUrl);
+async function openPdfViewer(pdfUrl) {
+  let viewerFile = pdfUrl;
+  // file:// URL 需在 background 读取后转为 blob URL：
+  // 1. viewer 的 validateFileURL 会拒绝跨域 file://（origin 为 "null"）
+  // 2. CSP connect-src * 不覆盖 file: 协议
+  // blob URL 的 origin 与扩展相同，绕过这两个限制
+  if (pdfUrl.startsWith('file:')) {
+    try {
+      const res = await fetch(pdfUrl);
+      const buf = await res.arrayBuffer();
+      viewerFile = URL.createObjectURL(new Blob([buf], { type: 'application/pdf' }));
+    } catch (err) {
+      console.error('[AI Translator] Failed to read file:// PDF:', err);
+    }
+  }
+  const viewerUrl = chrome.runtime.getURL('pdf-viewer.html') + '?file=' + encodeURIComponent(viewerFile);
   chrome.tabs.create({ url: viewerUrl });
 }
 
