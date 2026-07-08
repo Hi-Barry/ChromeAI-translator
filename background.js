@@ -620,11 +620,11 @@ async function handleTranslation(text, tabId) {
 
 // ==================== 右键菜单 ====================
 
-// 创建「翻译此页」右键菜单
+// 创建「选区翻译」右键菜单
 chrome.runtime.onInstalled.addListener(function () {
   chrome.contextMenus.create({
     id: 'translate-page',
-    title: '🌐 翻译此页',
+    title: '🌐 选区翻译',
     contexts: ['page']
   });
 });

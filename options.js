@@ -379,12 +379,12 @@ async function clearFabCache() {
         // 标签页未加载内容脚本，跳过
       }
     }
-    toast('已清除 ' + count + ' 个标签页的全文翻译缓存', 'success');
+    toast('已清除 ' + count + ' 个标签页的选区翻译缓存', 'success');
   } catch (error) {
     toast('清除缓存失败: ' + error.message, 'error');
   } finally {
     setButtonLoading(dom.clearFabCacheBtn, false);
-    dom.clearFabCacheBtn.textContent = '清除全文翻译缓存';
+    dom.clearFabCacheBtn.textContent = '清除选区翻译缓存';
   }
 }
 

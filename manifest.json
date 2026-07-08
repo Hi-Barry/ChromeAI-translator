@@ -47,7 +47,7 @@
       "suggested_key": {
         "default": "Ctrl+Shift+T"
       },
-      "description": "触发翻译"
+      "description": "进入选区翻译"
     }
   }
 }
