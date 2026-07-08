@@ -455,8 +455,11 @@ if (window.translatorContentScriptLoaded) {
 
     popup.innerHTML = `
       ${handlesHtml}
-      <button class="translator-pin-btn" id="translator-pin-btn" title="固定弹窗">📌</button>
-      <button class="translator-copy-btn" id="translator-copy-btn" title="复制翻译结果">📋</button>
+      <div class="translator-header">
+        <div class="translator-drag-indicator" title="拖动移动"></div>
+        <button class="translator-pin-btn" id="translator-pin-btn" title="固定弹窗">📌</button>
+        <button class="translator-copy-btn" id="translator-copy-btn" title="复制翻译结果">📋</button>
+      </div>
       <div class="translator-text translated-text" style="font-size: ${userConfig.fontSize}px; line-height: 1.7; color: ${userConfig.popupBorderColor};">正在翻译...</div>
     `;
 

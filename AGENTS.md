@@ -41,6 +41,8 @@ Chrome Extension (MV3) for bilingual translation. Two transport modes: Chrome bu
 - `manifest.json`: Stage 3 (updated) — `web_accessible_resources` for `vendor/pdfjs/build/*` + `vendor/pdfjs/web/*` + `pdf-viewer.html`; CSP 支持 `wasm-unsafe-eval` + `worker-src blob:` + `connect-src *`
 - `config.js`: Stages 2-3 — added `fabPos`/`popupPos`/`popupWidth`/`popupHeight`/`autoInterceptPdf` defaults
 - `options.html` / `options.js`: Stages 2-3 — FAB toggle, PDF auto-intercept toggle, popup height slider, geometry reset
+- `pdf-viewer-init.js`: 修复 PDF.js viewer 从 chrome-extension 源加载 `file://` / 跨源 URL 时的 `file origin does not match viewer's` 错误；在 viewer 初始化前截获 `?file=` 参数，fetch 二进制后通过 `PDFViewerApplication.open({ data, originalUrl })` 打开，并设置 `disablePreferences: true` 消除 AppOptions 警告
+- `content.js` / `translator-popup.css`: 在弹窗顶部新增 `translator-header` 拖拽条，把 pin/复制按钮移入 header；点击 header 可拖动弹窗，点击译文区仍可选择文本
 
 ## Where to Look
 
@@ -58,8 +60,8 @@ Chrome Extension (MV3) for bilingual translation. Two transport modes: Chrome bu
 | Communication protocol | [background.js](background.js:573) | `chrome.runtime.onMessage` — action: 'translate' / 'testConnection' |
 | 选区翻译引擎 | [page-translate.js](page-translate.js:1) | picker 模式、`enterPickerMode`、单块翻译 |
 | FAB 拖动 | [page-translate.js](page-translate.js:424) `createFAB` | 位移<5px 判点击，位置存 `fabPos` |
-| 弹窗拖动+缩放 | [content.js](content.js:164) `handlePopupMouseDown` | 8 handle，几何存 `popupPos`/`popupWidth`/`popupHeight` |
-| PDF 查看器 | [pdf-viewer.html](pdf-viewer.html:1) | PDF.js v6.1.200 官方完整 Viewer UI（侧边栏/搜索/缩放/翻页），原生支持 `?file=` 参数 |
+| 弹窗拖动+缩放 | [content.js](content.js:164) `handlePopupMouseDown` / [translator-popup.css](translator-popup.css:253) `.translator-header` | 顶部拖拽条移动，8 handle 缩放，几何存 `popupPos`/`popupWidth`/`popupHeight` |
+| PDF 查看器 | [pdf-viewer.html](pdf-viewer.html:1) / [pdf-viewer-init.js](pdf-viewer-init.js:1) | PDF.js v6.1.200 官方完整 Viewer UI；`pdf-viewer-init.js` 截获 `?file=` 参数并 fetch 二进制后通过 `PDFViewerApplication.open()` 加载，绕过 chrome-extension 源的同源校验 |
 | PDF 自动拦截 | [background.js](background.js:672) `tabs.onUpdated` | 按 `.pdf` 后缀重定向，`autoInterceptPdf` 开关 |
 
 ## Conventions
@@ -98,3 +100,4 @@ git push origin v<version>   # triggers .github/workflows/release.yml (CRX packa
 - Timeouts: Translator create 30s, translate 30s, remote API 30s (60s for thinking models). Configurable via `BUILTIN_AI_TIMEOUTS` in [config.js:80](config.js:80).
 - Language code mapping lives in [config.js:14](config.js:14) (`BUILTIN_AI_LANG_MAP`). BCP 47 short codes internally.
 - API key auto-downgrade: If user selects REMOTE mode but no key set, `getEffectiveMode()` returns LOCAL ([config.js:172](config.js:172)).
+- PDF 查看器加载本地 `file://` PDF 时，需要用户在 `chrome://extensions` 中为本扩展开启“允许访问文件网址”权限；viewer 通过 `fetch()` 读取二进制后交给 PDF.js 渲染，避免 `file origin does not match viewer's` 校验错误。

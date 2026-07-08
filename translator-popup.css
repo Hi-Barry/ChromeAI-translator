@@ -64,13 +64,14 @@
 
 /* 翻译结果 */
 .ai-translator-popup .translated-text {
-  padding: 12px 16px;
+  padding: 36px 16px 12px;
   font-size: 14px;
   line-height: 1.7;
   color: #1a365d;
   word-wrap: break-word;
   overflow-y: auto;
   max-height: 50vh;
+  cursor: text;
   /* font-size 由 content.js 通过 inline style 动态设置 */
 }
 
@@ -251,4 +252,46 @@
 
 .ai-translator-popup:hover .translator-copy-btn {
   opacity: 1;
+}
+
+/* ==================== 顶部拖拽 header ==================== */
+.ai-translator-popup .translator-header {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 28px;
+  z-index: 2;
+  cursor: move;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+}
+
+.ai-translator-popup .translator-drag-indicator {
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(0, 0, 0, 0.12);
+  transition: background 0.15s;
+}
+
+.ai-translator-popup .translator-header:hover .translator-drag-indicator {
+  background: rgba(0, 0, 0, 0.28);
+}
+
+.ai-translator-popup .translator-header .translator-pin-btn,
+.ai-translator-popup .translator-header .translator-copy-btn {
+  position: absolute;
+  top: 6px;
+  z-index: 3;
+}
+
+.ai-translator-popup .translator-header .translator-pin-btn {
+  right: 36px;
+}
+
+.ai-translator-popup .translator-header .translator-copy-btn {
+  right: 6px;
 }
