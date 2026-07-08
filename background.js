@@ -695,8 +695,10 @@ chrome.commands.onCommand.addListener(async (command) => {
       // 获取当前活动标签页
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (tab) {
-        // 向 content script 发送消息，触发翻译选中的文本
-        chrome.tabs.sendMessage(tab.id, { action: 'trigger-translation' });
+        // 进入选区翻译模式（与右键菜单「选区翻译」一致）
+        chrome.tabs.sendMessage(tab.id, { action: 'trigger-page-translate' }).catch(function () {
+          // 页面可能没有加载 page-translate.js，静默失败
+        });
       }
     } catch (error) {
       console.error('[AI Translator] Command handler error:', error);
