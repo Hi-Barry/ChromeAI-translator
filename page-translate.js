@@ -113,7 +113,7 @@
    */
   function isCodeBlock(el) {
     if (el.tagName === 'CODE') return true;
-    if (el.tagName === 'PRE' && el.querySelector('code')) return true;
+    if (el.tagName === 'PRE') return true;
     var clone = el.cloneNode(true);
     var codeEls = clone.querySelectorAll('code');
     if (codeEls.length === 0) return false;
