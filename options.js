@@ -13,6 +13,8 @@ const dom = {
   fontSizeValue: document.getElementById('fontSizeValue'),
   popupWidth: document.getElementById('popupWidth'),
   popupWidthValue: document.getElementById('popupWidthValue'),
+  popupHeight: document.getElementById('popupHeight'),
+  popupHeightValue: document.getElementById('popupHeightValue'),
   popupBorderColor: document.getElementById('popupBorderColor'),
   popupBorderColorValue: document.getElementById('popupBorderColorValue'),
   popupBorderWidth: document.getElementById('popupBorderWidth'),
@@ -289,6 +291,8 @@ async function loadSettings() {
     dom.fontSizeValue.textContent = (config.fontSize || DEFAULT_CONFIG.fontSize) + 'px';
     dom.popupWidth.value = config.popupWidth || DEFAULT_CONFIG.popupWidth;
     dom.popupWidthValue.textContent = (config.popupWidth || DEFAULT_CONFIG.popupWidth) + 'px';
+    dom.popupHeight.value = config.popupHeight !== undefined ? config.popupHeight : DEFAULT_CONFIG.popupHeight;
+    dom.popupHeightValue.textContent = (config.popupHeight !== undefined ? config.popupHeight : DEFAULT_CONFIG.popupHeight) + 'px';
     dom.popupBorderColor.value = config.popupBorderColor || DEFAULT_CONFIG.popupBorderColor;
     dom.popupBorderColorValue.textContent = (config.popupBorderColor || DEFAULT_CONFIG.popupBorderColor).toUpperCase();
     dom.popupBorderWidth.value = config.popupBorderWidth || DEFAULT_CONFIG.popupBorderWidth;
@@ -316,6 +320,7 @@ async function saveSettings() {
     disableThinking: dom.disableThinking.checked,
     fontSize: parseInt(dom.fontSize.value, 10),
     popupWidth: parseInt(dom.popupWidth.value, 10),
+    popupHeight: parseInt(dom.popupHeight.value, 10),
     popupBorderColor: dom.popupBorderColor.value,
     popupBorderWidth: parseInt(dom.popupBorderWidth.value, 10),
     showPageTranslateFab: dom.showPageTranslateFab.checked,
@@ -355,6 +360,9 @@ function bindRangePreviews() {
   });
   dom.popupWidth.addEventListener('input', () => {
     dom.popupWidthValue.textContent = dom.popupWidth.value + 'px';
+  });
+  dom.popupHeight.addEventListener('input', () => {
+    dom.popupHeightValue.textContent = dom.popupHeight.value + 'px';
   });
   dom.popupBorderWidth.addEventListener('input', () => {
     dom.popupBorderWidthValue.textContent = dom.popupBorderWidth.value + 'px';

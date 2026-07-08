@@ -38,10 +38,16 @@ const DEFAULT_CONFIG = {
   fontSize: 14,
   // 翻译弹窗宽度（px）
   popupWidth: 280,
+  // 翻译弹窗高度（px）— 阶段2新增，0 = 自适应内容
+  popupHeight: 0,
   // 翻译弹窗边框颜色（默认与翻译文字颜色一致#1a365d）
   popupBorderColor: '#1a365d',
   // 翻译弹窗边框宽度（px）
   popupBorderWidth: 2,
+  // FAB 位置 {x,y}（px，相对视口左上）— null = 默认右下 24/24
+  fabPos: null,
+  // 翻译弹窗位置 {x,y}（px，相对视口左上）— null = 跟随选中位置
+  popupPos: null,
   // 全文翻译悬浮按钮
   showPageTranslateFab: false
 };
