@@ -39,7 +39,15 @@
     "extension_pages": "default-src 'self'; connect-src https://* http://localhost:*;"
   },
   "web_accessible_resources": [{
-    "resources": ["translator-popup.css"],
+    "resources": [
+      "translator-popup.css",
+      "vendor/pdfjs/*",
+      "pdf-viewer.html",
+      "pdf-viewer.css",
+      "pdf-viewer.js",
+      "content.js",
+      "config.js"
+    ],
     "matches": ["<all_urls>"]
   }],
   "commands": {

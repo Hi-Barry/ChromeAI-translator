@@ -620,21 +620,70 @@ async function handleTranslation(text, tabId) {
 
 // ==================== 右键菜单 ====================
 
-// 创建「选区翻译」右键菜单
+// 创建右键菜单
 chrome.runtime.onInstalled.addListener(function () {
   chrome.contextMenus.create({
     id: 'translate-page',
     title: '🌐 选区翻译',
     contexts: ['page']
   });
+  chrome.contextMenus.create({
+    id: 'open-pdf-translator',
+    title: '📄 用 PDF 翻译器打开',
+    contexts: ['page', 'link']
+  });
 });
 
 chrome.contextMenus.onClicked.addListener(function (info, tab) {
   if (info.menuItemId === 'translate-page' && tab && tab.id) {
-    chrome.tabs.sendMessage(tab.id, { action: 'trigger-page-translate' }).catch(function () {
-      // 页面可能没有加载 page-translate.js，静默失败
-    });
+    chrome.tabs.sendMessage(tab.id, { action: 'trigger-page-translate' }).catch(function () {});
   }
+  if (info.menuItemId === 'open-pdf-translator') {
+    // link 上下文优先用链接 URL，否则用当前页 URL
+    const targetUrl = info.linkUrl || (tab && tab.url);
+    if (targetUrl) {
+      openPdfViewer(targetUrl);
+    }
+  }
+});
+
+// ==================== PDF 自动拦截 ====================
+
+function openPdfViewer(pdfUrl) {
+  const viewerUrl = chrome.runtime.getURL('pdf-viewer.html') + '?file=' + encodeURIComponent(pdfUrl);
+  chrome.tabs.create({ url: viewerUrl });
+}
+
+// 判断 URL 是否可能是 PDF（按后缀，不加权限）
+function looksLikePdf(url) {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    // 排除扩展自身页面
+    if (u.protocol === 'chrome-extension:') return false;
+    // 剥离查询参数和锚点后判断后缀
+    const path = u.pathname.toLowerCase();
+    return path.endsWith('.pdf');
+  } catch {
+    return false;
+  }
+}
+
+chrome.tabs.onUpdated.addListener(function (tabId, changeInfo, tab) {
+  // 只在 URL 变化完成加载时处理
+  if (!changeInfo.url && !tab.url) return;
+  const url = changeInfo.url || tab.url;
+  if (!url) return;
+  // 排除已是 viewer 页
+  if (url.startsWith(chrome.runtime.getURL(''))) return;
+  if (!looksLikePdf(url)) return;
+
+  // 读取是否开启自动拦截
+  chrome.storage.sync.get({ autoInterceptPdf: true }, function (config) {
+    if (!config.autoInterceptPdf) return;
+    const viewerUrl = chrome.runtime.getURL('pdf-viewer.html') + '?file=' + encodeURIComponent(url);
+    chrome.tabs.update(tabId, { url: viewerUrl });
+  });
 });
 
 // ==================== 快捷键 ====================
