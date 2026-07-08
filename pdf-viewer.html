@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI 翻译助手 - PDF 查看器</title>
+  <link rel="stylesheet" href="pdf-viewer.css">
+  <link rel="stylesheet" href="translator-popup.css">
+  <script src="config.js"></script>
+</head>
+<body>
+  <div class="pdf-toolbar">
+    <button id="prevPage" title="上一页">‹</button>
+    <span class="pdf-page-info">
+      <input id="pageInput" type="number" min="1" value="1">
+      / <span id="pageCount">--</span>
+    </span>
+    <button id="nextPage" title="下一页">›</button>
+    <span class="pdf-spacer"></span>
+    <button id="zoomOut" title="缩小">−</button>
+    <span id="zoomLevel">100%</span>
+    <button id="zoomIn" title="放大">+</button>
+    <button id="fitWidth" title="页宽适配">⇔</button>
+  </div>
+  <div id="pdfContainer" class="pdf-container"></div>
+  <div id="pdfLoading" class="pdf-loading">正在加载 PDF...</div>
+  <div id="pdfError" class="pdf-error" hidden></div>
+
+  <script type="module" src="pdf-viewer.js"></script>
+  <script src="content.js"></script>
+</body>
+</html>
