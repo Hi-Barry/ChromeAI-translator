@@ -19882,7 +19882,7 @@ PDFPrintServiceFactory.initGlobals(PDFViewerApplication);
     if (fileOrigin === viewerOrigin) {
       return;
     }
-    if (fileOrigin === "null" && file.startsWith("file:")) {
+    if (!fileOrigin && file.startsWith("file:")) {
       return;
     }
     const ex = new Error("file origin does not match viewer's");
