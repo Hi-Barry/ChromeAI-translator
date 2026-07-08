@@ -30,6 +30,8 @@ if (window.translatorContentScriptLoaded) {
   let userConfig = {
     fontSize: DEFAULT_CONFIG.fontSize,
     popupWidth: DEFAULT_CONFIG.popupWidth,
+    popupHeight: DEFAULT_CONFIG.popupHeight,
+    popupPos: DEFAULT_CONFIG.popupPos,
     popupBorderColor: DEFAULT_CONFIG.popupBorderColor,
     popupBorderWidth: DEFAULT_CONFIG.popupBorderWidth
   };
@@ -75,6 +77,9 @@ if (window.translatorContentScriptLoaded) {
   const MAX_POPUP_WIDTH = 800;
   const MIN_FONT_SIZE = 10;
   const MAX_FONT_SIZE = 28;
+  const MIN_POPUP_HEIGHT = 120;
+  const MAX_POPUP_HEIGHT = 600;
+  const DRAG_THRESHOLD = 5; // 位移小于此值视为点击
 
   /**
    * 从 chrome.storage.sync 加载 UI 偏好配置
@@ -84,15 +89,17 @@ if (window.translatorContentScriptLoaded) {
       const result = await chrome.storage.sync.get({
         fontSize: DEFAULT_CONFIG.fontSize,
         popupWidth: DEFAULT_CONFIG.popupWidth,
+        popupHeight: DEFAULT_CONFIG.popupHeight,
         popupBorderColor: DEFAULT_CONFIG.popupBorderColor,
-        popupBorderWidth: DEFAULT_CONFIG.popupBorderWidth
+        popupBorderWidth: DEFAULT_CONFIG.popupBorderWidth,
+        popupPos: DEFAULT_CONFIG.popupPos
       });
       userConfig.fontSize = Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, result.fontSize));
       userConfig.popupWidth = Math.max(MIN_POPUP_WIDTH, Math.min(MAX_POPUP_WIDTH, result.popupWidth));
+      userConfig.popupHeight = result.popupHeight || 0;
       userConfig.popupBorderColor = result.popupBorderColor || DEFAULT_CONFIG.popupBorderColor;
       userConfig.popupBorderWidth = result.popupBorderWidth || DEFAULT_CONFIG.popupBorderWidth;
-
-      // 如果弹窗已存在，实时更新样式
+      userConfig.popupPos = result.popupPos || null;
       applyPopupStyles();
     } catch (e) {
       console.error('[AI Translator] Failed to load UI config:', e);
@@ -126,58 +133,147 @@ if (window.translatorContentScriptLoaded) {
       if (changes.popupWidth) {
         userConfig.popupWidth = Math.max(MIN_POPUP_WIDTH, Math.min(MAX_POPUP_WIDTH, changes.popupWidth.newValue));
       }
+      if (changes.popupHeight) {
+        userConfig.popupHeight = changes.popupHeight.newValue || 0;
+      }
       if (changes.popupBorderColor) {
         userConfig.popupBorderColor = changes.popupBorderColor.newValue;
       }
       if (changes.popupBorderWidth) {
         userConfig.popupBorderWidth = changes.popupBorderWidth.newValue;
       }
+      if (changes.popupPos) {
+        userConfig.popupPos = changes.popupPos.newValue || null;
+      }
       applyPopupStyles();
     }
   });
 
-  // ==================== 拖拽调整宽度 ====================
-  let isDragging = false;
-  let dragStartX = 0;
-  let dragStartWidth = 0;
-  let dragCurrentWidth = 0;
+  // ==================== 弹窗拖动 + 8 边/角缩放 ====================
+  let popupDragState = null; // {mode: 'move'|'resize', edge, startX, startY, startLeft, startTop, startW, startH, moved}
+
+  function applyClampedPos(left, top, w, h) {
+    const maxLeft = window.innerWidth - w - 2;
+    const maxTop = window.innerHeight - h - 2;
+    return {
+      left: Math.max(2, Math.min(maxLeft, left)),
+      top: Math.max(2, Math.min(maxTop, top))
+    };
+  }
+
+  function handlePopupMouseDown(e) {
+    const popup = document.getElementById('ai-translator-popup');
+    if (!popup) return;
+    // 点到 resize handle 由 handle 自己处理
+    if (e.target.classList.contains('translator-resize-handle')) return;
+    if (e.button !== 0) return;
+
+    const rect = popup.getBoundingClientRect();
+    popupDragState = {
+      mode: 'move',
+      startX: e.clientX,
+      startY: e.clientY,
+      startLeft: rect.left,
+      startTop: rect.top,
+      moved: false
+    };
+    e.preventDefault();
+  }
 
   function handleResizeMouseDown(e) {
     if (e.button !== 0) return;
     const popup = document.getElementById('ai-translator-popup');
     if (!popup) return;
-    isDragging = true;
-    dragStartX = e.clientX;
-    dragStartWidth = popup.offsetWidth;
-    dragCurrentWidth = dragStartWidth;
+    const edge = e.target.dataset.edge;
+    if (!edge) return;
+
+    const rect = popup.getBoundingClientRect();
+    popupDragState = {
+      mode: 'resize',
+      edge: edge,
+      startX: e.clientX,
+      startY: e.clientY,
+      startLeft: rect.left,
+      startTop: rect.top,
+      startW: rect.width,
+      startH: rect.height,
+      moved: false
+    };
     e.preventDefault();
     e.stopPropagation();
-    document.body.style.userSelect = 'none';
-    document.addEventListener('mousemove', handleResizeMouseMove);
-    document.addEventListener('mouseup', handleResizeMouseUp);
   }
 
-  function handleResizeMouseMove(e) {
-    if (!isDragging) return;
+  function handlePopupMouseMove(e) {
+    if (!popupDragState) return;
     const popup = document.getElementById('ai-translator-popup');
     if (!popup) return;
-    const deltaX = e.clientX - dragStartX;
-    let newWidth = dragStartWidth - deltaX;
-    newWidth = Math.max(MIN_POPUP_WIDTH, Math.min(MAX_POPUP_WIDTH, newWidth));
-    popup.style.width = newWidth + 'px';
-    dragCurrentWidth = newWidth;
+    const dx = e.clientX - popupDragState.startX;
+    const dy = e.clientY - popupDragState.startY;
+    if (Math.abs(dx) > DRAG_THRESHOLD || Math.abs(dy) > DRAG_THRESHOLD) {
+      popupDragState.moved = true;
+    }
+
+    if (popupDragState.mode === 'move') {
+      let newLeft = popupDragState.startLeft + dx;
+      let newTop = popupDragState.startTop + dy;
+      const w = popup.offsetWidth;
+      const h = popup.offsetHeight;
+      const clamped = applyClampedPos(newLeft, newTop, w, h);
+      popup.style.left = clamped.left + 'px';
+      popup.style.top = clamped.top + 'px';
+      popup.style.right = 'auto';
+      popup.style.bottom = 'auto';
+    } else if (popupDragState.mode === 'resize') {
+      const edge = popupDragState.edge;
+      let newW = popupDragState.startW;
+      let newH = popupDragState.startH;
+      let newLeft = popupDragState.startLeft;
+      let newTop = popupDragState.startTop;
+
+      if (edge.indexOf('e') !== -1) newW = popupDragState.startW + dx;
+      if (edge.indexOf('s') !== -1) newH = popupDragState.startH + dy;
+      if (edge.indexOf('w') !== -1) { newW = popupDragState.startW - dx; newLeft = popupDragState.startLeft + dx; }
+      if (edge.indexOf('n') !== -1) { newH = popupDragState.startH - dy; newTop = popupDragState.startTop + dy; }
+
+      // 尺寸 clamp
+      newW = Math.max(MIN_POPUP_WIDTH, Math.min(window.innerWidth * 0.9, newW));
+      newH = Math.max(MIN_POPUP_HEIGHT, Math.min(window.innerHeight * 0.9, newH));
+      // 西/北边收缩时不让 left/top 越界（保持右下角固定）
+      if (edge.indexOf('w') !== -1) newLeft = popupDragState.startLeft + (popupDragState.startW - newW);
+      if (edge.indexOf('n') !== -1) newTop = popupDragState.startTop + (popupDragState.startH - newH);
+
+      const clamped = applyClampedPos(newLeft, newTop, newW, newH);
+      popup.style.left = clamped.left + 'px';
+      popup.style.top = clamped.top + 'px';
+      popup.style.right = 'auto';
+      popup.style.bottom = 'auto';
+      popup.style.width = newW + 'px';
+      if (newH > 0) popup.style.height = newH + 'px';
+    }
   }
 
-  function handleResizeMouseUp() {
-    if (!isDragging) return;
-    isDragging = false;
-    document.body.style.userSelect = '';
-    document.removeEventListener('mousemove', handleResizeMouseMove);
-    document.removeEventListener('mouseup', handleResizeMouseUp);
-    // 持久化到 chrome.storage.sync
-    userConfig.popupWidth = dragCurrentWidth;
-    chrome.storage.sync.set({ popupWidth: dragCurrentWidth });
+  function handlePopupMouseUp(e) {
+    if (!popupDragState) return;
+    const popup = document.getElementById('ai-translator-popup');
+    const wasMoved = popupDragState.moved;
+    const mode = popupDragState.mode;
+    popupDragState = null;
+
+    if (wasMoved && popup) {
+      const rect = popup.getBoundingClientRect();
+      const w = Math.round(rect.width);
+      const h = Math.round(rect.height);
+      chrome.storage.sync.set({
+        popupPos: { x: Math.round(rect.left), y: Math.round(rect.top) },
+        popupWidth: Math.max(MIN_POPUP_WIDTH, Math.min(MAX_POPUP_WIDTH, w)),
+        popupHeight: mode === 'resize' ? Math.max(MIN_POPUP_HEIGHT, Math.min(MAX_POPUP_HEIGHT, h)) : userConfig.popupHeight
+      });
+    }
   }
+
+  // 全局监听（document 上，因为鼠标可能移出弹窗）
+  document.addEventListener('mousemove', handlePopupMouseMove);
+  document.addEventListener('mouseup', handlePopupMouseUp);
 
   // ==================== 选择图标 ====================
   function createSelectionIcon(text, x, y) {
@@ -342,12 +438,21 @@ if (window.translatorContentScriptLoaded) {
     popup.id = 'ai-translator-popup';
     popup.className = 'ai-translator-popup';
     popup.style.width = userConfig.popupWidth + 'px';
-
+    if (userConfig.popupHeight && userConfig.popupHeight > 0) {
+      popup.style.height = userConfig.popupHeight + 'px';
+    }
     popup.style.borderColor = userConfig.popupBorderColor;
     popup.style.borderWidth = userConfig.popupBorderWidth + 'px';
 
+    // 8 个 resize handle
+    const edges = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
+    let handlesHtml = '';
+    for (const edge of edges) {
+      handlesHtml += `<div class="translator-resize-handle" data-edge="${edge}"></div>`;
+    }
+
     popup.innerHTML = `
-      <div class="translator-resize-handle" id="translator-resize-handle"></div>
+      ${handlesHtml}
       <button class="translator-pin-btn" id="translator-pin-btn" title="固定弹窗">📌</button>
       <button class="translator-copy-btn" id="translator-copy-btn" title="复制翻译结果">📋</button>
       <div class="translator-text translated-text" style="font-size: ${userConfig.fontSize}px; line-height: 1.7; color: ${userConfig.popupBorderColor};">正在翻译...</div>
@@ -356,7 +461,19 @@ if (window.translatorContentScriptLoaded) {
     document.body.appendChild(popup);
     currentPopup = popup;
 
-    // 8 秒加载超时提示（防止 "正在翻译..." 永久挂起）
+    // 应用保存的位置
+    if (userConfig.popupPos && typeof userConfig.popupPos.x === 'number') {
+      const w = popup.offsetWidth, h = popup.offsetHeight;
+      const clamped = applyClampedPos(userConfig.popupPos.x, userConfig.popupPos.y, w, h);
+      popup.style.left = clamped.left + 'px';
+      popup.style.top = clamped.top + 'px';
+      popup.style.right = 'auto';
+      popup.style.bottom = 'auto';
+    } else {
+      // 默认右上角（CSS 默认 top:12 right:12）
+    }
+
+    // 8 秒加载超时提示
     loadingTimer = setTimeout(() => {
       const textEl = popup.querySelector('.translated-text');
       if (textEl && textEl.textContent === '正在翻译...') {
@@ -364,14 +481,18 @@ if (window.translatorContentScriptLoaded) {
       }
     }, 8000);
 
-    const resizeHandle = popup.querySelector('#translator-resize-handle');
-    if (resizeHandle) {
-      resizeHandle.addEventListener('mousedown', handleResizeMouseDown);
-    }
+    // resize handle 事件
+    popup.querySelectorAll('.translator-resize-handle').forEach(h => {
+      h.addEventListener('mousedown', handleResizeMouseDown);
+    });
 
-    // 固定按钮事件
+    // 弹窗本身 mousedown 启动拖动
+    popup.addEventListener('mousedown', handlePopupMouseDown);
+
+    // 固定按钮
     const pinBtn = popup.querySelector('#translator-pin-btn');
     if (pinBtn) {
+      pinBtn.addEventListener('mousedown', e => e.stopPropagation());
       if (isPinned) {
         pinBtn.classList.add('pinned');
         pinBtn.title = '取消固定';
@@ -385,9 +506,10 @@ if (window.translatorContentScriptLoaded) {
       });
     }
 
-    // 复制按钮事件
+    // 复制按钮
     const copyBtn = popup.querySelector('#translator-copy-btn');
     if (copyBtn) {
+      copyBtn.addEventListener('mousedown', e => e.stopPropagation());
       copyBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         const textEl = popup.querySelector('.translated-text');
@@ -400,7 +522,6 @@ if (window.translatorContentScriptLoaded) {
               copyBtn.classList.remove('copied');
             }, 1200);
           }).catch(() => {
-            // Fallback: 使用现代 Clipboard API 的 write 方法
             const text = textEl.textContent;
             const blob = new Blob([text], { type: 'text/plain' });
             navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]).then(() => {
@@ -411,7 +532,6 @@ if (window.translatorContentScriptLoaded) {
                 copyBtn.classList.remove('copied');
               }, 1200);
             }).catch(() => {
-              // 最终 fallback：选中文本复制
               const range = document.createRange();
               range.selectNodeContents(textEl);
               const sel = window.getSelection();
@@ -427,9 +547,7 @@ if (window.translatorContentScriptLoaded) {
       });
     }
 
-    // 点击弹窗外部关闭
     document.addEventListener('click', handleOutsideClick);
-
     return popup;
   }
 
