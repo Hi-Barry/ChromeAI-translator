@@ -286,6 +286,8 @@
     if (!el) return null;
     // 排除译文自身和取消按钮
     if (el.closest('.ai-translation')) return null;
+    // 排除 FAB 与 toast（picker 模式不可翻译自身 UI）
+    if (el.closest('.ai-translate-fab, #ai-translate-toast')) return null;
     // 排除交互元素内部
     if (el.closest(INTERACTIVE_SELECTOR)) return null;
 
@@ -421,7 +423,14 @@
 
   // ==================== FAB ====================
 
-  function createFAB() {
+  function clampFabPos(x, y, w, h) {
+    return {
+      x: Math.max(4, Math.min(window.innerWidth - w - 4, x)),
+      y: Math.max(4, Math.min(window.innerHeight - h - 4, y))
+    };
+  }
+
+  function createFAB(config) {
     if (fabDismissed) return;
     var existingFab = document.querySelector('.ai-translate-fab');
     if (existingFab) return;
@@ -452,20 +461,16 @@
       if (Math.abs(dx) > 5 || Math.abs(dy) > 5) moved = true;
       if (moved) {
         var rect = fab.getBoundingClientRect();
-        var newX = e.clientX - rect.width / 2;
-        var newY = e.clientY - rect.height / 2;
-        // clamp 到视口
-        newX = Math.max(4, Math.min(window.innerWidth - rect.width - 4, newX));
-        newY = Math.max(4, Math.min(window.innerHeight - rect.height - 4, newY));
-        fab.style.left = newX + 'px';
-        fab.style.top = newY + 'px';
+        var clamped = clampFabPos(e.clientX - rect.width / 2, e.clientY - rect.height / 2, rect.width, rect.height);
+        fab.style.left = clamped.x + 'px';
+        fab.style.top = clamped.y + 'px';
         fab.style.setProperty('right', 'auto', 'important');
         fab.style.setProperty('bottom', 'auto', 'important');
         fab.style.cursor = 'grabbing';
       }
     });
 
-    fab.addEventListener('mouseup', function (e) {
+    document.addEventListener('mouseup', function (e) {
       if (!isDragging) return;
       isDragging = false;
       fab.style.cursor = '';
@@ -492,20 +497,18 @@
     });
     fab.appendChild(closeBtn);
 
-    // 应用保存的位置
-    window.loadConfig().then(function (config) {
-      if (config.fabPos && typeof config.fabPos.x === 'number') {
-        var w = fab.offsetWidth, h = fab.offsetHeight;
-        var x = Math.max(4, Math.min(window.innerWidth - w - 4, config.fabPos.x));
-        var y = Math.max(4, Math.min(window.innerHeight - h - 4, config.fabPos.y));
-        fab.style.left = x + 'px';
-        fab.style.top = y + 'px';
-        fab.style.setProperty('right', 'auto', 'important');
-        fab.style.setProperty('bottom', 'auto', 'important');
-      }
-    }).catch(function () {});
-
     document.body.appendChild(fab);
+
+    // 应用保存的位置（需在 append 后读取 offsetWidth/Height）
+    if (config && config.fabPos && typeof config.fabPos.x === 'number') {
+      var w = fab.offsetWidth, h = fab.offsetHeight;
+      var clamped = clampFabPos(config.fabPos.x, config.fabPos.y, w, h);
+      fab.style.left = clamped.x + 'px';
+      fab.style.top = clamped.y + 'px';
+      fab.style.setProperty('right', 'auto', 'important');
+      fab.style.setProperty('bottom', 'auto', 'important');
+    }
+
     console.log(LOG_PREFIX, 'FAB created');
   }
 
@@ -534,7 +537,7 @@
     }
     window.loadConfig().then(function (config) {
       if (config.showPageTranslateFab) {
-        createFAB();
+        createFAB(config);
         console.log(LOG_PREFIX, 'Initialized with FAB');
       } else {
         console.log(LOG_PREFIX, 'FAB disabled by config');
