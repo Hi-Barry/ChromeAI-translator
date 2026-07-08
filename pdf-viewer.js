@@ -70,7 +70,12 @@ async function renderPage(pageNum) {
   const ctx = canvas.getContext('2d');
   const renderTask = page.render({ canvasContext: ctx, viewport });
   pageRenderTasks.set(pageNum, renderTask);
-  await renderTask.promise;
+  try {
+    await renderTask.promise;
+  } catch (e) {
+    if (e && e.name !== 'RenderingCancelledException') throw e;
+    return; // render was cancelled by a re-render; stop this invocation cleanly
+  }
   pageRenderTasks.delete(pageNum);
 
   // 渲染文本层
