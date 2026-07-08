@@ -18,6 +18,8 @@
   var MIN_TEXT_LENGTH = 2;
   // 可翻译块候选标签
   var PICKABLE_TAGS = ['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TD', 'TH', 'BLOCKQUOTE', 'PRE', 'DIV'];
+  // 用于 querySelectorAll 查找所有可翻译块
+  var PICKABLE_SELECTOR = PICKABLE_TAGS.join(', ').toLowerCase();
   // 排除：交互元素内部不选
   var INTERACTIVE_SELECTOR = 'button, a[href], [role="button"], [role="tab"], summary, select, input, textarea';
 
@@ -182,15 +184,25 @@
     if (tag === 'LI') {
       wrapper = document.createElement('li');
     } else if (tag === 'TD' || tag === 'TH') {
+      // 表格单元格内只能放块级子元素
       wrapper = document.createElement('div');
     } else {
-      wrapper = document.createElement('div');
+      // 用与原文相同的标签（p→p, h1→h1, blockquote→blockquote 等）
+      // 作为兄弟元素插入时结构合法，且继承页面天然的段落间距
+      wrapper = document.createElement(tag.toLowerCase());
     }
 
     wrapper.className = 'ai-translation';
     wrapper.textContent = translation;
     wrapper.setAttribute('data-ai-is-translation', 'true');
     blockEl.setAttribute('data-ai-translated', 'true');
+
+    // 压缩原文 margin-bottom 使译文紧贴原文；取消时恢复
+    var origMarginBottom = blockEl.style.getPropertyValue('margin-bottom');
+    var origMarginPriority = blockEl.style.getPropertyPriority('margin-bottom');
+    blockEl.style.setProperty('margin-bottom', '4px', 'important');
+    blockEl.setAttribute('data-ai-orig-mb', origMarginBottom);
+    blockEl.setAttribute('data-ai-orig-mb-pri', origMarginPriority);
 
     // 取消按钮
     var cancelBtn = document.createElement('span');
@@ -201,6 +213,15 @@
       e.stopPropagation();
       wrapper.remove();
       blockEl.removeAttribute('data-ai-translated');
+      // 恢复原文原始 margin-bottom
+      blockEl.style.removeProperty('margin-bottom');
+      var savedMb = blockEl.getAttribute('data-ai-orig-mb');
+      var savedPri = blockEl.getAttribute('data-ai-orig-mb-pri');
+      if (savedMb && savedMb !== '') {
+        blockEl.style.setProperty('margin-bottom', savedMb, savedPri || '');
+      }
+      blockEl.removeAttribute('data-ai-orig-mb');
+      blockEl.removeAttribute('data-ai-orig-mb-pri');
     });
     wrapper.appendChild(cancelBtn);
 
@@ -331,15 +352,73 @@
     }
   }
 
+  /**
+   * 判断元素是否为叶子文本块（无可翻译子块）
+   */
+  function isLeafTextBlock(el) {
+    return el.querySelector(PICKABLE_SELECTOR) === null;
+  }
+
+  /**
+   * 收集容器内的叶子文本块（排除已翻译/不可见/交互元素/译文自身）
+   */
+  function collectLeafTextBlocks(root) {
+    var blocks = [];
+    var elements = root.querySelectorAll(PICKABLE_SELECTOR);
+    for (var i = 0; i < elements.length; i++) {
+      var el = elements[i];
+      if (!isVisible(el)) continue;
+      if (el.hasAttribute('data-ai-translated')) continue;
+      if (el.closest('.ai-translation')) continue;
+      if (el.closest(INTERACTIVE_SELECTOR)) continue;
+      if (el.closest('details:not([open])')) continue;
+      // 跳过非叶子（含有子可翻译块）
+      if (el.querySelector(PICKABLE_SELECTOR)) continue;
+      if (el.textContent.trim().length < MIN_TEXT_LENGTH) continue;
+      blocks.push(el);
+    }
+    return blocks;
+  }
+
+  /**
+   * 翻译选取的区块：
+   * - 叶子块直接翻译
+   * - 容器块遍历内部所有叶子文本块，并发翻译
+   */
+  async function translatePickedBlock(blockEl) {
+    if (isLeafTextBlock(blockEl)) {
+      await translateSingleBlock(blockEl);
+      return;
+    }
+    var blocks = collectLeafTextBlocks(blockEl);
+    if (blocks.length === 0) {
+      // 无叶子块，降级为整块翻译
+      await translateSingleBlock(blockEl);
+      return;
+    }
+    showToast('正在翻译 ' + blocks.length + ' 个文本块...', 'info');
+    var CONCURRENCY = 5;
+    for (var i = 0; i < blocks.length; i += CONCURRENCY) {
+      var batch = blocks.slice(i, i + CONCURRENCY);
+      await Promise.allSettled(batch.map(function (b) {
+        return translateSingleBlock(b).catch(function (err) {
+          console.warn(LOG_PREFIX, 'Block translation failed:', err);
+        });
+      }));
+    }
+  }
+
   function onPickerClick(e) {
     if (!pickerActive) return;
+    // 忽略 FAB 自身产生的 click（FAB 点击→mouseup→enterPickerMode→浏览器补发 click）
+    if (e.target.closest('.ai-translate-fab')) return;
     e.preventDefault();
     e.stopPropagation();
     // 立即停止冒泡，避免触发页面原有点击
 
     var target = currentPick;
     if (target) {
-      translateSingleBlock(target).catch(function (err) {
+      translatePickedBlock(target).catch(function (err) {
         console.warn(LOG_PREFIX, 'Block translation failed:', err);
         showToast(err.message || '翻译失败');
       });
@@ -373,7 +452,19 @@
     }
     var originals = document.querySelectorAll('[data-ai-translated]');
     for (var j = 0; j < originals.length; j++) {
-      originals[j].removeAttribute('data-ai-translated');
+      var el = originals[j];
+      el.removeAttribute('data-ai-translated');
+      // 恢复原文原始 margin-bottom
+      var savedMb = el.getAttribute('data-ai-orig-mb');
+      var savedPri = el.getAttribute('data-ai-orig-mb-pri');
+      if (savedMb !== null) {
+        el.style.removeProperty('margin-bottom');
+        if (savedMb && savedMb !== '') {
+          el.style.setProperty('margin-bottom', savedMb, savedPri || '');
+        }
+        el.removeAttribute('data-ai-orig-mb');
+        el.removeAttribute('data-ai-orig-mb-pri');
+      }
     }
     translationCache.clear();
     dbClear();

@@ -166,6 +166,8 @@ if (window.translatorContentScriptLoaded) {
     if (!popup) return;
     // 点到 resize handle 由 handle 自己处理
     if (e.target.classList.contains('translator-resize-handle')) return;
+    // 点到译文文本区域允许选择文本，不触发拖动
+    if (e.target.closest('.translated-text')) return;
     if (e.button !== 0) return;
 
     const rect = popup.getBoundingClientRect();
