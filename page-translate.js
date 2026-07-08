@@ -459,8 +459,8 @@
         newY = Math.max(4, Math.min(window.innerHeight - rect.height - 4, newY));
         fab.style.left = newX + 'px';
         fab.style.top = newY + 'px';
-        fab.style.right = 'auto';
-        fab.style.bottom = 'auto';
+        fab.style.setProperty('right', 'auto', 'important');
+        fab.style.setProperty('bottom', 'auto', 'important');
         fab.style.cursor = 'grabbing';
       }
     });
@@ -500,8 +500,8 @@
         var y = Math.max(4, Math.min(window.innerHeight - h - 4, config.fabPos.y));
         fab.style.left = x + 'px';
         fab.style.top = y + 'px';
-        fab.style.right = 'auto';
-        fab.style.bottom = 'auto';
+        fab.style.setProperty('right', 'auto', 'important');
+        fab.style.setProperty('bottom', 'auto', 'important');
       }
     }).catch(function () {});
 
