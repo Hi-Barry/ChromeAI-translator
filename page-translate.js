@@ -105,6 +105,24 @@
     }
   }
 
+  /**
+   * 判断元素是否为代码块（不应翻译）
+   * - <code> 元素本身
+   * - <pre> 包含 <code> 子元素
+   * - 任何块：移除所有 <code> 子元素后剩余文本不足 MIN_TEXT_LENGTH（即内容主要来自 code）
+   */
+  function isCodeBlock(el) {
+    if (el.tagName === 'CODE') return true;
+    if (el.tagName === 'PRE' && el.querySelector('code')) return true;
+    var clone = el.cloneNode(true);
+    var codeEls = clone.querySelectorAll('code');
+    if (codeEls.length === 0) return false;
+    for (var i = 0; i < codeEls.length; i++) {
+      codeEls[i].remove();
+    }
+    return clone.textContent.trim().length < MIN_TEXT_LENGTH;
+  }
+
   // ==================== 翻译通道 ====================
 
   function translateSingle(text) {
@@ -154,6 +172,8 @@
   async function translateSingleBlock(blockEl) {
     var text = blockEl.textContent.trim();
     if (text.length < MIN_TEXT_LENGTH) return;
+    // 代码块不翻译
+    if (isCodeBlock(blockEl)) return;
 
     // 1. Map 缓存
     var cached = translationCache.get(text);
@@ -318,6 +338,7 @@
       if (PICKABLE_TAGS.indexOf(node.tagName) !== -1 &&
           isVisible(node) &&
           !node.hasAttribute('data-ai-translated') &&
+          !isCodeBlock(node) &&
           node.textContent.trim().length >= MIN_TEXT_LENGTH &&
           !node.closest('details:not([open])')) {
         return node;
@@ -372,6 +393,7 @@
       if (el.closest('.ai-translation')) continue;
       if (el.closest(INTERACTIVE_SELECTOR)) continue;
       if (el.closest('details:not([open])')) continue;
+      if (isCodeBlock(el)) continue;
       // 跳过非叶子（含有子可翻译块）
       if (el.querySelector(PICKABLE_SELECTOR)) continue;
       if (el.textContent.trim().length < MIN_TEXT_LENGTH) continue;
