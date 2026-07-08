@@ -36,15 +36,14 @@
     "service_worker": "background.js"
   },
   "content_security_policy": {
-    "extension_pages": "default-src 'self'; connect-src https://* http://localhost:*;"
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self'; img-src 'self' blob: data:; font-src 'self' data:; connect-src * blob: data:; default-src 'self'"
   },
   "web_accessible_resources": [{
     "resources": [
       "translator-popup.css",
-      "vendor/pdfjs/*",
+      "vendor/pdfjs/build/*",
+      "vendor/pdfjs/web/*",
       "pdf-viewer.html",
-      "pdf-viewer.css",
-      "pdf-viewer.js",
       "content.js",
       "config.js"
     ],

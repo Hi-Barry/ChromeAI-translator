@@ -1,7 +1,7 @@
 # ChromeAI-translator Knowledge Base
 
 **Generated:** 2026-07-08T00:00:00+08:00
-**Commit:** `4f0270f`
+**Commit:** `86cabd5`
 **Branch:** `main`
 
 ## Overview
@@ -34,9 +34,11 @@ Chrome Extension (MV3) for bilingual translation. Two transport modes: Chrome bu
 - `page-translate.js` (rewritten, 553 lines): Stage 1 — replaced full-page translate with zone-select picker mode (`enterPickerMode`, hover highlight, click-to-translate single block, per-block cancel ×); draggable FAB
 - `page-translate.css` (updated, 141 lines): Stage 1 — picker overlay, hover highlight, per-block translation cancel button styles
 - `content.js` (752 lines): Stage 2 — popup draggable anywhere + 8-edge/corner resize handles; geometry persisted to `chrome.storage.sync` (`popupPos`/`popupWidth`/`popupHeight`)
-- `pdf-viewer.html` / `pdf-viewer.js` / `pdf-viewer.css` (new, ~197 lines): Stage 3 — pdfjs-dist 4.7.76 viewer extension page, text layer, toolbar (page/zoom); reuses content.js selection translation
+- `pdf-viewer.html` (new, ~1216 lines): Stage 3 (updated) — PDF.js v6.1.200 官方完整 Viewer UI（侧边栏/搜索/缩放/翻页/工具栏），从官方 viewer.html 复制并修改资源路径 + 注入 content.js；原生支持 `?file=` 参数
+- `vendor/pdfjs/build/` (pdf.mjs + pdf.worker.mjs + pdf.sandbox.mjs, ~3.2MB): PDF.js v6.1.200 核心库 + worker + sandbox
+- `vendor/pdfjs/web/` (viewer.mjs + viewer.css + images/ + wasm/, ~2.5MB): PDF.js v6.1.200 Viewer 应用 + 样式 + 图标 + WASM 模块（JBIG2/OpenJPEG/QCMS/QuickJS）
 - `background.js`: Stage 3 — `chrome.tabs.onUpdated` auto-redirect `.pdf` URLs to `pdf-viewer.html` (gated by `autoInterceptPdf`); context menu "用 PDF 翻译器打开"
-- `manifest.json`: Stage 3 — added `web_accessible_resources` for `pdf-viewer.html` + vendored pdfjs files
+- `manifest.json`: Stage 3 (updated) — `web_accessible_resources` for `vendor/pdfjs/build/*` + `vendor/pdfjs/web/*` + `pdf-viewer.html`; CSP 支持 `wasm-unsafe-eval` + `worker-src blob:` + `connect-src *`
 - `config.js`: Stages 2-3 — added `fabPos`/`popupPos`/`popupWidth`/`popupHeight`/`autoInterceptPdf` defaults
 - `options.html` / `options.js`: Stages 2-3 — FAB toggle, PDF auto-intercept toggle, popup height slider, geometry reset
 
@@ -57,7 +59,7 @@ Chrome Extension (MV3) for bilingual translation. Two transport modes: Chrome bu
 | 选区翻译引擎 | [page-translate.js](page-translate.js:1) | picker 模式、`enterPickerMode`、单块翻译 |
 | FAB 拖动 | [page-translate.js](page-translate.js:424) `createFAB` | 位移<5px 判点击，位置存 `fabPos` |
 | 弹窗拖动+缩放 | [content.js](content.js:164) `handlePopupMouseDown` | 8 handle，几何存 `popupPos`/`popupWidth`/`popupHeight` |
-| PDF 查看器 | [pdf-viewer.js](pdf-viewer.js:1) | pdfjs-dist 渲染、文本层、工具条 |
+| PDF 查看器 | [pdf-viewer.html](pdf-viewer.html:1) | PDF.js v6.1.200 官方完整 Viewer UI（侧边栏/搜索/缩放/翻页），原生支持 `?file=` 参数 |
 | PDF 自动拦截 | [background.js](background.js:672) `tabs.onUpdated` | 按 `.pdf` 后缀重定向，`autoInterceptPdf` 开关 |
 
 ## Conventions
