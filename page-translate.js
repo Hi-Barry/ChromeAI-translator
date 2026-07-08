@@ -429,11 +429,56 @@
     var fab = document.createElement('div');
     fab.className = 'ai-translate-fab';
     fab.textContent = '译';
-    fab.setAttribute('title', '选区翻译');
+    fab.setAttribute('title', '选区翻译（拖动可移动位置）');
 
-    fab.addEventListener('click', function (e) {
-      e.stopPropagation();
-      enterPickerMode();
+    // 拖动 vs 点击判定
+    var mouseDownX = 0, mouseDownY = 0, mouseDownTime = 0, isDragging = false, moved = false;
+
+    fab.addEventListener('mousedown', function (e) {
+      if (e.button !== 0) return;
+      if (e.target === closeBtn) return; // × 按钮自己处理
+      mouseDownX = e.clientX;
+      mouseDownY = e.clientY;
+      mouseDownTime = Date.now();
+      isDragging = true;
+      moved = false;
+      e.preventDefault();
+    });
+
+    document.addEventListener('mousemove', function (e) {
+      if (!isDragging) return;
+      var dx = e.clientX - mouseDownX;
+      var dy = e.clientY - mouseDownY;
+      if (Math.abs(dx) > 5 || Math.abs(dy) > 5) moved = true;
+      if (moved) {
+        var rect = fab.getBoundingClientRect();
+        var newX = e.clientX - rect.width / 2;
+        var newY = e.clientY - rect.height / 2;
+        // clamp 到视口
+        newX = Math.max(4, Math.min(window.innerWidth - rect.width - 4, newX));
+        newY = Math.max(4, Math.min(window.innerHeight - rect.height - 4, newY));
+        fab.style.left = newX + 'px';
+        fab.style.top = newY + 'px';
+        fab.style.right = 'auto';
+        fab.style.bottom = 'auto';
+        fab.style.cursor = 'grabbing';
+      }
+    });
+
+    fab.addEventListener('mouseup', function (e) {
+      if (!isDragging) return;
+      isDragging = false;
+      fab.style.cursor = '';
+      var elapsed = Date.now() - mouseDownTime;
+      if (!moved && elapsed < 300) {
+        // 视为点击
+        e.stopPropagation();
+        enterPickerMode();
+      } else if (moved) {
+        // 保存位置
+        var rect = fab.getBoundingClientRect();
+        chrome.storage.sync.set({ fabPos: { x: Math.round(rect.left), y: Math.round(rect.top) } });
+      }
     });
 
     var closeBtn = document.createElement('span');
@@ -446,6 +491,19 @@
       fab.remove();
     });
     fab.appendChild(closeBtn);
+
+    // 应用保存的位置
+    window.loadConfig().then(function (config) {
+      if (config.fabPos && typeof config.fabPos.x === 'number') {
+        var w = fab.offsetWidth, h = fab.offsetHeight;
+        var x = Math.max(4, Math.min(window.innerWidth - w - 4, config.fabPos.x));
+        var y = Math.max(4, Math.min(window.innerHeight - h - 4, config.fabPos.y));
+        fab.style.left = x + 'px';
+        fab.style.top = y + 'px';
+        fab.style.right = 'auto';
+        fab.style.bottom = 'auto';
+      }
+    }).catch(function () {});
 
     document.body.appendChild(fab);
     console.log(LOG_PREFIX, 'FAB created');
