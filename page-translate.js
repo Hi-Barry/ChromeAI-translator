@@ -1,7 +1,9 @@
 /**
- * Page Translate - 全文翻译双语对照
- * 
- * 在原文块后追加翻译，不修改原文 DOM
+ * Page Translate - 区域选择双语翻译
+ *
+ * 用户点击 FAB 或按快捷键进入选取模式：鼠标悬停高亮区块，
+ * 单击该区块仅翻译该区块。译文追加在原文下方，带淡背景。
+ * 每段译文右上角有 × 按钮可移除该段译文（缓存保留）。
  * 依赖 config.js 导出的全局变量 (window.*)
  */
 
@@ -12,15 +14,15 @@
   // ==================== 常量 ====================
 
   var fabDismissed = false;
-
   var LOG_PREFIX = '[AI Translator][Page]';
   var MIN_TEXT_LENGTH = 2;
-  var CONCURRENCY_LOCAL = 5;       // LOCAL 模式并发数
-  var BATCH_SIZE_REMOTE = 10;      // REMOTE 模式每批段落数
-  // 翻译结果缓存：{原文文本 → 译文文本}，切换显示/隐藏不需重新翻译
+  // 可翻译块候选标签
+  var PICKABLE_TAGS = ['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TD', 'TH', 'BLOCKQUOTE', 'PRE', 'DIV'];
+  // 排除：交互元素内部不选
+  var INTERACTIVE_SELECTOR = 'button, a[href], [role="button"], [role="tab"], summary, select, input, textarea';
+
+  // 翻译结果缓存：{原文文本 → 译文文本}
   var translationCache = new Map();
-  // 译文是否处于隐藏状态（DOM 节点保留，仅 display:none）
-  var translationsHidden = false;
 
   // ==================== IndexedDB 持久化缓存 ====================
 
@@ -89,11 +91,8 @@
     });
   }
 
-  // ==================== DOM 引擎 ====================
+  // ==================== DOM 工具 ====================
 
-  /**
-   * 检查元素是否可见
-   */
   function isVisible(el) {
     if (el.offsetParent === null && el.tagName !== 'BODY') return false;
     try {
@@ -104,86 +103,8 @@
     }
   }
 
-  /**
-   * 收集页面内容进行翻译
-   *
-   * 策略：优先在语义化内容容器（article/main/#readme 等）内查找，
-   * 找不到时回退到全页搜索，但排除导航/页眉/页脚/侧边栏等 UI 区域。
-   */
-  function collectTextBlocks(root) {
-    var blocks = [];
-    var diagLogs = [];
+  // ==================== 翻译通道 ====================
 
-    // 按精确度降序选择内容容器，避免嵌套重复
-    var searchRoots;
-    var isFallback = false;
-
-    // 1) article 最精确（如 GitHub 的 README）
-    var articles = root.querySelectorAll('article');
-    if (articles.length > 0) {
-      searchRoots = articles;
-      diagLogs.push('STEP1: found ' + articles.length + ' <article>');
-    } else {
-      // 2) main / #readme / markdown-body 次之
-      var mains = root.querySelectorAll('main, [role="main"], #readme, .markdown-body, .readme-holder');
-      if (mains.length > 0) {
-        searchRoots = mains;
-        diagLogs.push('STEP2: found ' + mains.length + ' <main>/[role=main]');
-        // Show first main's class/id for identification
-        var firstMain = mains[0];
-        diagLogs.push('  first main: <' + firstMain.tagName + (firstMain.id ? ' #' + firstMain.id : '') + (firstMain.className ? ' class="' + firstMain.className.substring(0, 60) + '"' : '') + '>');
-        // Check what child sections exist in main
-        diagLogs.push('  children in main: ' + Array.from(firstMain.children).map(function(c) { return '<' + c.tagName + (c.id ? ' #' + c.id : '') + ' class="' + (c.className ? c.className.substring(0, 30) : '') + '">'; }).join(', '));
-      } else {
-        // 3) 回退：全页搜索，排除 UI 区域
-        searchRoots = [root];
-        isFallback = true;
-        diagLogs.push('STEP3: fallback full-document');
-      }
-    }
-
-    for (var sr = 0; sr < searchRoots.length; sr++) {
-      var scope = searchRoots[sr];
-      var elements = scope.querySelectorAll(
-        'p, h1, h2, h3, h4, h5, h6, li, td, th, blockquote'
-      );
-
-      diagLogs.push('  scope has ' + elements.length + ' matching elements');
-
-      var filteredInvisible = 0, filteredInteractive = 0, filteredLiBlock = 0, filteredShort = 0, filteredTranslated = 0, filteredDetails = 0, filteredUIRegion = 0;
-
-      for (var i = 0; i < elements.length; i++) {
-        var el = elements[i];
-        if (!isVisible(el)) { filteredInvisible++; continue; }
-        if (el.hasAttribute('data-ai-translated')) { filteredTranslated++; continue; }
-        if (el.closest('details:not([open])')) { filteredDetails++; continue; }
-        if (el.closest('button, a[href], [role="button"], [role="tab"], summary, select, input, textarea')) { filteredInteractive++; continue; }
-        if (isFallback && el.closest('nav, header, footer, aside, [role="navigation"], [role="banner"], [role="contentinfo"]')) { filteredUIRegion++; continue; }
-        if (el.tagName === 'LI') {
-          var hasBlockChild = el.querySelector('p, h1, h2, h3, h4, h5, h6, ul, ol, div');
-          if (hasBlockChild) { filteredLiBlock++; continue; }
-        }
-        var text = el.textContent.trim();
-        if (text.length < MIN_TEXT_LENGTH) { filteredShort++; continue; }
-        blocks.push({ element: el, text: text });
-      }
-
-      diagLogs.push('  filters: invisible=' + filteredInvisible + ' interactive=' + filteredInteractive + ' li-blockchild=' + filteredLiBlock + ' short=' + filteredShort + ' translated=' + filteredTranslated + ' details=' + filteredDetails + ' ui-region=' + filteredUIRegion);
-    }
-
-    diagLogs.push('FINAL: ' + blocks.length + ' blocks collected');
-    diagLogs.push('TAGS: ' + blocks.map(function(b) { return b.element.tagName + '("' + b.text.substring(0, 30) + '...")'; }).join(', '));
-    console.log(LOG_PREFIX, 'collectTextBlocks diagnostic:\n' + diagLogs.join('\n'));
-    console.log(LOG_PREFIX, 'collectTextBlocks FULL:', JSON.stringify(blocks.map(function(b) { return { tag: b.element.tagName, text: b.text.substring(0, 60), parent: b.element.parentElement ? b.element.parentElement.className || b.element.parentElement.tagName : '?' }; })));
-
-    return blocks;
-  }
-
-  // ==================== 翻译管线 ====================
-
-  /**
-   * 翻译单段文本（复用 background.js 的 translate 通道）
-   */
   function translateSingle(text) {
     return chrome.runtime.sendMessage({
       action: 'translate',
@@ -196,10 +117,6 @@
     });
   }
 
-  /**
-   * 按英文句末分句。Chrome 内置 AI Translator API 按单句输入输出，
-   * 多句段落必须拆开逐句翻译，否则只返回第一句。
-   */
   function splitSentences(text) {
     var re = /[.!?](?=\s+[A-Z0-9"'])/g;
     var chunks = [];
@@ -214,10 +131,6 @@
     return chunks.filter(Boolean);
   }
 
-  /**
-   * 翻译文本：归一化空白 → 分句 → 逐句翻译 → 拼接。
-   * 遇到单句文本直接透传，多句按序逐句翻译。
-   */
   async function translateWithSplitting(text) {
     text = text.replace(/\s+/g, ' ').trim();
     var chunks = splitSentences(text);
@@ -231,148 +144,46 @@
     return results.join('');
   }
 
+  // ==================== 单块翻译 ====================
+
   /**
-   * 解析 REMOTE 批处理返回的编号格式
-   * 期望格式: [1] 翻译文本\n[2] 翻译文本\n...
-   * 失败时返回整个文本作为单条结果
+   * 翻译单个区块：Map → IndexedDB → API，命中即插入，否则翻译后插入并写缓存
    */
-  function parseBatchResponse(response, expectedCount) {
-    var translations = [];
-    var lines = response.split('\n');
+  async function translateSingleBlock(blockEl) {
+    var text = blockEl.textContent.trim();
+    if (text.length < MIN_TEXT_LENGTH) return;
 
-    for (var i = 0; i < lines.length; i++) {
-      var line = lines[i].trim();
-      if (!line) continue;
-      var match = line.match(/^\[(\d+)\]\s*(.*)/);
-      if (match) {
-        var idx = parseInt(match[1], 10) - 1;
-        translations[idx] = match[2].trim();
-      }
+    // 1. Map 缓存
+    var cached = translationCache.get(text);
+    if (cached !== undefined) {
+      insertTranslation(blockEl, cached);
+      return;
     }
-
-    // 格式解析失败时整个作为单条
-    if (translations.length === 0) {
-      return [response.trim()];
+    // 2. IndexedDB 缓存
+    var dbCached = await dbGet(text);
+    if (dbCached !== undefined) {
+      translationCache.set(text, dbCached);
+      insertTranslation(blockEl, dbCached);
+      return;
     }
-
-    // 填补空缺
-    for (var j = 0; j < expectedCount; j++) {
-      if (!translations[j]) translations[j] = '';
-    }
-    return translations;
+    // 3. API 翻译
+    var translation = await translateWithSplitting(text);
+    translationCache.set(text, translation);
+    insertTranslation(blockEl, translation);
+    dbSet(text, translation);
   }
 
-  /**
-   * 分批翻译所有文本块，每翻完一段立即插入到页面
-   * LOCAL：并发 5 条逐段翻译，完成后立即插入
-   * REMOTE：按批合并发送，整批解析后逐条插入
-   */
-  async function translateBlocks(blocks, mode) {
-    var total = blocks.length;
-    if (total === 0) return;
+  // ==================== 插入 + 取消 ====================
 
-    var startTime = Date.now();
-    console.log(LOG_PREFIX, 'Starting translation of', total, 'blocks, mode:', mode);
-
-    showProgress(0, total);
-    var completed = 0;
-
-    if (mode === window.TRANSLATION_MODE.LOCAL) {
-      // LOCAL 模式 — 并发 5 条，每完成一条立刻插入
-      var batches = [];
-      for (var i = 0; i < blocks.length; i += CONCURRENCY_LOCAL) {
-        batches.push(blocks.slice(i, i + CONCURRENCY_LOCAL));
-      }
-      for (var b = 0; b < batches.length; b++) {
-        var batch = batches[b];
-        await Promise.allSettled(
-          batch.map(async function (block) {
-            try {
-              // 1. 查 Map 缓存（同步，最快）
-              var cached = translationCache.get(block.text);
-              if (cached !== undefined) {
-                insertTranslation(block.element, cached);
-                return;
-              }
-              // 2. 查 IndexedDB 持久化缓存（异步，页面刷新后仍可用）
-              var dbCached = await dbGet(block.text);
-              if (dbCached !== undefined) {
-                translationCache.set(block.text, dbCached);
-                insertTranslation(block.element, dbCached);
-                return;
-              }
-              // 3. 调用翻译 API（超长文本自动按句拆分后逐段翻译再合并）
-              var translation = await translateWithSplitting(block.text);
-              translationCache.set(block.text, translation);
-              insertTranslation(block.element, translation);
-              // 4. 异步写入 IndexedDB，不阻塞 UI
-              dbSet(block.text, translation);
-            } catch (err) {
-              console.warn(LOG_PREFIX, 'Block translation failed:', err);
-            }
-          })
-        );
-        completed += batch.length;
-        showProgress(completed, total);
-      }
-    } else {
-      // REMOTE 模式 — 按批合并发送，整批解析后逐条插入
-      var remoteBatches = [];
-      for (var k = 0; k < blocks.length; k += BATCH_SIZE_REMOTE) {
-        remoteBatches.push(blocks.slice(k, k + BATCH_SIZE_REMOTE));
-      }
-      for (var m = 0; m < remoteBatches.length; m++) {
-        var rBatch = remoteBatches[m];
-        var numberedText = rBatch.map(function (block, idx) {
-          return '[' + (idx + 1) + '] ' + block.text;
-        }).join('\n\n');
-
-        try {
-          var response = await translateSingle(numberedText);
-          var parsed = parseBatchResponse(response, rBatch.length);
-          for (var p = 0; p < rBatch.length; p++) {
-            if (parsed[p]) {
-              translationCache.set(rBatch[p].text, parsed[p]);
-              insertTranslation(rBatch[p].element, parsed[p]);
-              dbSet(rBatch[p].text, parsed[p]);
-            }
-          }
-        } catch (err) {
-          console.warn(LOG_PREFIX, 'Batch translation failed:', err);
-        }
-        completed += rBatch.length;
-        showProgress(completed, total);
-      }
-    }
-
-    var elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
-    console.log(LOG_PREFIX, 'Translation completed:', completed, '/', total, 'blocks in', elapsed, 's');
-  }
-
-  // ==================== 插入 + 还原 ====================
-
-  /**
-   * 在原文块后插入翻译行
-   * 根据元素类型选择合法包装标签：
-   * - <li> → 用 <li> 包装，使 <ul>/<ol> 结构合法
-   * - <td>/<th> → 用 <div> 追加为单元格子元素
-   * - 其他（p/h1-h6/blockquote）→ 用 <div> 跟在原文后（合法块级相邻）
-   * 复制原文的字体/文本样式，保持视觉一致
-   */
   function insertTranslation(blockEl, translation) {
     var tag = blockEl.tagName;
     var wrapper;
 
     if (tag === 'LI') {
-      // <li> 后插入 <div> 在 <ul>/<ol> 中非法，浏览器会重排 DOM。
-      // 用 <li class="ai-translation"> 替代 <div>，保持在列表结构内。
       wrapper = document.createElement('li');
     } else if (tag === 'TD' || tag === 'TH') {
-      // <td>/<th> 后不能直接插块级兄弟（表格模型限制）。
-      // 将译文 <div> 追加为单元格子元素。
       wrapper = document.createElement('div');
     } else {
-      // p, h1-h6, blockquote 等：块级兄弟，<div> 合法
       wrapper = document.createElement('div');
     }
 
@@ -381,7 +192,19 @@
     wrapper.setAttribute('data-ai-is-translation', 'true');
     blockEl.setAttribute('data-ai-translated', 'true');
 
-    // 复制原文的字体/文本样式
+    // 取消按钮
+    var cancelBtn = document.createElement('span');
+    cancelBtn.className = 'ai-translation-cancel';
+    cancelBtn.textContent = '\u00D7';
+    cancelBtn.setAttribute('title', '取消此段译文');
+    cancelBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      wrapper.remove();
+      blockEl.removeAttribute('data-ai-translated');
+    });
+    wrapper.appendChild(cancelBtn);
+
+    // 复制原文样式
     var orig = window.getComputedStyle(blockEl);
     wrapper.style.fontFamily = orig.fontFamily;
     wrapper.style.fontSize = orig.fontSize;
@@ -392,26 +215,155 @@
     wrapper.style.letterSpacing = orig.letterSpacing;
     wrapper.style.wordSpacing = orig.wordSpacing;
 
-    // 不移除/修改原文和译文的外边距——插入的块级元素自然跟随原文下方，
-    // 让页面自身的 CSS 控制父容器布局。暴力负边距或强制 max-width 会破坏
-    // flex/grid 容器和 inline 排版（如 GitHub 页面 offsetWidth 为 1px 导致竖排）。
-
     if (tag === 'TD' || tag === 'TH') {
-      // 表格单元格：追加为子元素（<td><div class="ai-translation">译文</div></td>）
       blockEl.appendChild(wrapper);
     } else if (tag === 'LI') {
-      // 列表项：在父 <ul>/<ol> 中插入同级 <li class="ai-translation">，
-      // 放在原文 <li> 后面
       blockEl.parentNode.insertBefore(wrapper, blockEl.nextSibling);
     } else {
-      // 普通块级元素：跟在原文后
       blockEl.after(wrapper);
     }
   }
 
+  // ==================== 选区模式 ====================
+
+  var pickerActive = false;
+  var currentPick = null;
+  var overlay = null;
+  var savedUserSelect = null;
+  var lastMoveTime = 0;
+
+  function enterPickerMode() {
+    if (pickerActive) return;
+    pickerActive = true;
+
+    // 创建覆盖层
+    overlay = document.createElement('div');
+    overlay.className = 'ai-picker-overlay';
+    overlay.style.display = 'none';
+    document.body.appendChild(overlay);
+
+    // 禁用文本选择
+    savedUserSelect = document.body.style.userSelect;
+    document.body.style.userSelect = 'none';
+
+    document.addEventListener('mousemove', onPickerMove, true);
+    document.addEventListener('click', onPickerClick, true);
+    document.addEventListener('keydown', onPickerKeyDown, true);
+    document.addEventListener('mousedown', onPickerMouseDown, true);
+
+    showToast('点击要翻译的区块，按 Esc 退出', 'info');
+    console.log(LOG_PREFIX, 'Picker mode entered');
+  }
+
+  function exitPickerMode() {
+    if (!pickerActive) return;
+    pickerActive = false;
+    currentPick = null;
+
+    document.removeEventListener('mousemove', onPickerMove, true);
+    document.removeEventListener('click', onPickerClick, true);
+    document.removeEventListener('keydown', onPickerKeyDown, true);
+    document.removeEventListener('mousedown', onPickerMouseDown, true);
+
+    if (overlay) {
+      overlay.remove();
+      overlay = null;
+    }
+    document.body.style.userSelect = savedUserSelect || '';
+    console.log(LOG_PREFIX, 'Picker mode exited');
+  }
+
   /**
-   * 还原全文翻译
+   * 找到鼠标位置下最近的"可翻译块"
    */
+  function findPickable(clientX, clientY) {
+    // 临时隐藏覆盖层以便 elementFromPoint 穿透
+    var prevDisplay = overlay.style.display;
+    overlay.style.display = 'none';
+    var el = document.elementFromPoint(clientX, clientY);
+    overlay.style.display = prevDisplay;
+
+    if (!el) return null;
+    // 排除译文自身和取消按钮
+    if (el.closest('.ai-translation')) return null;
+    // 排除交互元素内部
+    if (el.closest(INTERACTIVE_SELECTOR)) return null;
+
+    // 向上找最近的候选块
+    var node = el;
+    while (node && node !== document.body) {
+      if (PICKABLE_TAGS.indexOf(node.tagName) !== -1 &&
+          isVisible(node) &&
+          !node.hasAttribute('data-ai-translated') &&
+          node.textContent.trim().length >= MIN_TEXT_LENGTH &&
+          !node.closest('details:not([open])')) {
+        return node;
+      }
+      node = node.parentElement;
+    }
+    return null;
+  }
+
+  function positionOverlay(rect) {
+    if (!overlay) return;
+    overlay.style.display = 'block';
+    overlay.style.left = (rect.left + window.scrollX) + 'px';
+    overlay.style.top = (rect.top + window.scrollY) + 'px';
+    overlay.style.width = rect.width + 'px';
+    overlay.style.height = rect.height + 'px';
+  }
+
+  function onPickerMove(e) {
+    if (!pickerActive) return;
+    // 节流 ~16ms
+    var now = Date.now();
+    if (now - lastMoveTime < 16) return;
+    lastMoveTime = now;
+
+    var pick = findPickable(e.clientX, e.clientY);
+    currentPick = pick;
+    if (pick) {
+      positionOverlay(pick.getBoundingClientRect());
+    } else if (overlay) {
+      overlay.style.display = 'none';
+    }
+  }
+
+  function onPickerClick(e) {
+    if (!pickerActive) return;
+    e.preventDefault();
+    e.stopPropagation();
+    // 立即停止冒泡，避免触发页面原有点击
+
+    var target = currentPick;
+    if (target) {
+      translateSingleBlock(target).catch(function (err) {
+        console.warn(LOG_PREFIX, 'Block translation failed:', err);
+        showToast(err.message || '翻译失败');
+      });
+    }
+    // 选完一块即退出
+    exitPickerMode();
+  }
+
+  function onPickerKeyDown(e) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      exitPickerMode();
+    }
+  }
+
+  function onPickerMouseDown(e) {
+    if (!pickerActive) return;
+    // 点空白（无 currentPick）退出
+    if (!currentPick) {
+      exitPickerMode();
+    }
+  }
+
+  // ==================== 还原全部 ====================
+
   function revertAll() {
     var translations = document.querySelectorAll('.ai-translation');
     for (var i = 0; i < translations.length; i++) {
@@ -422,116 +374,15 @@
       originals[j].removeAttribute('data-ai-translated');
     }
     translationCache.clear();
-    translationsHidden = false;
     dbClear();
     console.log(LOG_PREFIX, 'Reverted all translations');
   }
 
-  function hideTranslations() {
-    var nodes = document.querySelectorAll('.ai-translation');
-    for (var i = 0; i < nodes.length; i++) {
-      var el = nodes[i];
-      el.style.setProperty('display', 'none', 'important');
-      el.setAttribute('data-ai-hidden', 'true');
-    }
-    translationsHidden = true;
-    console.log(LOG_PREFIX, 'Translations hidden');
-  }
-
-  function showTranslations() {
-    var nodes = document.querySelectorAll('[data-ai-hidden]');
-    for (var i = 0; i < nodes.length; i++) {
-      var el = nodes[i];
-      el.style.display = '';
-      el.removeAttribute('data-ai-hidden');
-    }
-    translationsHidden = false;
-    console.log(LOG_PREFIX, 'Translations shown');
-  }
-
-  /**
-   * 检查是否已有翻译
-   */
-  function hasExistingTranslation() {
-    return document.querySelector('.ai-translation') !== null;
-  }
-
-  // ==================== 进度条 ====================
-
-  function showProgress(current, total) {
-    var bar = document.getElementById('ai-translate-progress-bar');
-    if (!bar) {
-      bar = document.createElement('div');
-      bar.id = 'ai-translate-progress-bar';
-      document.body.prepend(bar);
-    }
-    var pct = total > 0 ? Math.round((current / total) * 100) : 0;
-    bar.style.width = pct + '%';
-    if (current === total) {
-      setTimeout(function () {
-        if (bar && bar.parentNode) bar.remove();
-      }, 1500);
-    }
-  }
-
-  // ==================== 主流程 ====================
-
-  var isTranslating = false;
-
-  async function toggleTranslate() {
-    if (isTranslating) return;
-
-    // 译文隐藏 → 显示（零 API 调用）
-    if (translationsHidden) {
-      showTranslations();
-      updateFABState();
-      return;
-    }
-
-    // 译文存在 → 隐藏（零 API 调用）
-    if (hasExistingTranslation()) {
-      hideTranslations();
-      updateFABState();
-      return;
-    }
-
-    // 无译文 → 执行翻译
-    isTranslating = true;
-
-    try {
-      var config = await window.loadConfig();
-      var mode = window.getEffectiveMode(config);
-
-      if (mode === window.TRANSLATION_MODE.REMOTE && (!config.apiKey || config.apiKey.trim() === '')) {
-        throw new Error('远程翻译模式需要配置 API 密钥，请先在设置页配置');
-      }
-
-      console.log(LOG_PREFIX, 'Starting full-page translate, mode:', mode);
-
-      var blocks = collectTextBlocks(document.body);
-      if (blocks.length === 0) {
-        console.log(LOG_PREFIX, 'No text blocks found');
-        return;
-      }
-      console.log(LOG_PREFIX, 'Found', blocks.length, 'text blocks');
-
-      await translateBlocks(blocks, mode);
-    } catch (err) {
-      console.error(LOG_PREFIX, 'Full-page translate failed:', err);
-      var bar = document.getElementById('ai-translate-progress-bar');
-      if (bar) bar.remove();
-      showToast(err.message || '翻译失败');
-    } finally {
-      isTranslating = false;
-      updateFABState();
-    }
-  }
-
-  // ==================== Toast 提示 ====================
+  // ==================== Toast ====================
 
   var toastTimer = null;
 
-  function showToast(message) {
+  function showToast(message, type) {
     var existing = document.getElementById('ai-translate-toast');
     if (existing) existing.remove();
     if (toastTimer !== null) {
@@ -542,11 +393,12 @@
     var toast = document.createElement('div');
     toast.id = 'ai-translate-toast';
     toast.textContent = message;
+    var bg = type === 'info' ? '#667eea' : '#dc3545';
     Object.assign(toast.style, {
       position: 'fixed',
       bottom: '80px',
       right: '20px',
-      background: '#dc3545',
+      background: bg,
       color: '#fff',
       padding: '10px 18px',
       borderRadius: '8px',
@@ -567,19 +419,7 @@
     }, 5000);
   }
 
-  // ==================== FAB 按钮（译 ↔ 原切换） ====================
-
-  function updateFABState() {
-    var fab = document.querySelector('.ai-translate-fab');
-    if (!fab) return;
-    if (hasExistingTranslation() && !translationsHidden) {
-      fab.textContent = '原';
-      fab.setAttribute('title', '查看原文');
-    } else {
-      fab.textContent = '译';
-      fab.setAttribute('title', '双语翻译');
-    }
-  }
+  // ==================== FAB ====================
 
   function createFAB() {
     if (fabDismissed) return;
@@ -589,11 +429,11 @@
     var fab = document.createElement('div');
     fab.className = 'ai-translate-fab';
     fab.textContent = '译';
-    fab.setAttribute('title', '双语翻译');
+    fab.setAttribute('title', '选区翻译');
 
     fab.addEventListener('click', function (e) {
       e.stopPropagation();
-      toggleTranslate();
+      enterPickerMode();
     });
 
     var closeBtn = document.createElement('span');
@@ -615,16 +455,12 @@
 
   chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
     if (request.action === 'trigger-page-translate') {
-      toggleTranslate().then(function () {
-        sendResponse({ success: true });
-      }).catch(function (err) {
-        sendResponse({ success: false, error: err.message });
-      });
+      enterPickerMode();
+      sendResponse({ success: true });
       return true;
     }
     if (request.action === 'clear-page-translate-cache') {
       revertAll();
-      updateFABState();
       sendResponse({ success: true });
       return true;
     }
@@ -633,13 +469,11 @@
 
   // ==================== 初始化 ====================
 
-  // 检查 document.body 是否就绪
   function init() {
     if (!document.body) {
       setTimeout(init, 100);
       return;
     }
-    // 读取配置决定是否显示 FAB
     window.loadConfig().then(function (config) {
       if (config.showPageTranslateFab) {
         createFAB();
