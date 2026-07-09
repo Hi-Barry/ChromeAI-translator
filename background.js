@@ -630,7 +630,7 @@ chrome.runtime.onInstalled.addListener(function () {
   chrome.contextMenus.create({
     id: 'open-pdf-translator',
     title: '📄 用 PDF 翻译器打开',
-    contexts: ['page', 'link']
+    contexts: ['all']
   });
 });
 
@@ -685,6 +685,38 @@ chrome.tabs.onUpdated.addListener(function (tabId, changeInfo, tab) {
     chrome.tabs.update(tabId, { url: viewerUrl });
   });
 });
+
+// 按响应头 Content-Type 拦截 PDF（URL 可以没有 .pdf 后缀）
+chrome.webRequest.onHeadersReceived.addListener(
+  function (details) {
+    if (details.type !== 'main_frame') return;
+    if (!details.tabId || details.tabId < 0) return;
+    // 排除扩展自身页面/请求
+    if (details.url.startsWith(chrome.runtime.getURL(''))) return;
+
+    const contentTypeHeader = details.responseHeaders.find(
+      function (h) { return h.name.toLowerCase() === 'content-type'; }
+    );
+    if (!contentTypeHeader) return;
+    const contentType = contentTypeHeader.value.toLowerCase();
+    if (!contentType.includes('application/pdf')) return;
+
+    chrome.storage.sync.get({ autoInterceptPdf: true }, function (config) {
+      if (!config.autoInterceptPdf) return;
+
+      chrome.tabs.get(details.tabId, function (tab) {
+        if (chrome.runtime.lastError || !tab) return;
+        // 已经是 viewer 页就不重复跳转
+        if (tab.url && tab.url.startsWith(chrome.runtime.getURL(''))) return;
+
+        const viewerUrl = chrome.runtime.getURL('pdf-viewer.html') + '?file=' + encodeURIComponent(details.url);
+        chrome.tabs.update(details.tabId, { url: viewerUrl });
+      });
+    });
+  },
+  { urls: ['<all_urls>'] },
+  ['responseHeaders']
+);
 
 // ==================== 快捷键 ====================
 

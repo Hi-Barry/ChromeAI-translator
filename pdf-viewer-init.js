@@ -8,11 +8,35 @@
 (function () {
   'use strict';
 
+  const STORAGE_KEY = '__pdfExtensionFileUrl';
+
+  function saveFileUrl(url) {
+    if (!url) return;
+    try {
+      sessionStorage.setItem(STORAGE_KEY, url);
+    } catch (e) {
+      console.warn('[PDF viewer] 无法保存 PDF URL 到 sessionStorage', e);
+    }
+  }
+
+  function loadFileUrl() {
+    try {
+      return sessionStorage.getItem(STORAGE_KEY);
+    } catch (e) {
+      return null;
+    }
+  }
+
   // 1. 在 viewer.mjs 读取 location.search 前截获并清理 file 参数
+  // 优先从 ?file= 读取，刷新后地址栏已被清理，则从 sessionStorage 恢复
   const params = new URLSearchParams(window.location.search);
-  const fileUrl = params.get('file');
+  let fileUrl = params.get('file');
+  if (!fileUrl) {
+    fileUrl = loadFileUrl();
+  }
   if (fileUrl) {
     window.__pdfExtensionFileUrl = fileUrl;
+    saveFileUrl(fileUrl);
     params.delete('file');
     const search = params.toString();
     const newUrl = window.location.pathname + (search ? '?' + search : '') + window.location.hash;
@@ -40,6 +64,14 @@
     var savedFileUrl = window.__pdfExtensionFileUrl;
     if (!savedFileUrl) return;
 
+    // 监听 PDF.js 内部打开新文档，同步更新 sessionStorage
+    document.addEventListener('documentloaded', function () {
+      var currentUrl = PDFViewerApplication.url || PDFViewerApplication._src;
+      if (currentUrl && currentUrl !== window.location.href) {
+        saveFileUrl(currentUrl);
+      }
+    });
+
     // 2. 等 PDFViewerApplication 初始化完成后再加载文档
     PDFViewerApplication.initializedPromise.then(async function () {
       async function tryOpen() {
@@ -52,6 +84,7 @@
           data: new Uint8Array(buffer),
           originalUrl: savedFileUrl,
         });
+        saveFileUrl(savedFileUrl);
       }
 
       if (savedFileUrl.startsWith('file:')) {
