@@ -658,9 +658,10 @@ function openPdfViewer(pdfUrl) {
 function looksLikePdf(url) {
   try {
     const u = new URL(url);
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
     // 排除扩展自身页面
     if (u.protocol === 'chrome-extension:') return false;
+    // 支持 http/https/file 三种协议
+    if (u.protocol !== 'http:' && u.protocol !== 'https:' && u.protocol !== 'file:') return false;
     // 剥离查询参数和锚点后判断后缀
     const path = u.pathname.toLowerCase();
     return path.endsWith('.pdf');
@@ -683,6 +684,21 @@ chrome.tabs.onUpdated.addListener(function (tabId, changeInfo, tab) {
     if (!config.autoInterceptPdf) return;
     const viewerUrl = chrome.runtime.getURL('pdf-viewer.html') + '?file=' + encodeURIComponent(url);
     chrome.tabs.update(tabId, { url: viewerUrl });
+  });
+});
+
+// 导航前按后缀拦截 PDF（覆盖 file:// 拖拽/打开等场景）
+chrome.webNavigation.onBeforeNavigate.addListener(function (details) {
+  if (details.frameId !== 0) return;
+  const url = details.url;
+  if (!url) return;
+  if (url.startsWith(chrome.runtime.getURL(''))) return;
+  if (!looksLikePdf(url)) return;
+
+  chrome.storage.sync.get({ autoInterceptPdf: true }, function (config) {
+    if (!config.autoInterceptPdf) return;
+    const viewerUrl = chrome.runtime.getURL('pdf-viewer.html') + '?file=' + encodeURIComponent(url);
+    chrome.tabs.update(details.tabId, { url: viewerUrl });
   });
 });
 
@@ -714,7 +730,7 @@ chrome.webRequest.onHeadersReceived.addListener(
       });
     });
   },
-  { urls: ['<all_urls>'] },
+  { urls: ['<all_urls>', 'file://*/*'] },
   ['responseHeaders']
 );
 

@@ -13,10 +13,12 @@
     "activeTab",
     "scripting",
     "contextMenus",
-    "webRequest"
+    "webRequest",
+    "webNavigation"
   ],
   "host_permissions": [
-    "<all_urls>"
+    "<all_urls>",
+    "file://*/*"
   ],
   "content_scripts": [
     {

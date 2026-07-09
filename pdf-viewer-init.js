@@ -74,7 +74,14 @@
 
     // 2. 等 PDFViewerApplication 初始化完成后再加载文档
     PDFViewerApplication.initializedPromise.then(async function () {
-      async function tryOpen() {
+      if (savedFileUrl.startsWith('file:')) {
+        // 本地 PDF 直接交给 PDF.js 打开，使用 range 请求分块加载，避免大文件 OOM
+        openLocalPdf(savedFileUrl);
+        return;
+      }
+
+      // 网络 PDF：fetch 二进制后打开，绕过 chrome-extension viewer 的同源校验
+      try {
         var response = await fetch(savedFileUrl);
         if (!response.ok) {
           throw new Error('HTTP ' + response.status + ' ' + response.statusText);
@@ -85,32 +92,48 @@
           originalUrl: savedFileUrl,
         });
         saveFileUrl(savedFileUrl);
-      }
-
-      if (savedFileUrl.startsWith('file:')) {
-        // file:// 需要在 chrome://extensions 里开启“允许访问文件网址”
-        if (typeof chrome !== 'undefined' && chrome.extension && chrome.extension.isAllowedFileSchemeAccess) {
-          chrome.extension.isAllowedFileSchemeAccess(async function (allowed) {
-            if (!allowed) {
-              reportError('无法加载本地 PDF：请在 chrome://extensions 中为本扩展开启“允许访问文件网址”权限。');
-              return;
-            }
-            try {
-              await tryOpen();
-            } catch (err) {
-              reportError('加载本地 PDF 失败：' + (err && err.message ? err.message : err));
-            }
-          });
-          return;
-        }
-      }
-
-      try {
-        await tryOpen();
       } catch (err) {
         reportError('加载 PDF 失败：' + (err && err.message ? err.message : err));
       }
     });
+
+    function openLocalPdf(fileUrl) {
+      function doOpen() {
+        PDFViewerApplication.open({
+          url: fileUrl,
+          originalUrl: fileUrl,
+        }).then(function () {
+          saveFileUrl(fileUrl);
+        }).catch(function (err) {
+          var msg = err && err.message ? err.message : err;
+          if (typeof msg === 'string' && (msg.indexOf('file origin') !== -1 || msg.indexOf('NotAllowedError') !== -1)) {
+            showFilePermissionError();
+          } else {
+            reportError('加载本地 PDF 失败：' + msg);
+          }
+        });
+      }
+
+      // file:// 需要在 chrome://extensions 里开启“允许访问文件网址”
+      if (typeof chrome !== 'undefined' && chrome.extension && chrome.extension.isAllowedFileSchemeAccess) {
+        chrome.extension.isAllowedFileSchemeAccess(function (allowed) {
+          if (!allowed) {
+            showFilePermissionError();
+            return;
+          }
+          doOpen();
+        });
+        return;
+      }
+
+      doOpen();
+    }
+
+    function showFilePermissionError() {
+      reportError(
+        '无法加载本地 PDF：请在 chrome://extensions 中为本扩展开启“允许访问文件网址”权限，然后刷新页面。'
+      );
+    }
 
     function reportError(message) {
       console.error('[PDF viewer]', message);
