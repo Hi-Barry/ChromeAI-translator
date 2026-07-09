@@ -51,8 +51,8 @@
     var opts = window.PDFViewerApplicationOptions;
     if (opts) {
       opts.setAll({
-        workerSrc: chrome.runtime.getURL('vendor/pdfjs/build/pdf.worker.mjs'),
-        sandboxBundleSrc: chrome.runtime.getURL('vendor/pdfjs/build/pdf.sandbox.mjs'),
+        workerSrc: chrome.runtime.getURL('vendor/pdfjs/build/pdf.worker.polyfill.mjs'),
+        sandboxBundleSrc: chrome.runtime.getURL('vendor/pdfjs/build/pdf.sandbox.polyfill.mjs'),
         wasmUrl: chrome.runtime.getURL('vendor/pdfjs/web/wasm/'),
         // 禁止 Preferences 覆盖我们手动设置的 AppOptions，避免控制台警告
         disablePreferences: true,
