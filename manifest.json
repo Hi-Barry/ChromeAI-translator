@@ -46,16 +46,14 @@
       "translator-popup.css",
       "vendor/pdfjs/build/*",
       "vendor/pdfjs/web/*",
-      "pdf-viewer.html",
-      "content.js",
-      "config.js"
+      "pdf-viewer.html"
     ],
     "matches": ["<all_urls>"]
   }],
   "commands": {
     "toggle-translation": {
       "suggested_key": {
-        "default": "Ctrl+Shift+T"
+        "default": "Alt+Shift+T"
       },
       "description": "进入选区翻译"
     }

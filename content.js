@@ -27,28 +27,37 @@ if (window.translatorContentScriptLoaded) {
   const SELECTION_ICON_TIMEOUT = 5000;
 
   // 用户偏好配置（从 chrome.storage.sync 加载）
+  // 包含 apiKey/translationMode 以便实时计算 effectiveMode，避免缓存键过期污染
   let userConfig = {
     fontSize: DEFAULT_CONFIG.fontSize,
     popupWidth: DEFAULT_CONFIG.popupWidth,
     popupHeight: DEFAULT_CONFIG.popupHeight,
     popupPos: DEFAULT_CONFIG.popupPos,
     popupBorderColor: DEFAULT_CONFIG.popupBorderColor,
-    popupBorderWidth: DEFAULT_CONFIG.popupBorderWidth
+    popupBorderWidth: DEFAULT_CONFIG.popupBorderWidth,
+    translationMode: DEFAULT_CONFIG.translationMode,
+    apiKey: DEFAULT_CONFIG.apiKey
   };
 
   // ==================== LRU 缓存实现 ====================
   const MAX_CACHE_SIZE = 100;
   const translationCache = new Map();
 
-  // 缓存的 effective mode（从最近一次翻译请求更新）
-  let cachedEffectiveMode = TRANSLATION_MODE.REMOTE;
+  /**
+   * 实时计算当前生效的翻译模式
+   * 不能用缓存值——用户可能随时在设置页改 API Key/模式，
+   * 缓存键若用过期 mode 会读到旧译文
+   */
+  function currentEffectiveMode() {
+    return getEffectiveMode(userConfig) || TRANSLATION_MODE.LOCAL;
+  }
 
   /**
    * 生成包含翻译模式的缓存键，避免本地/远程翻译结果互相污染
    */
   function getCacheKey(text, mode) {
-    // 如果没有传入 mode，使用最后一次已知的 mode
-    const m = mode || cachedEffectiveMode || TRANSLATION_MODE.REMOTE;
+    // 显式传入的 mode 优先（来自刚完成的请求），否则实时计算
+    const m = mode || currentEffectiveMode();
     return `${text}|${m}`;
   }
 
@@ -92,7 +101,9 @@ if (window.translatorContentScriptLoaded) {
         popupHeight: DEFAULT_CONFIG.popupHeight,
         popupBorderColor: DEFAULT_CONFIG.popupBorderColor,
         popupBorderWidth: DEFAULT_CONFIG.popupBorderWidth,
-        popupPos: DEFAULT_CONFIG.popupPos
+        popupPos: DEFAULT_CONFIG.popupPos,
+        translationMode: DEFAULT_CONFIG.translationMode,
+        apiKey: DEFAULT_CONFIG.apiKey
       });
       userConfig.fontSize = Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, result.fontSize));
       userConfig.popupWidth = Math.max(MIN_POPUP_WIDTH, Math.min(MAX_POPUP_WIDTH, result.popupWidth));
@@ -100,6 +111,9 @@ if (window.translatorContentScriptLoaded) {
       userConfig.popupBorderColor = result.popupBorderColor || DEFAULT_CONFIG.popupBorderColor;
       userConfig.popupBorderWidth = result.popupBorderWidth || DEFAULT_CONFIG.popupBorderWidth;
       userConfig.popupPos = result.popupPos || null;
+      // 同步翻译模式相关字段，使 currentEffectiveMode() 实时反映用户设置
+      userConfig.translationMode = result.translationMode || DEFAULT_CONFIG.translationMode;
+      userConfig.apiKey = result.apiKey || '';
       applyPopupStyles();
     } catch (e) {
       console.error('[AI Translator] Failed to load UI config:', e);
@@ -144,6 +158,14 @@ if (window.translatorContentScriptLoaded) {
       }
       if (changes.popupPos) {
         userConfig.popupPos = changes.popupPos.newValue || null;
+      }
+      // 同步翻译模式相关字段，确保 currentEffectiveMode() 实时反映设置变更
+      // 避免缓存键使用过期 mode 导致显示错误译文
+      if (changes.translationMode) {
+        userConfig.translationMode = changes.translationMode.newValue || DEFAULT_CONFIG.translationMode;
+      }
+      if (changes.apiKey) {
+        userConfig.apiKey = changes.apiKey.newValue || '';
       }
       applyPopupStyles();
     }
@@ -595,18 +617,24 @@ if (window.translatorContentScriptLoaded) {
       text: text
     });
 
-    if (response.success === false) {
-      throw new Error(response.error);
+    // response 可能为 undefined：MV3 service worker 休眠后唤醒失败、
+    // 消息通道关闭、或 background 监听器未返回 true 时均会发生
+    if (!response || response.success === false) {
+      throw new Error(response ? response.error : '翻译请求无响应，请重试');
     }
 
-    // 更新缓存的 effective mode（从 background 响应中获取，避免污染）
+    // 更新本地 userConfig 的 mode/apiKey，使后续 getCacheKey 实时反映真实生效模式
     if (response.mode) {
-      cachedEffectiveMode = response.mode;
+      if (response.mode === TRANSLATION_MODE.LOCAL) {
+        userConfig.translationMode = TRANSLATION_MODE.LOCAL;
+      } else {
+        userConfig.translationMode = TRANSLATION_MODE.REMOTE;
+      }
     }
 
     return {
       translation: response.translation,
-      mode: response.mode || cachedEffectiveMode
+      mode: response.mode || currentEffectiveMode()
     };
   }
 

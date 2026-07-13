@@ -80,20 +80,33 @@
         return;
       }
 
-      // 网络 PDF：fetch 二进制后打开，绕过 chrome-extension viewer 的同源校验
+      // 网络 PDF：优先尝试 range 分块加载（让 PDF.js 自己控制分块，避免一次性 OOM）；
+      // 仅在跨源/CORS 阻断 range 请求时回退到一次性 fetch
       try {
-        var response = await fetch(savedFileUrl);
-        if (!response.ok) {
-          throw new Error('HTTP ' + response.status + ' ' + response.statusText);
-        }
-        var buffer = await response.arrayBuffer();
         await PDFViewerApplication.open({
-          data: new Uint8Array(buffer),
+          url: savedFileUrl,
           originalUrl: savedFileUrl,
         });
         saveFileUrl(savedFileUrl);
       } catch (err) {
-        reportError('加载 PDF 失败：' + (err && err.message ? err.message : err));
+        var msg = (err && err.message) ? err.message : String(err);
+        // 跨源或 range 请求失败时，回退到一次性 fetch 整个文件
+        // 注意：对于 100MB+ 的 PDF，这可能触发 OOM，但比直接失败好
+        console.warn('[PDF viewer] Range loading failed, fallback to full fetch:', msg);
+        try {
+          var response = await fetch(savedFileUrl);
+          if (!response.ok) {
+            throw new Error('HTTP ' + response.status + ' ' + response.statusText);
+          }
+          var buffer = await response.arrayBuffer();
+          await PDFViewerApplication.open({
+            data: new Uint8Array(buffer),
+            originalUrl: savedFileUrl,
+          });
+          saveFileUrl(savedFileUrl);
+        } catch (fetchErr) {
+          reportError('加载 PDF 失败：' + (fetchErr && fetchErr.message ? fetchErr.message : fetchErr));
+        }
       }
     });
 
@@ -114,8 +127,12 @@
         });
       }
 
-      // file:// 需要在 chrome://extensions 里开启“允许访问文件网址”
-      if (typeof chrome !== 'undefined' && chrome.extension && chrome.extension.isAllowedFileSchemeAccess) {
+      // file:// 需要在 chrome://extensions 里开启"允许访问文件网址"
+      // chrome.extension.isAllowedFileSchemeAccess 在 MV3 已弃用（chrome.extension 整体弃用），
+      // 改为：直接尝试 doOpen，若失败且错误为 file origin/NotAllowed，则提示用户开启权限。
+      // 对大多数用户（已开启权限）来说少一次 IPC 往返，更直接
+      if (typeof chrome !== 'undefined' && chrome.extension && typeof chrome.extension.isAllowedFileSchemeAccess === 'function') {
+        // 仍可用的旧版 Chrome：保留原有检查路径
         chrome.extension.isAllowedFileSchemeAccess(function (allowed) {
           if (!allowed) {
             showFilePermissionError();
@@ -126,6 +143,7 @@
         return;
       }
 
+      // 新版 Chrome：直接尝试打开，失败时按错误类型给提示
       doOpen();
     }
 

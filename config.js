@@ -109,18 +109,26 @@ const BUILTIN_AI_ERRORS = {
  * 获取用户友好的错误消息
  */
 function getFriendlyErrorMessage(error) {
-  // 检查 HTTP 状态码
+  if (!error || !error.message) return '未知错误';
+
+  // 检查 HTTP 状态码：用更精确的正则，避免 URL 里出现 401 等数字误匹配
+  // 形如 "HTTP 401" / "HTTP 401:" / "401:" （紧跟冒号）
   for (const [code, msg] of Object.entries(ERROR_MESSAGES)) {
-    if (error.message.includes(code) || error.message.includes(`${code}:`)) {
+    const httpRe = new RegExp('HTTP\\s+' + code + '\\b', 'i');
+    const colonRe = new RegExp('(?:^|\\s)' + code + '\\s*:', '');
+    if (httpRe.test(error.message) || colonRe.test(error.message)) {
       return msg;
     }
   }
-  
-  // 检查网络错误
-  if (error.name === 'AbortError' || error.message.includes('abort')) {
+
+  // 检查网络错误（ENOTFOUND/ETIMEDOUT/ECONNREFUSED 这些 errno 形式更精确）
+  if (error.name === 'AbortError' || /\babort\b/i.test(error.message)) {
     return ERROR_MESSAGES['abort'];
   }
-  
+  if (/\bENOTFOUND\b/.test(error.message)) return ERROR_MESSAGES['ENOTFOUND'];
+  if (/\bETIMEDOUT\b/.test(error.message)) return ERROR_MESSAGES['ETIMEDOUT'];
+  if (/\bECONNREFUSED\b/.test(error.message)) return ERROR_MESSAGES['ECONNREFUSED'];
+
   // 默认返回原始错误消息
   return error.message;
 }

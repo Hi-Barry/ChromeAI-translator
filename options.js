@@ -311,6 +311,13 @@ async function loadSettings() {
 async function saveSettings() {
   const translationMode = dom.modeLocal.checked ? TRANSLATION_MODE.LOCAL : TRANSLATION_MODE.REMOTE;
 
+  // parseInt 加 NaN 防御：range 输入一般安全，但若 DOM 被外部脚本篡改或值缺失，
+  // parseInt 返回 NaN 会导致 chrome.storage.sync.set 抛错
+  function safeParseInt(value, fallback) {
+    const n = parseInt(value, 10);
+    return Number.isNaN(n) ? fallback : n;
+  }
+
   const config = {
     translationMode,
     apiKey: dom.apiKey.value.trim(),
@@ -320,11 +327,11 @@ async function saveSettings() {
     targetLanguage: dom.targetLanguage.value,
     systemPrompt: dom.systemPrompt.value.trim() || DEFAULT_CONFIG.systemPrompt,
     disableThinking: dom.disableThinking.checked,
-    fontSize: parseInt(dom.fontSize.value, 10),
-    popupWidth: parseInt(dom.popupWidth.value, 10),
-    popupHeight: parseInt(dom.popupHeight.value, 10),
+    fontSize: safeParseInt(dom.fontSize.value, DEFAULT_CONFIG.fontSize),
+    popupWidth: safeParseInt(dom.popupWidth.value, DEFAULT_CONFIG.popupWidth),
+    popupHeight: safeParseInt(dom.popupHeight.value, DEFAULT_CONFIG.popupHeight),
     popupBorderColor: dom.popupBorderColor.value,
-    popupBorderWidth: parseInt(dom.popupBorderWidth.value, 10),
+    popupBorderWidth: safeParseInt(dom.popupBorderWidth.value, DEFAULT_CONFIG.popupBorderWidth),
     showPageTranslateFab: dom.showPageTranslateFab.checked,
     autoInterceptPdf: dom.autoInterceptPdf.checked,
   };

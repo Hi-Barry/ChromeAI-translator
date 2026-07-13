@@ -63,6 +63,7 @@ async function translateWithStreaming(url, headers, requestBody, maxTimeout = 12
     const decoder = new TextDecoder();
     let buffer = '';
     let content = '';
+    let streamDone = false;
 
     while (true) {
       const { done, value } = await reader.read();
@@ -77,7 +78,11 @@ async function translateWithStreaming(url, headers, requestBody, maxTimeout = 12
         if (!trimmed.startsWith('data: ')) continue;
 
         const data = trimmed.substring(6);
-        if (data === '[DONE]') break;
+        if (data === '[DONE]') {
+          // 必须跳出外层 while，否则后续 keep-alive 行会让循环继续读
+          streamDone = true;
+          break;
+        }
 
         try {
           const json = JSON.parse(data);
@@ -90,6 +95,12 @@ async function translateWithStreaming(url, headers, requestBody, maxTimeout = 12
           // 跳过无法解析的 SSE 数据行
         }
       }
+      if (streamDone) break;
+    }
+
+    // 主动取消读取（若服务器未正常关闭流）
+    if (streamDone) {
+      try { await reader.cancel(); } catch (e) { /* ignore */ }
     }
 
     clearTimeout(timeoutId);
@@ -160,19 +171,13 @@ async function translateWithAPI(text, config) {
   // 根据供应商和模型能力添加思考模式参数
   if (isThinkingModel) {
     if (disableThinking) {
-      switch (provider) {
-        case 'siliconflow':
-          requestBody.enable_thinking = false;
-          break;
-        case 'anthropic':
-          requestBody.thinking = { type: 'disabled' };
-          break;
-        default:
-          requestBody.enable_thinking = false;
-          break;
-      }
+      // OpenAI 兼容端点（/chat/completions）的通用字段
+      // Anthropic 的 OpenAI 兼容层也接受此字段；原生 /v1/messages 的 thinking 字段
+      // 不适用于本扩展（我们始终走 OpenAI 兼容路径），故不再尝试
+      requestBody.enable_thinking = false;
       console.log(`[AI Translator] Thinking mode disabled for ${actualModel} (provider: ${provider})`);
     } else if (provider === 'siliconflow') {
+      // SiliconFlow 需要显式开启思考模式才会输出 reasoning_content
       requestBody.enable_thinking = true;
       console.log(`[AI Translator] Thinking mode enabled for ${actualModel} (streaming)`);
     }
@@ -186,7 +191,27 @@ async function translateWithAPI(text, config) {
 
   // 思考模型开启思考模式时，使用流式请求避免超时
   if (needsStreaming) {
-    return await translateWithStreaming(url, headers, requestBody);
+    // 流式路径加重试（与非流式路径对齐）：思考模型遇到瞬时网络抖动直接失败体验最差
+    const STREAM_MAX_RETRIES = 2;
+    let streamLastErr = null;
+    for (let attempt = 0; attempt <= STREAM_MAX_RETRIES; attempt++) {
+      if (attempt > 0) {
+        const delay = attempt * 1000;
+        console.log(`[AI Translator] Streaming retry attempt ${attempt}/${STREAM_MAX_RETRIES}, waiting ${delay}ms...`);
+        await new Promise(resolve => setTimeout(resolve, delay));
+      }
+      try {
+        return await translateWithStreaming(url, headers, requestBody);
+      } catch (error) {
+        streamLastErr = error;
+        // HTTP 错误（4xx/5xx）不重试，与非流式路径一致
+        if (error.message && error.message.startsWith('HTTP')) {
+          throw new Error(getFriendlyErrorMessage(error));
+        }
+        console.error(`[AI Translator] Streaming error (attempt ${attempt + 1}/${STREAM_MAX_RETRIES + 1}):`, error.message);
+      }
+    }
+    throw new Error(getFriendlyErrorMessage(streamLastErr));
   }
 
   // ==================== 非流式请求路径 ====================
@@ -319,13 +344,21 @@ async function translateWithBuiltInAI(text, targetLanguage, tabId) {
         args: [text, targetLang]
       },
       (results) => {
+        // 优先检查 chrome.runtime.lastError（注入失败：tab 不存在、被 chrome:// 拒绝等）
         if (chrome.runtime.lastError) {
           console.error('[AI Translator] executeScript error:', chrome.runtime.lastError);
           reject(new Error(chrome.runtime.lastError.message));
           return;
         }
 
-        const result = results?.[0]?.result;
+        // 其次检查 results 本身是否有效（防御性编程）
+        if (!results || !results.length) {
+          console.error('[AI Translator] executeScript returned no results');
+          reject(new Error('注入脚本无返回值，可能页面不允许注入'));
+          return;
+        }
+
+        const result = results[0].result;
         if (result?.error) {
           reject(new Error(result.error));
           return;
@@ -359,9 +392,11 @@ async function translateWithBuiltInAI(text, targetLanguage, tabId) {
 function injectBuiltInTranslate(text, targetLang) {
   // 内置超时常量（自包含，不依赖 config.js 的导出）
   var TIMEOUTS = {
-    TRANSLATOR_CREATE: 30000,   // Translator 初始化超时
-    TRANSLATOR_EXECUTE: 30000,  // 翻译执行超时
-    AVAILABILITY_CHECK: 5000    // availability 检查超时
+    DETECTOR_CREATE: 5000,       // LanguageDetector 初始化超时
+    DETECTOR_DETECT: 3000,       // 语言检测超时
+    TRANSLATOR_CREATE: 30000,    // Translator 初始化超时
+    TRANSLATOR_EXECUTE: 30000,   // 翻译执行超时
+    AVAILABILITY_CHECK: 5000     // availability 检查超时
   };
 
   // 获取 Translator API（兼容新旧命名空间）
@@ -375,6 +410,17 @@ function injectBuiltInTranslate(text, targetLang) {
     return null;
   }
 
+  // 获取 LanguageDetector API（兼容新旧命名空间）
+  function getDetectorAPI() {
+    if (typeof window.LanguageDetector !== 'undefined' && typeof window.LanguageDetector.create === 'function') {
+      return window.LanguageDetector;
+    }
+    if (window.ai && window.ai.languageDetector && typeof window.ai.languageDetector.create === 'function') {
+      return window.ai.languageDetector;
+    }
+    return null;
+  }
+
   // 带超时的 Promise 包装
   function withTimeout(promise, ms, errorMessage) {
     return Promise.race([
@@ -383,6 +429,39 @@ function injectBuiltInTranslate(text, targetLang) {
         setTimeout(function () { reject(new Error(errorMessage)); }, ms);
       })
     ]);
+  }
+
+  /**
+   * 检测源语言。优先用 LanguageDetector，失败回退 'en'。
+   * 'en' 兜底原因：用户翻译场景中英文最常见，且 en→X 是支持最全的语言对。
+   * @returns {Promise<{sourceLang: string, detected: boolean, error?: string}>}
+   */
+  async function detectSourceLanguage() {
+    var DetectorAPI = getDetectorAPI();
+    if (!DetectorAPI) {
+      // 旧版 Chrome 无 LanguageDetector，回退 'en'
+      return { sourceLang: 'en', detected: false };
+    }
+    try {
+      var detector = await withTimeout(
+        DetectorAPI.create(),
+        TIMEOUTS.DETECTOR_CREATE,
+        '语言检测器初始化超时'
+      );
+      var results = await withTimeout(
+        detector.detect(text),
+        TIMEOUTS.DETECTOR_DETECT,
+        '语言检测超时'
+      );
+      // results 是 [{detectedLanguage, confidence}] 数组，取置信度最高项
+      if (results && results.length > 0 && results[0].detectedLanguage) {
+        return { sourceLang: results[0].detectedLanguage, detected: true };
+      }
+      return { sourceLang: 'en', detected: false };
+    } catch (e) {
+      console.warn('[Built-in AI] Language detection failed, fallback to en:', e.message);
+      return { sourceLang: 'en', detected: false, error: e.message };
+    }
   }
 
   /**
@@ -441,19 +520,24 @@ function injectBuiltInTranslate(text, targetLang) {
           };
         }
 
-        // 2. 构建 create() 参数
-        //    sourceLanguage 是必填参数（Chrome 138+ 要求必填）。
-        //    默认 'en' 覆盖绝大多数翻译场景（用户翻译英文内容）。
+        // 2. 检测源语言（用 LanguageDetector，失败回退 'en'）
+        var detectResult = await detectSourceLanguage();
+        var sourceLang = detectResult.sourceLang;
+        console.log('[Built-in AI] Source language: ' + sourceLang +
+          (detectResult.detected ? ' (detected)' : ' (fallback)') +
+          (detectResult.error ? ' [detection error: ' + detectResult.error + ']' : ''));
+
+        // 3. 构建 create() 参数
         var createOptions = {
-          sourceLanguage: 'en',
+          sourceLanguage: sourceLang,
           targetLanguage: targetLang
         };
 
-        // 3. 尝试 create()，带 monitor 回调跟踪下载进度
+        // 4. 尝试 create()，带 monitor 回调跟踪下载进度
         var translator;
         var createErr = null;
         try {
-          console.log('[Built-in AI] Calling Translator.create({ sourceLanguage: "en", targetLanguage: "' + targetLang + '" })');
+          console.log('[Built-in AI] Calling Translator.create({ sourceLanguage: "' + sourceLang + '", targetLanguage: "' + targetLang + '" })');
           translator = await withTimeout(
             TranslatorAPI.create(createOptions),
             TIMEOUTS.TRANSLATOR_CREATE,
@@ -464,7 +548,7 @@ function injectBuiltInTranslate(text, targetLang) {
           console.error('[Built-in AI] Translator.create() failed:', err.name, err.message);
         }
 
-        // 4. 如果 create() 成功，直接翻译
+        // 5. 如果 create() 成功，直接翻译
         if (translator) {
           console.log('[Built-in AI] Translator created, translating...');
           var result = await withTimeout(
@@ -480,13 +564,13 @@ function injectBuiltInTranslate(text, targetLang) {
           return { translation: result.trim() };
         }
 
-        // 5. create() 失败 → 查 availability 做诊断
+        // 6. create() 失败 → 查 availability 做诊断
         var diagnosis = 'unknown';
         if (TranslatorAPI.availability) {
           try {
             diagnosis = await withTimeout(
               TranslatorAPI.availability({
-                sourceLanguage: 'en',
+                sourceLanguage: sourceLang,
                 targetLanguage: targetLang
               }),
               TIMEOUTS.AVAILABILITY_CHECK,
@@ -498,23 +582,22 @@ function injectBuiltInTranslate(text, targetLang) {
           }
         }
 
-        // 6. 根据 diagnosis 给出精准错误
+        // 7. 根据 diagnosis 给出精准错误
         if (diagnosis === 'after-download' || diagnosis === 'downloadable') {
           return {
-            error: '离线翻译语言包未安装。请在扩展设置页点击「安装语言包」下载。\n\n' +
+            error: '离线翻译语言包未安装（' + sourceLang + ' → ' + targetLang + '）。请在扩展设置页点击「安装语言包」下载。\n\n' +
                    '或直接访问：chrome://on-device-translation-internals/'
           };
         }
         if (diagnosis === 'unavailable') {
           return {
-            error: '语言对 (auto → ' + targetLang + ') 暂不支持离线翻译'
+            error: '语言对 (' + sourceLang + ' → ' + targetLang + ') 暂不支持离线翻译'
           };
         }
 
         // readily / available / unknown / check_failed → 输出完整诊断报告
-        var sourceRef = 'auto';
         return {
-          error: formatDiagnosticError(createErr, diagnosis, sourceRef)
+          error: formatDiagnosticError(createErr, diagnosis, sourceLang)
         };
       } catch (error) {
         console.error('[Built-in AI] Translation error:', error);
@@ -622,15 +705,19 @@ async function handleTranslation(text, tabId) {
 
 // 创建右键菜单
 chrome.runtime.onInstalled.addListener(function () {
-  chrome.contextMenus.create({
-    id: 'translate-page',
-    title: '🌐 选区翻译',
-    contexts: ['page']
-  });
-  chrome.contextMenus.create({
-    id: 'open-pdf-translator',
-    title: '📄 用 PDF 翻译器打开',
-    contexts: ['all']
+  // 开发期 reload 会导致重复 ID 报错，先清空再创建
+  chrome.contextMenus.removeAll(function () {
+    chrome.contextMenus.create({
+      id: 'translate-page',
+      title: '🌐 选区翻译',
+      contexts: ['page']
+    });
+    chrome.contextMenus.create({
+      id: 'open-pdf-translator',
+      title: '📄 用 PDF 翻译器打开',
+      // 限定 page 和 link：避免在选中文本/图片时也出现，菜单过于吵闹
+      contexts: ['page', 'link']
+    });
   });
 });
 
@@ -670,11 +757,40 @@ function looksLikePdf(url) {
   }
 }
 
+/**
+ * PDF 拦截去重：记录最近 5s 内已重定向过的 tabId，
+ * 避免 tabs.onUpdated / webNavigation.onBeforeNavigate / webRequest.onHeadersReceived
+ * 三个监听器对同一 PDF 触发多次 chrome.tabs.update（重复历史条目 + 网络浪费）
+ */
+const recentRedirects = new Map(); // tabId → timestamp
+const REDIRECT_DEDUP_WINDOW_MS = 5000;
+
+function shouldSkipRedirect(tabId) {
+  const now = Date.now();
+  const last = recentRedirects.get(tabId);
+  if (last && (now - last) < REDIRECT_DEDUP_WINDOW_MS) {
+    return true; // 在去重窗口内，跳过
+  }
+  recentRedirects.set(tabId, now);
+  // 顺便清理过期条目，避免 Map 无限增长
+  if (recentRedirects.size > 100) {
+    for (const [id, ts] of recentRedirects) {
+      if (now - ts > REDIRECT_DEDUP_WINDOW_MS) recentRedirects.delete(id);
+    }
+  }
+  return false;
+}
+
+function redirectToViewer(tabId, pdfUrl) {
+  if (shouldSkipRedirect(tabId)) return;
+  const viewerUrl = chrome.runtime.getURL('pdf-viewer.html') + '?file=' + encodeURIComponent(pdfUrl);
+  chrome.tabs.update(tabId, { url: viewerUrl });
+}
+
 chrome.tabs.onUpdated.addListener(function (tabId, changeInfo, tab) {
-  // 只在 URL 变化完成加载时处理
-  if (!changeInfo.url && !tab.url) return;
-  const url = changeInfo.url || tab.url;
-  if (!url) return;
+  // 只在 URL 真正变化时处理（避免标题/loading 状态等无关变化触发检查）
+  if (!changeInfo.url) return;
+  const url = changeInfo.url;
   // 排除已是 viewer 页
   if (url.startsWith(chrome.runtime.getURL(''))) return;
   if (!looksLikePdf(url)) return;
@@ -682,8 +798,7 @@ chrome.tabs.onUpdated.addListener(function (tabId, changeInfo, tab) {
   // 读取是否开启自动拦截
   chrome.storage.sync.get({ autoInterceptPdf: true }, function (config) {
     if (!config.autoInterceptPdf) return;
-    const viewerUrl = chrome.runtime.getURL('pdf-viewer.html') + '?file=' + encodeURIComponent(url);
-    chrome.tabs.update(tabId, { url: viewerUrl });
+    redirectToViewer(tabId, url);
   });
 });
 
@@ -697,8 +812,7 @@ chrome.webNavigation.onBeforeNavigate.addListener(function (details) {
 
   chrome.storage.sync.get({ autoInterceptPdf: true }, function (config) {
     if (!config.autoInterceptPdf) return;
-    const viewerUrl = chrome.runtime.getURL('pdf-viewer.html') + '?file=' + encodeURIComponent(url);
-    chrome.tabs.update(details.tabId, { url: viewerUrl });
+    redirectToViewer(details.tabId, url);
   });
 });
 
@@ -724,9 +838,7 @@ chrome.webRequest.onHeadersReceived.addListener(
         if (chrome.runtime.lastError || !tab) return;
         // 已经是 viewer 页就不重复跳转
         if (tab.url && tab.url.startsWith(chrome.runtime.getURL(''))) return;
-
-        const viewerUrl = chrome.runtime.getURL('pdf-viewer.html') + '?file=' + encodeURIComponent(details.url);
-        chrome.tabs.update(details.tabId, { url: viewerUrl });
+        redirectToViewer(details.tabId, details.url);
       });
     });
   },

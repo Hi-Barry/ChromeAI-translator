@@ -96,13 +96,13 @@
   // ==================== DOM 工具 ====================
 
   function isVisible(el) {
-    if (el.offsetParent === null && el.tagName !== 'BODY') return false;
-    try {
-      var style = window.getComputedStyle(el);
-      return style.display !== 'none' && style.visibility !== 'hidden';
-    } catch (_) {
-      return true;
-    }
+    if (el.tagName === 'BODY') return true;
+    var style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+    // position:fixed 元素的 offsetParent 始终为 null（即便可见），
+    // 必须特殊处理，否则 fixed/sticky 导航栏/侧边栏会被 picker 跳过
+    if (el.offsetParent === null && style.position !== 'fixed') return false;
+    return true;
   }
 
   /**
@@ -110,17 +110,24 @@
    * - <code> 元素本身
    * - <pre> 包含 <code> 子元素
    * - 任何块：移除所有 <code> 子元素后剩余文本不足 MIN_TEXT_LENGTH（即内容主要来自 code）
+   *
+   * 性能优化：旧实现用 cloneNode(true) 克隆整个子树再 remove，
+   * 对大块元素性能差。新实现只统计 <code> 元素的总文本长度，
+   * 与元素总文本长度比较，避免 DOM 克隆开销。
    */
   function isCodeBlock(el) {
     if (el.tagName === 'CODE') return true;
     if (el.tagName === 'PRE') return true;
-    var clone = el.cloneNode(true);
-    var codeEls = clone.querySelectorAll('code');
+    var codeEls = el.querySelectorAll('code');
     if (codeEls.length === 0) return false;
+    var totalLen = el.textContent.trim().length;
+    if (totalLen < MIN_TEXT_LENGTH) return true;
+    var codeLen = 0;
     for (var i = 0; i < codeEls.length; i++) {
-      codeEls[i].remove();
+      codeLen += codeEls[i].textContent.trim().length;
     }
-    return clone.textContent.trim().length < MIN_TEXT_LENGTH;
+    // code 文本占比 > 70% 视为代码块
+    return codeLen / totalLen > 0.7;
   }
 
   // ==================== 翻译通道 ====================
@@ -138,13 +145,19 @@
   }
 
   function splitSentences(text) {
+    // 保留句末标点和其后空白，避免后续 join 时丢失句间空格
+    // 匹配 [.!?] 加至少一个空白字符（用于切分，但保留原空白）
     var re = /[.!?](?=\s+[A-Z0-9"'])/g;
     var chunks = [];
     var prev = 0;
     var match;
     while ((match = re.exec(text)) !== null) {
+      // 切片包含到标点为止（不含标点后的空白），后续 join 时用空格补回
       chunks.push(text.slice(prev, match.index + 1).trim());
-      prev = match.index + 1;
+      // 跳过标点后的空白
+      var after = text.slice(match.index + 1);
+      var leadingWsMatch = after.match(/^\s+/);
+      prev = match.index + 1 + (leadingWsMatch ? leadingWsMatch[0].length : 0);
     }
     var remaining = text.slice(prev).trim();
     if (remaining) chunks.push(remaining);
@@ -161,7 +174,9 @@
     for (var i = 0; i < chunks.length; i++) {
       results.push(await translateSingle(chunks[i]));
     }
-    return results.join('');
+    // 用空格拼接译文：英→英/英→法等非中文目标语言需要保留句间分隔；
+    // 中文目标语言下译文本身的标点已含句号，多余空格不影响阅读
+    return results.join(' ');
   }
 
   // ==================== 单块翻译 ====================
@@ -174,25 +189,38 @@
     if (text.length < MIN_TEXT_LENGTH) return;
     // 代码块不翻译
     if (isCodeBlock(blockEl)) return;
+    // 防止并发重复翻译：标记 pending 状态
+    // findPickable / collectLeafTextBlocks 会跳过 data-ai-translated 的块，
+    // 但属性是在 insertTranslation 才设置的——API 请求期间用户可能再次进
+    // picker 模式点同一块，触发重复 API 调用。这里用 'pending' 占位
+    if (blockEl.hasAttribute('data-ai-translated')) return;
+    blockEl.setAttribute('data-ai-translated', 'pending');
 
-    // 1. Map 缓存
-    var cached = translationCache.get(text);
-    if (cached !== undefined) {
-      insertTranslation(blockEl, cached);
-      return;
+    try {
+      // 1. Map 缓存
+      var cached = translationCache.get(text);
+      if (cached !== undefined) {
+        insertTranslation(blockEl, cached);
+        return;
+      }
+      // 2. IndexedDB 缓存
+      var dbCached = await dbGet(text);
+      if (dbCached !== undefined) {
+        translationCache.set(text, dbCached);
+        insertTranslation(blockEl, dbCached);
+        return;
+      }
+      // 3. API 翻译
+      var translation = await translateWithSplitting(text);
+      translationCache.set(text, translation);
+      // insertTranslation 会把 data-ai-translated 从 'pending' 改成 'true'
+      insertTranslation(blockEl, translation);
+      dbSet(text, translation);
+    } catch (err) {
+      // 翻译失败：清除 pending 标记，允许下次重试
+      blockEl.removeAttribute('data-ai-translated');
+      throw err;
     }
-    // 2. IndexedDB 缓存
-    var dbCached = await dbGet(text);
-    if (dbCached !== undefined) {
-      translationCache.set(text, dbCached);
-      insertTranslation(blockEl, dbCached);
-      return;
-    }
-    // 3. API 翻译
-    var translation = await translateWithSplitting(text);
-    translationCache.set(text, translation);
-    insertTranslation(blockEl, translation);
-    dbSet(text, translation);
   }
 
   // ==================== 插入 + 取消 ====================
@@ -556,18 +584,8 @@
     // 拖动 vs 点击判定
     var mouseDownX = 0, mouseDownY = 0, mouseDownTime = 0, isDragging = false, moved = false;
 
-    fab.addEventListener('mousedown', function (e) {
-      if (e.button !== 0) return;
-      if (e.target === closeBtn) return; // × 按钮自己处理
-      mouseDownX = e.clientX;
-      mouseDownY = e.clientY;
-      mouseDownTime = Date.now();
-      isDragging = true;
-      moved = false;
-      e.preventDefault();
-    });
-
-    document.addEventListener('mousemove', function (e) {
+    // 命名函数引用，便于 FAB 销毁时 removeEventListener（避免 listener 泄漏到 document）
+    var onMouseMove = function (e) {
       if (!isDragging) return;
       var dx = e.clientX - mouseDownX;
       var dy = e.clientY - mouseDownY;
@@ -581,9 +599,9 @@
         fab.style.setProperty('bottom', 'auto', 'important');
         fab.style.cursor = 'grabbing';
       }
-    });
+    };
 
-    document.addEventListener('mouseup', function (e) {
+    var onMouseUp = function (e) {
       if (!isDragging) return;
       isDragging = false;
       fab.style.cursor = '';
@@ -597,7 +615,27 @@
         var rect = fab.getBoundingClientRect();
         chrome.storage.sync.set({ fabPos: { x: Math.round(rect.left), y: Math.round(rect.top) } });
       }
+    };
+
+    fab.addEventListener('mousedown', function (e) {
+      if (e.button !== 0) return;
+      if (e.target === closeBtn) return; // × 按钮自己处理
+      mouseDownX = e.clientX;
+      mouseDownY = e.clientY;
+      mouseDownTime = Date.now();
+      isDragging = true;
+      moved = false;
+      e.preventDefault();
     });
+
+    document.addEventListener('mousemove', onMouseMove);
+    document.addEventListener('mouseup', onMouseUp);
+
+    // FAB 销毁时移除全局 listener，避免泄漏
+    fab._cleanupListeners = function () {
+      document.removeEventListener('mousemove', onMouseMove);
+      document.removeEventListener('mouseup', onMouseUp);
+    };
 
     var closeBtn = document.createElement('span');
     closeBtn.className = 'ai-translate-fab-close';
@@ -606,6 +644,8 @@
     closeBtn.addEventListener('click', function (e) {
       e.stopPropagation();
       fabDismissed = true;
+      // 移除全局监听器
+      if (fab._cleanupListeners) fab._cleanupListeners();
       fab.remove();
     });
     fab.appendChild(closeBtn);
