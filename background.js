@@ -703,27 +703,55 @@ async function handleTranslation(text, tabId) {
 
 // ==================== 右键菜单 ====================
 
-// 创建右键菜单
-chrome.runtime.onInstalled.addListener(function () {
-  // 开发期 reload 会导致重复 ID 报错，先清空再创建
+/**
+ * 创建右键菜单
+ * 抽成函数，便于 onInstalled 和 service worker 启动时都能调用，
+ * 防止某些情况下 onInstalled 未触发或菜单丢失
+ */
+function createContextMenus() {
+  // 先清空再创建，避免重复 ID 报错（开发期 reload 场景）
   chrome.contextMenus.removeAll(function () {
+    // 选区翻译：进入 picker 模式（在页面上点选区块翻译）
     chrome.contextMenus.create({
       id: 'translate-page',
       title: '🌐 选区翻译',
       contexts: ['page']
     });
+    // 翻译选中内容：选中文本后右键直接翻译，弹出翻译弹窗
+    chrome.contextMenus.create({
+      id: 'translate-selection',
+      title: '📝 翻译选中内容',
+      contexts: ['selection']
+    });
+    // 用 PDF 翻译器打开：右键链接或当前页打开 PDF
     chrome.contextMenus.create({
       id: 'open-pdf-translator',
       title: '📄 用 PDF 翻译器打开',
-      // 限定 page 和 link：避免在选中文本/图片时也出现，菜单过于吵闹
       contexts: ['page', 'link']
     });
   });
-});
+}
+
+// 扩展安装/更新时创建菜单
+chrome.runtime.onInstalled.addListener(createContextMenus);
+
+// service worker 启动时也确保菜单存在（createContextMenus 内部会先 removeAll）
+// 防止 onInstalled 未触发（如 service worker 被唤醒但 onInstalled 已错过）导致菜单丢失
+// 注意：service worker 每次唤醒都会执行此行，但 removeAll+create 是幂等的
+createContextMenus();
 
 chrome.contextMenus.onClicked.addListener(function (info, tab) {
   if (info.menuItemId === 'translate-page' && tab && tab.id) {
-    chrome.tabs.sendMessage(tab.id, { action: 'trigger-page-translate' }).catch(function () {});
+    chrome.tabs.sendMessage(tab.id, { action: 'trigger-page-translate' }).catch(function (e) {
+      console.warn('[AI Translator] Failed to send trigger-page-translate:', e);
+    });
+  }
+  if (info.menuItemId === 'translate-selection' && tab && tab.id) {
+    // 选中文本后右键翻译：复用 content.js 的 trigger-translation 消息
+    // content.js 会读取 window.getSelection() 并弹出翻译弹窗
+    chrome.tabs.sendMessage(tab.id, { action: 'trigger-translation' }).catch(function (e) {
+      console.warn('[AI Translator] Failed to send trigger-translation:', e);
+    });
   }
   if (info.menuItemId === 'open-pdf-translator') {
     // link 上下文优先用链接 URL，否则用当前页 URL

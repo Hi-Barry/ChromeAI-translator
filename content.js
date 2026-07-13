@@ -337,6 +337,14 @@ if (window.translatorContentScriptLoaded) {
   function triggerTranslationFromIcon() {
     const text = pendingTranslateText;
     removeSelectionIcon();
+    translateTextDirectly(text);
+  }
+
+  /**
+   * 直接翻译指定文本并弹出翻译窗口
+   * 提取出来便于复用：selection icon 点击、扩展页面选中文本、右键菜单翻译选中内容
+   */
+  function translateTextDirectly(text) {
     if (!text || text.length < 2) return;
 
     selectedText = text;
@@ -669,6 +677,11 @@ if (window.translatorContentScriptLoaded) {
   }
 
   // ==================== 事件处理 ====================
+  // 检测当前是否为扩展自身页面（如 pdf-viewer.html）
+  // 在扩展页面中，PDF.js viewer 的 transform/overflow 可能导致 selection icon 定位错误，
+  // 因此直接弹翻译窗口，跳过 icon 步骤
+  const isExtensionPage = location.protocol === 'chrome-extension:';
+
   function handleMouseUp(event) {
     const existingPopup = document.getElementById('ai-translator-popup');
     if (existingPopup && existingPopup.contains(event.target)) {
@@ -707,7 +720,14 @@ if (window.translatorContentScriptLoaded) {
         return;
       }
 
-      // 记录鼠标位置用于定位选择图标
+      // 扩展页面（PDF viewer 等）：直接弹翻译窗口，跳过 selection icon
+      // 原因：PDF.js viewer 的 transform 创建新 stacking context，position:fixed 的 icon 定位会错乱
+      if (isExtensionPage) {
+        translateTextDirectly(text);
+        return;
+      }
+
+      // 普通页面：记录鼠标位置用于定位选择图标
       lastMouseX = event.clientX;
       lastMouseY = event.clientY;
 
@@ -774,12 +794,14 @@ if (window.translatorContentScriptLoaded) {
   }
 
   // 绑定事件监听器
-  document.addEventListener('mouseup', handleMouseUp);
+  // 使用 capture 阶段：PDF.js viewer 等复杂应用会在 bubble 阶段 stopPropagation，
+  // 改用 capture 可确保 content script 总能收到事件
+  document.addEventListener('mouseup', handleMouseUp, true);
   document.addEventListener('keydown', handleKeyDown);
-  document.addEventListener('mousedown', handleDocumentMouseDown);
+  document.addEventListener('mousedown', handleDocumentMouseDown, true);
 
   // 初始化时加载 UI 偏好配置
   loadUIConfig();
 
-  console.log('[AI Translator] Event listeners attached');
+  console.log('[AI Translator] Event listeners attached (capture phase)');
 }
