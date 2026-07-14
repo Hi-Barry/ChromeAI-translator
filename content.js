@@ -921,20 +921,36 @@ if (window.translatorContentScriptLoaded) {
   // ==================== 暴露图片翻译弹窗接口到 window ====================
   // image-translate.js 通过直接调用（而非 CustomEvent）触发弹窗，
   // 避免 CustomEvent 在某些场景下可能丢失的问题
+
+  /**
+   * 确保 popup 存在，不存在则创建
+   * 复用已有弹窗避免 remove+create 导致的视觉闪烁
+   * @returns {HTMLElement} popup 元素
+   */
+  function ensureImagePopupExists() {
+    let popup = document.getElementById('ai-translator-popup');
+    if (!popup) {
+      // 弹窗不存在（异常情况），创建新的
+      const label = '🖼️ 图片选区翻译';
+      selectedText = label;
+      createTranslatorPopup(label);
+      popup = document.getElementById('ai-translator-popup');
+    }
+    if (popup) {
+      popup.style.setProperty('z-index', '2147483647', 'important');
+      popup.style.setProperty('display', 'block', 'important');
+    }
+    return popup;
+  }
+
   window.__aiTranslatorShowImagePopup = function (translation, mode) {
     console.log('[AI Translator] __aiTranslatorShowImagePopup called, translation length:', translation ? translation.length : 0);
     // 翻译完成，清除 loading 标志，允许关闭弹窗
     isImageTranslating = false;
     const label = '🖼️ 图片选区翻译';
     selectedText = label;
-    const existing = document.getElementById('ai-translator-popup');
-    if (existing) existing.remove();
-    createTranslatorPopup(label);
-    const popup = document.getElementById('ai-translator-popup');
-    if (popup) {
-      popup.style.setProperty('z-index', '2147483647', 'important');
-      popup.style.setProperty('display', 'block', 'important');
-    }
+    // 复用已有弹窗，避免 remove+create 闪烁
+    const popup = ensureImagePopupExists();
     if (translation) {
       updateTranslationResult(translation);
       if (mode) {
@@ -949,14 +965,8 @@ if (window.translatorContentScriptLoaded) {
     isImageTranslating = false;
     const label = '🖼️ 图片选区翻译';
     selectedText = label;
-    const existing = document.getElementById('ai-translator-popup');
-    if (existing) existing.remove();
-    createTranslatorPopup(label);
-    const popup = document.getElementById('ai-translator-popup');
-    if (popup) {
-      popup.style.setProperty('z-index', '2147483647', 'important');
-      popup.style.setProperty('display', 'block', 'important');
-    }
+    // 复用已有弹窗，避免 remove+create 闪烁
+    ensureImagePopupExists();
     showTranslationError(new Error(errorMsg));
   };
 
@@ -966,6 +976,8 @@ if (window.translatorContentScriptLoaded) {
     isImageTranslating = true;
     const label = '🖼️ 图片选区翻译';
     selectedText = label;
+    // loading 阶段：如果已有弹窗先移除（可能是上一次翻译的残留），
+    // 然后创建新弹窗显示 loading 文本
     const existing = document.getElementById('ai-translator-popup');
     if (existing) existing.remove();
     createTranslatorPopup(label);
