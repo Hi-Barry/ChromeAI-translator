@@ -571,7 +571,7 @@ if (window.translatorContentScriptLoaded) {
     // 连续滚轮事件会累加 delta 到目标值，动画不会被打断，丝滑不卡顿
     let scrollTarget = null;  // 目标 scrollTop
     let scrollRafId = null;   // 当前 raf id
-    const SCROLL_EASE = 0.18; // 缓动系数，越大越快，0.18 接近原生手感
+    const SCROLL_EASE = 0.12; // 缓动系数，越小越慢越丝滑，0.12 慢速丝滑手感
 
     popup.addEventListener('wheel', function (e) {
       const textEl = popup.querySelector('.translated-text');

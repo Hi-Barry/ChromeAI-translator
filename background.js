@@ -6,7 +6,8 @@
  */
 
 // 加载共享配置模块
-importScripts('config.js');
+// 用 chrome.runtime.getURL 获取绝对路径，避免相对路径在某些情况下加载失败
+importScripts(chrome.runtime.getURL('config.js'));
 
 /**
  * 验证URL格式
