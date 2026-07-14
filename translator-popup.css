@@ -20,6 +20,11 @@
   z-index: 2147483647 !important;
   overflow: hidden;
   animation: translator-fade-in 0.2s ease-out;
+  /* flex 布局：让 .translated-text 占据剩余空间，内容超出时独立滚动 */
+  display: flex;
+  flex-direction: column;
+  /* 限制弹窗最大高度，防止内容过多撑满视口 */
+  max-height: 80vh;
 }
 
 @keyframes translator-fade-in {
@@ -70,8 +75,10 @@
   color: #1a365d;
   word-wrap: break-word;
   overflow-y: auto;
-  max-height: 50vh;
   cursor: text;
+  /* flex:1 占据弹窗剩余空间；min-height:0 允许缩小到内容以下，使 overflow-y:auto 生效 */
+  flex: 1;
+  min-height: 0;
   /* font-size 由 content.js 通过 inline style 动态设置 */
 }
 
