@@ -563,27 +563,30 @@ if (window.translatorContentScriptLoaded) {
       }
     }, 8000);
 
-    // 拦截弹窗内的滚轮事件，让 .translated-text 独立滚动，不冒泡到页面
-    // 否则鼠标在弹窗内滚动会滚动底层页面，弹窗内容无法查看
-    const scrollTextEl = popup.querySelector('.translated-text');
-    if (scrollTextEl) {
-      scrollTextEl.addEventListener('wheel', function (e) {
-        // 判断 .translated-text 是否可滚动（内容超出容器）
-        const canScroll = scrollTextEl.scrollHeight > scrollTextEl.clientHeight;
-        if (!canScroll) return; // 内容不超出不处理，让页面正常滚动
+    // 拦截弹窗内的滚轮事件：鼠标在弹窗任意位置滚动时，滚动译文内容而非页面
+    // .translated-text 有 overflow-y:auto 可独立滚动，但 wheel 事件可能冒泡到
+    // 页面导致页面也滚动。这里确保：只要译文内容可滚动，滚轮就只滚动译文
+    popup.addEventListener('wheel', function (e) {
+      const textEl = popup.querySelector('.translated-text');
+      if (!textEl) return;
 
-        const scrollTop = scrollTextEl.scrollTop;
-        const maxScroll = scrollTextEl.scrollHeight - scrollTextEl.clientHeight;
+      // 译文内容不可滚动（未超出容器）→ 不干预，让页面正常滚动
+      if (textEl.scrollHeight <= textEl.clientHeight) return;
 
-        // 向上滚动且已到顶 → 不阻止（让页面滚动）
-        if (e.deltaY < 0 && scrollTop <= 0) return;
-        // 向下滚动且已到底 → 不阻止（让页面滚动）
-        if (e.deltaY > 0 && scrollTop >= maxScroll) return;
+      const maxScroll = textEl.scrollHeight - textEl.clientHeight;
 
-        // 中间状态 → 阻止默认行为，让 .translated-text 自己滚动
-        e.preventDefault();
-      }, { passive: false });
-    }
+      // 译文可滚动时，阻止事件冒泡到页面，手动滚动译文
+      // 必须手动滚动因为 preventDefault 会阻止 .translated-text 的原生滚动
+      e.preventDefault();
+      e.stopPropagation();
+
+      // 手动滚动译文（deltaY 正值向下，负值向上）
+      textEl.scrollTop += e.deltaY;
+
+      // 边界 clamp（避免手动滚动超出范围）
+      if (textEl.scrollTop < 0) textEl.scrollTop = 0;
+      if (textEl.scrollTop > maxScroll) textEl.scrollTop = maxScroll;
+    }, { passive: false });
 
     // resize handle 事件
     popup.querySelectorAll('.translator-resize-handle').forEach(h => {
