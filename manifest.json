@@ -29,7 +29,7 @@
     },
     {
       "matches": ["<all_urls>"],
-      "js": ["page-translate.js"],
+      "js": ["page-translate.js", "image-translate.js"],
       "css": ["page-translate.css"],
       "run_at": "document_end"
     }
@@ -56,6 +56,12 @@
         "default": "Alt+Shift+T"
       },
       "description": "进入选区翻译"
+    },
+    "toggle-image-translate": {
+      "suggested_key": {
+        "default": "Alt+Shift+I"
+      },
+      "description": "进入图片选区翻译"
     }
   }
 }

@@ -25,6 +25,7 @@ const BUILTIN_AI_LANG_MAP = {
 
 // 默认配置
 const DEFAULT_CONFIG = {
+  // ==================== 文本翻译模型配置 ====================
   // 翻译模式：用户首选模式，实际使用请调用 getEffectiveMode()
   translationMode: TRANSLATION_MODE.REMOTE,
   apiKey: '',
@@ -34,6 +35,16 @@ const DEFAULT_CONFIG = {
   targetLanguage: 'zh-CN',
   systemPrompt: '你是一个专业的翻译助手。请将用户提供的文本翻译成目标语言，只返回翻译结果，不要添加解释或其他内容。',
   disableThinking: true,
+
+  // ==================== 图片翻译模型配置（独立双模型）====================
+  // 用于扫描件 PDF / 图片内容的 OCR + 翻译，调用多模态 LLM
+  imageApiKey: '',
+  imageApiBaseUrl: 'https://api.openai.com/v1',
+  imageModel: 'gpt-4o',
+  imageCustomModel: '',
+  imageSystemPrompt: '你是一个专业的 OCR + 翻译助手。请识别图片中的所有文字，将其翻译成目标语言，只返回译文，保留原文的段落结构。',
+
+  // ==================== UI 配置 ====================
   // 翻译弹窗字体大小（px）
   fontSize: 14,
   // 翻译弹窗宽度（px）
@@ -53,6 +64,17 @@ const DEFAULT_CONFIG = {
   // PDF 自动拦截（访问 .pdf URL 自动跳转到扩展查看器）
   autoInterceptPdf: true
 };
+
+// 图片翻译模型预设列表（已知多模态模型）
+// 用户也可选「自定义模型」手动输入
+const IMAGE_MODEL_OPTIONS = [
+  { value: 'gpt-4o', label: 'GPT-4o (OpenAI)', group: 'OpenAI' },
+  { value: 'gpt-4o-mini', label: 'GPT-4o-mini (OpenAI)', group: 'OpenAI' },
+  { value: 'minimax/minimax-m3', label: 'MiniMax M3', group: 'MiniMax' },
+  { value: 'moonshotai/kimi-k2.6', label: 'Kimi K2.6 (Moonshot)', group: 'Moonshot' },
+  { value: 'qwen/qwen3.6-35b-a3b', label: 'Qwen3.6-35B-A3B', group: 'Qwen' },
+  { value: 'custom', label: '自定义模型', group: '其他' }
+];
 
 // 支持思考模式的模型正则模式
 // 匹配已知会输出 reasoning_content 的推理/思考模型
@@ -216,6 +238,7 @@ if (typeof window !== 'undefined') {
   window.ON_DEVICE_TRANSLATION_INTERNALS = ON_DEVICE_TRANSLATION_INTERNALS;
   window.BUILTIN_AI_TIMEOUTS = BUILTIN_AI_TIMEOUTS;
   window.DEFAULT_CONFIG = DEFAULT_CONFIG;
+  window.IMAGE_MODEL_OPTIONS = IMAGE_MODEL_OPTIONS;
   window.THINKING_MODEL_PATTERNS = THINKING_MODEL_PATTERNS;
   window.ERROR_MESSAGES = ERROR_MESSAGES;
   window.BUILTIN_AI_ERRORS = BUILTIN_AI_ERRORS;

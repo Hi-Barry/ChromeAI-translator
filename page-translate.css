@@ -125,3 +125,102 @@
   background: #c53030 !important;
   transform: scale(1.15) !important;
 }
+
+/* ==================== FAB 小菜单 ==================== */
+.ai-fab-menu {
+  position: fixed !important;
+  z-index: 2147483647 !important;
+  background: #ffffff !important;
+  border-radius: 10px !important;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.18) !important;
+  padding: 6px !important;
+  min-width: 180px !important;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
+  animation: ai-translate-menu-in 0.15s ease-out !important;
+}
+
+.ai-fab-menu-item {
+  display: flex !important;
+  align-items: center !important;
+  gap: 10px !important;
+  padding: 10px 14px !important;
+  border-radius: 6px !important;
+  cursor: pointer !important;
+  font-size: 14px !important;
+  color: #333 !important;
+  transition: background 0.12s ease !important;
+  white-space: nowrap !important;
+}
+
+.ai-fab-menu-item:hover {
+  background: rgba(102, 126, 234, 0.1) !important;
+  color: #667eea !important;
+}
+
+.ai-fab-menu-icon {
+  font-size: 18px !important;
+  line-height: 1 !important;
+}
+
+/* ==================== 图片选区翻译模式 ==================== */
+
+/* 全屏遮罩（页面变暗，拖拽前显示；拖拽时 selection-box 的 box-shadow 接管遮罩）*/
+.ai-image-picker-overlay {
+  position: fixed !important;
+  top: 0 !important;
+  left: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  background: rgba(0, 0, 0, 0.35) !important;
+  z-index: 2147483646 !important;
+  cursor: crosshair !important;
+  pointer-events: auto !important;
+}
+
+/* 选区矩形（蓝色虚线 + 角点 handle，类似 Photoshop 选框）
+   box-shadow 创建巨大遮罩覆盖页面除选区外的区域，实现"选区正常亮度 + 页面变暗" */
+.ai-image-selection-box {
+  position: fixed !important;
+  z-index: 2147483647 !important;
+  border: 2px dashed #4a90e2 !important;
+  background: transparent !important;
+  cursor: crosshair !important;
+  pointer-events: none !important;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.5) !important;
+  box-sizing: border-box !important;
+}
+
+/* 4 个角点 handle */
+.ai-image-selection-handle {
+  position: absolute !important;
+  width: 10px !important;
+  height: 10px !important;
+  background: #4a90e2 !important;
+  border: 2px solid #ffffff !important;
+  border-radius: 2px !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3) !important;
+}
+
+.ai-image-handle-nw {
+  top: -6px !important;
+  left: -6px !important;
+  cursor: nwse-resize !important;
+}
+
+.ai-image-handle-ne {
+  top: -6px !important;
+  right: -6px !important;
+  cursor: nesw-resize !important;
+}
+
+.ai-image-handle-sw {
+  bottom: -6px !important;
+  left: -6px !important;
+  cursor: nesw-resize !important;
+}
+
+.ai-image-handle-se {
+  bottom: -6px !important;
+  right: -6px !important;
+  cursor: nwse-resize !important;
+}

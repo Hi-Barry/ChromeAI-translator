@@ -826,6 +826,42 @@ if (window.translatorContentScriptLoaded) {
     }
   }
 
+  // ==================== 图片翻译弹窗接口 ====================
+  // 监听 image-translate.js 发来的自定义事件，复用现有翻译弹窗显示图片翻译结果
+  // 这样弹窗的拖动/缩放/复制/固定功能全部复用，无需重复实现
+  window.addEventListener('ai-translator:show-image-popup', function (e) {
+    const { sourceText, translation, mode, error } = e.detail || {};
+    // 用一个占位文本创建弹窗（图片翻译无原文文本，用「图片选区翻译」标识）
+    const label = sourceText || '🖼️ 图片选区翻译';
+    selectedText = label;
+    createTranslatorPopup(label);
+    if (error) {
+      showTranslationError(new Error(error));
+    } else if (translation) {
+      updateTranslationResult(translation);
+      if (mode) {
+        // 图片翻译结果也写入缓存，key 用 label 区分
+        setCache({ text: label, mode }, translation);
+      }
+    }
+  });
+
+  // 图片翻译加载中：先弹窗显示「正在识别图片并翻译...」
+  window.addEventListener('ai-translator:loading-image-popup', function (e) {
+    const { sourceText } = e.detail || {};
+    const label = sourceText || '🖼️ 图片选区翻译';
+    selectedText = label;
+    createTranslatorPopup(label);
+    // updateTranslationResult 会清 loadingTimer 并设置文本，这里手动设置加载提示
+    const popup = document.getElementById('ai-translator-popup');
+    if (popup) {
+      const textEl = popup.querySelector('.translated-text');
+      if (textEl) {
+        textEl.innerHTML = '🖼️ 正在识别图片并翻译...';
+      }
+    }
+  });
+
   // 绑定事件监听器
   // 使用 capture 阶段：PDF.js viewer 等复杂应用会在 bubble 阶段 stopPropagation，
   // 改用 capture 可确保 content script 总能收到事件

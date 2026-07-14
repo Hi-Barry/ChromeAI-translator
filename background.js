@@ -607,6 +607,130 @@ function injectBuiltInTranslate(text, targetLang) {
   })();
 }
 
+// ==================== 图片翻译（多模态 LLM）====================
+
+/**
+ * 调用多模态 LLM API 进行图片 OCR + 翻译
+ * 兼容 OpenAI Vision API 格式（GPT-4o / Qwen-VL / SiliconFlow 多模态等）
+ *
+ * @param {string} imageBase64 - base64 编码的 JPEG 图片（不含 data:image/jpeg;base64, 前缀）
+ * @param {Object} config - 用户配置（含 imageApiKey/imageApiBaseUrl/imageModel 等）
+ * @returns {Promise<string>} 翻译后的文本
+ */
+async function translateWithImageAPI(imageBase64, config) {
+  const { imageApiKey, imageApiBaseUrl, imageModel, imageCustomModel, targetLanguage, imageSystemPrompt } = config;
+
+  if (!imageApiKey) {
+    throw new Error('图片翻译 API 密钥未设置，请在扩展设置中配置');
+  }
+
+  if (!isValidUrl(imageApiBaseUrl)) {
+    throw new Error('图片翻译 API Base URL 格式无效');
+  }
+
+  // 处理自定义模型
+  const actualModel = imageModel === 'custom' ? imageCustomModel : imageModel;
+  if (!actualModel) {
+    throw new Error('图片翻译模型未设置，请选择模型或输入自定义模型 ID');
+  }
+
+  // 构建系统提示词
+  const finalSystemPrompt = imageSystemPrompt.includes('目标语言') || imageSystemPrompt.includes('target language')
+    ? imageSystemPrompt
+    : `${imageSystemPrompt}\n目标语言：${targetLanguage}`;
+
+  const url = `${imageApiBaseUrl}/chat/completions`;
+  const headers = {
+    'Content-Type': 'application/json',
+    'Authorization': `Bearer ${imageApiKey}`
+  };
+
+  // OpenAI Vision 格式：messages 中 content 为数组，含 text + image_url
+  const requestBody = {
+    model: actualModel,
+    messages: [
+      {
+        role: 'system',
+        content: finalSystemPrompt
+      },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: '请识别图片中的文字并翻译。' },
+          { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBase64}` } }
+        ]
+      }
+    ],
+    max_tokens: 2000
+  };
+
+  console.log('[AI Translator] Image translation request:', {
+    url,
+    model: actualModel,
+    imageBase64Length: imageBase64.length,
+    targetLanguage
+  });
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 60000); // 图片翻译给 60s 超时
+
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(requestBody),
+      signal: controller.signal
+    });
+
+    clearTimeout(timeoutId);
+
+    const responseText = await response.text();
+    console.log('[AI Translator] Image translation raw response:', responseText.substring(0, 500));
+
+    if (!response.ok) {
+      let errorMessage = `HTTP ${response.status}: ${response.statusText}`;
+      try {
+        const errorData = JSON.parse(responseText);
+        if (errorData.error) {
+          errorMessage = errorData.error.message || errorData.error.code || JSON.stringify(errorData.error);
+        } else if (errorData.message) {
+          errorMessage = errorData.message;
+        }
+      } catch (e) {
+        if (responseText) {
+          errorMessage = responseText.substring(0, 200);
+        }
+      }
+      throw new Error(errorMessage);
+    }
+
+    let data;
+    try {
+      data = JSON.parse(responseText);
+    } catch (e) {
+      throw new Error('无法解析图片翻译 API 响应: ' + responseText.substring(0, 100));
+    }
+
+    if (!data.choices || !data.choices[0] || !data.choices[0].message) {
+      console.error('[AI Translator] Invalid image response structure:', data);
+      throw new Error('图片翻译 API 响应格式无效');
+    }
+
+    const translation = data.choices[0].message.content;
+    if (!translation || translation.trim() === '') {
+      throw new Error('图片翻译结果为空，可能图片中无可识别文字');
+    }
+
+    return translation.trim();
+  } catch (error) {
+    clearTimeout(timeoutId);
+    if (error.name === 'AbortError') {
+      throw new Error(getFriendlyErrorMessage(error));
+    }
+    throw error;
+  }
+}
+
 // ==================== 测试连接 ====================
 
 /**
@@ -665,7 +789,19 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       .catch(error => sendResponse({ success: false, error: error.message }));
     return true; // 保持消息通道开放
   }
-  
+
+  if (request.action === 'translate-image') {
+    // 图片翻译：调用多模态 LLM 进行 OCR + 翻译
+    handleImageTranslation(request.imageBase64)
+      .then(result => sendResponse({
+        success: true,
+        translation: result.translation,
+        mode: 'image'
+      }))
+      .catch(error => sendResponse({ success: false, error: error.message }));
+    return true;
+  }
+
   if (request.action === 'testConnection') {
     testConnection(request.config)
       .then(result => sendResponse(result))
@@ -673,6 +809,27 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
 });
+
+/**
+ * 处理图片翻译请求
+ * 调用多模态 LLM 进行 OCR + 翻译
+ */
+async function handleImageTranslation(imageBase64) {
+  const config = await loadConfig();
+
+  console.log('[AI Translator] Image translation request:', {
+    imageBase64Length: imageBase64.length,
+    imageModel: config.imageModel,
+    hasImageApiKey: !!(config.imageApiKey && config.imageApiKey.trim() !== '')
+  });
+
+  if (!config.imageApiKey || config.imageApiKey.trim() === '') {
+    throw new Error('图片翻译 API 密钥未设置，请在扩展设置中配置「图片翻译模型」');
+  }
+
+  const translation = await translateWithImageAPI(imageBase64, config);
+  return { translation, mode: 'image' };
+}
 
 /**
  * 处理翻译请求
@@ -723,6 +880,12 @@ function createContextMenus() {
       title: '📝 翻译选中内容',
       contexts: ['selection']
     });
+    // 图片选区翻译：进入截图选区模式（用于扫描件 PDF / 图片 OCR 翻译）
+    chrome.contextMenus.create({
+      id: 'translate-image',
+      title: '🖼️ 图片选区翻译',
+      contexts: ['page']
+    });
     // 用 PDF 翻译器打开：右键链接或当前页打开 PDF
     chrome.contextMenus.create({
       id: 'open-pdf-translator',
@@ -751,6 +914,12 @@ chrome.contextMenus.onClicked.addListener(function (info, tab) {
     // content.js 会读取 window.getSelection() 并弹出翻译弹窗
     chrome.tabs.sendMessage(tab.id, { action: 'trigger-translation' }).catch(function (e) {
       console.warn('[AI Translator] Failed to send trigger-translation:', e);
+    });
+  }
+  if (info.menuItemId === 'translate-image' && tab && tab.id) {
+    // 图片选区翻译：进入截图选区模式
+    chrome.tabs.sendMessage(tab.id, { action: 'trigger-image-translate' }).catch(function (e) {
+      console.warn('[AI Translator] Failed to send trigger-image-translate:', e);
     });
   }
   if (info.menuItemId === 'open-pdf-translator') {
@@ -878,18 +1047,23 @@ chrome.webRequest.onHeadersReceived.addListener(
 
 // 监听快捷键命令
 chrome.commands.onCommand.addListener(async (command) => {
-  if (command === 'toggle-translation') {
-    try {
-      // 获取当前活动标签页
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (tab) {
-        // 进入选区翻译模式（与右键菜单「选区翻译」一致）
-        chrome.tabs.sendMessage(tab.id, { action: 'trigger-page-translate' }).catch(function () {
-          // 页面可能没有加载 page-translate.js，静默失败
-        });
-      }
-    } catch (error) {
-      console.error('[AI Translator] Command handler error:', error);
+  try {
+    // 获取当前活动标签页
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab) return;
+
+    if (command === 'toggle-translation') {
+      // 进入选区翻译模式（与右键菜单「选区翻译」一致）
+      chrome.tabs.sendMessage(tab.id, { action: 'trigger-page-translate' }).catch(function () {
+        // 页面可能没有加载 page-translate.js，静默失败
+      });
+    } else if (command === 'toggle-image-translate') {
+      // 进入图片选区翻译模式（与右键菜单「图片选区翻译」一致）
+      chrome.tabs.sendMessage(tab.id, { action: 'trigger-image-translate' }).catch(function () {
+        // 页面可能没有加载 image-translate.js，静默失败
+      });
     }
+  } catch (error) {
+    console.error('[AI Translator] Command handler error:', error);
   }
 });

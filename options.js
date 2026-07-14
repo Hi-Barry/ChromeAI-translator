@@ -1,6 +1,7 @@
 // ==================== 1. DOM References ====================
 
 const dom = {
+  // 文本翻译模型
   apiKey: document.getElementById('apiKey'),
   apiBaseUrl: document.getElementById('apiBaseUrl'),
   model: document.getElementById('model'),
@@ -9,6 +10,14 @@ const dom = {
   targetLanguage: document.getElementById('targetLanguage'),
   systemPrompt: document.getElementById('systemPrompt'),
   disableThinking: document.getElementById('disableThinking'),
+  // 图片翻译模型
+  imageApiKey: document.getElementById('imageApiKey'),
+  imageApiBaseUrl: document.getElementById('imageApiBaseUrl'),
+  imageModel: document.getElementById('imageModel'),
+  imageCustomModel: document.getElementById('imageCustomModel'),
+  imageCustomModelGroup: document.getElementById('imageCustomModelGroup'),
+  imageSystemPrompt: document.getElementById('imageSystemPrompt'),
+  // UI 设置
   fontSize: document.getElementById('fontSize'),
   fontSizeValue: document.getElementById('fontSizeValue'),
   popupWidth: document.getElementById('popupWidth'),
@@ -217,14 +226,23 @@ function checkBuiltInAI() {
 function bindPresetUrls() {
   document.querySelectorAll('.preset-btn').forEach(btn => {
     btn.addEventListener('click', () => {
-      dom.apiBaseUrl.value = btn.dataset.url;
-      toast('已设置 API 地址: ' + btn.dataset.url, 'info');
+      // 支持 data-target 指定填充的目标输入框（默认文本翻译的 apiBaseUrl）
+      const targetId = btn.dataset.target || 'apiBaseUrl';
+      const target = document.getElementById(targetId);
+      if (target) {
+        target.value = btn.dataset.url;
+        toast('已设置 API 地址: ' + btn.dataset.url, 'info');
+      }
     });
   });
 }
 
 function toggleCustomModelInput() {
   dom.customModelGroup.hidden = dom.model.value !== 'custom';
+}
+
+function toggleImageCustomModelInput() {
+  dom.imageCustomModelGroup.hidden = dom.imageModel.value !== 'custom';
 }
 
 async function testApiConnection() {
@@ -272,6 +290,7 @@ async function loadSettings() {
   try {
     const config = await chrome.storage.sync.get(DEFAULT_CONFIG);
 
+    // 文本翻译模型
     dom.apiKey.value = config.apiKey || '';
     dom.apiBaseUrl.value = config.apiBaseUrl || DEFAULT_CONFIG.apiBaseUrl;
     dom.model.value = config.model || DEFAULT_CONFIG.model;
@@ -279,6 +298,14 @@ async function loadSettings() {
     dom.targetLanguage.value = config.targetLanguage || DEFAULT_CONFIG.targetLanguage;
     dom.systemPrompt.value = config.systemPrompt || DEFAULT_CONFIG.systemPrompt;
     dom.disableThinking.checked = config.disableThinking !== undefined ? config.disableThinking : DEFAULT_CONFIG.disableThinking;
+
+    // 图片翻译模型
+    dom.imageApiKey.value = config.imageApiKey || '';
+    dom.imageApiBaseUrl.value = config.imageApiBaseUrl || DEFAULT_CONFIG.imageApiBaseUrl;
+    dom.imageModel.value = config.imageModel || DEFAULT_CONFIG.imageModel;
+    dom.imageCustomModel.value = config.imageCustomModel || '';
+    dom.imageSystemPrompt.value = config.imageSystemPrompt || DEFAULT_CONFIG.imageSystemPrompt;
+    toggleImageCustomModelInput();
 
     const mode = config.translationMode || DEFAULT_CONFIG.translationMode;
     if (mode === TRANSLATION_MODE.LOCAL) {
@@ -288,6 +315,7 @@ async function loadSettings() {
     }
     updateModeHint();
 
+    // UI 设置
     dom.fontSize.value = config.fontSize || DEFAULT_CONFIG.fontSize;
     dom.fontSizeValue.textContent = (config.fontSize || DEFAULT_CONFIG.fontSize) + 'px';
     dom.popupWidth.value = config.popupWidth || DEFAULT_CONFIG.popupWidth;
@@ -319,6 +347,7 @@ async function saveSettings() {
   }
 
   const config = {
+    // 文本翻译模型
     translationMode,
     apiKey: dom.apiKey.value.trim(),
     apiBaseUrl: dom.apiBaseUrl.value.trim() || DEFAULT_CONFIG.apiBaseUrl,
@@ -327,6 +356,13 @@ async function saveSettings() {
     targetLanguage: dom.targetLanguage.value,
     systemPrompt: dom.systemPrompt.value.trim() || DEFAULT_CONFIG.systemPrompt,
     disableThinking: dom.disableThinking.checked,
+    // 图片翻译模型
+    imageApiKey: dom.imageApiKey.value.trim(),
+    imageApiBaseUrl: dom.imageApiBaseUrl.value.trim() || DEFAULT_CONFIG.imageApiBaseUrl,
+    imageModel: dom.imageModel.value,
+    imageCustomModel: dom.imageCustomModel.value.trim(),
+    imageSystemPrompt: dom.imageSystemPrompt.value.trim() || DEFAULT_CONFIG.imageSystemPrompt,
+    // UI 设置
     fontSize: safeParseInt(dom.fontSize.value, DEFAULT_CONFIG.fontSize),
     popupWidth: safeParseInt(dom.popupWidth.value, DEFAULT_CONFIG.popupWidth),
     popupHeight: safeParseInt(dom.popupHeight.value, DEFAULT_CONFIG.popupHeight),
@@ -414,6 +450,7 @@ function bindEvents() {
   dom.testBtn.addEventListener('click', testApiConnection);
   dom.clearFabCacheBtn.addEventListener('click', clearFabCache);
   dom.model.addEventListener('change', toggleCustomModelInput);
+  dom.imageModel.addEventListener('change', toggleImageCustomModelInput);
   dom.installLangPackBtn.addEventListener('click', installLanguagePack);
   dom.checkLangPackBtn.addEventListener('click', checkLanguagePackStatus);
 

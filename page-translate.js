@@ -564,6 +564,70 @@
 
   // ==================== FAB ====================
 
+  /**
+   * FAB 点击后弹出小菜单，让用户选「文本选区翻译」或「图片选区翻译」
+   * 菜单定位在 FAB 上方，点击外部或选项后关闭
+   */
+  function showFabMenu(fab) {
+    // 移除已有菜单
+    var existing = document.querySelector('.ai-fab-menu');
+    if (existing) existing.remove();
+
+    var fabRect = fab.getBoundingClientRect();
+    var menu = document.createElement('div');
+    menu.className = 'ai-fab-menu';
+
+    // 两个选项
+    var textItem = document.createElement('div');
+    textItem.className = 'ai-fab-menu-item';
+    textItem.innerHTML = '<span class="ai-fab-menu-icon">🌐</span><span>文本选区翻译</span>';
+    textItem.addEventListener('click', function (e) {
+      e.stopPropagation();
+      menu.remove();
+      enterPickerMode();
+    });
+
+    var imageItem = document.createElement('div');
+    imageItem.className = 'ai-fab-menu-item';
+    imageItem.innerHTML = '<span class="ai-fab-menu-icon">🖼️</span><span>图片选区翻译</span>';
+    imageItem.addEventListener('click', function (e) {
+      e.stopPropagation();
+      menu.remove();
+      // 通过自定义事件触发 image-translate.js 的截图选区模式
+      // （image-translate.js 与本文件在同一 content script 上下文，直接用事件最快）
+      window.dispatchEvent(new CustomEvent('ai-translator:trigger-image-picker'));
+    });
+
+    menu.appendChild(textItem);
+    menu.appendChild(imageItem);
+    document.body.appendChild(menu);
+
+    // 定位到 FAB 上方
+    var menuRect = menu.getBoundingClientRect();
+    var menuLeft = fabRect.left + fabRect.width / 2 - menuRect.width / 2;
+    var menuTop = fabRect.top - menuRect.height - 8;
+    // 边界 clamp
+    menuLeft = Math.max(8, Math.min(window.innerWidth - menuRect.width - 8, menuLeft));
+    if (menuTop < 8) {
+      // 上方空间不足，放 FAB 下方
+      menuTop = fabRect.bottom + 8;
+    }
+    menu.style.left = menuLeft + 'px';
+    menu.style.top = menuTop + 'px';
+
+    // 点击外部关闭菜单
+    var closeHandler = function (e) {
+      if (!menu.contains(e.target) && e.target !== fab) {
+        menu.remove();
+        document.removeEventListener('mousedown', closeHandler, true);
+      }
+    };
+    // 延迟绑定，避免触发菜单的同一个 mousedown 立即关闭
+    setTimeout(function () {
+      document.addEventListener('mousedown', closeHandler, true);
+    }, 0);
+  }
+
   function clampFabPos(x, y, w, h) {
     return {
       x: Math.max(4, Math.min(window.innerWidth - w - 4, x)),
@@ -607,9 +671,9 @@
       fab.style.cursor = '';
       var elapsed = Date.now() - mouseDownTime;
       if (!moved && elapsed < 300) {
-        // 视为点击
+        // 视为点击：弹出小菜单让用户选「文本选区翻译」或「图片选区翻译」
         e.stopPropagation();
-        enterPickerMode();
+        showFabMenu(fab);
       } else if (moved) {
         // 保存位置
         var rect = fab.getBoundingClientRect();
