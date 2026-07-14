@@ -566,6 +566,13 @@ if (window.translatorContentScriptLoaded) {
     // 拦截弹窗内的滚轮事件：鼠标在弹窗任意位置滚动时，滚动译文内容而非页面
     // .translated-text 有 overflow-y:auto 可独立滚动，但 wheel 事件可能冒泡到
     // 页面导致页面也滚动。这里确保：只要译文内容可滚动，滚轮就只滚动译文
+    //
+    // 用 requestAnimationFrame 做自定义平滑动画：每帧像素级滚动，
+    // 连续滚轮事件会累加 delta 到目标值，动画不会被打断，丝滑不卡顿
+    let scrollTarget = null;  // 目标 scrollTop
+    let scrollRafId = null;   // 当前 raf id
+    const SCROLL_EASE = 0.18; // 缓动系数，越大越快，0.18 接近原生手感
+
     popup.addEventListener('wheel', function (e) {
       const textEl = popup.querySelector('.translated-text');
       if (!textEl) return;
@@ -573,17 +580,35 @@ if (window.translatorContentScriptLoaded) {
       // 译文内容不可滚动（未超出容器）→ 不干预，让页面正常滚动
       if (textEl.scrollHeight <= textEl.clientHeight) return;
 
-      const maxScroll = textEl.scrollHeight - textEl.clientHeight;
-
-      // 译文可滚动时，阻止事件冒泡到页面，手动滚动译文
-      // 必须手动滚动因为 preventDefault 会阻止 .translated-text 的原生滚动
+      // 阻止页面滚动
       e.preventDefault();
       e.stopPropagation();
 
-      // 平滑滚动：用 scrollTo behavior:smooth 实现动画
-      // deltaY 是滚轮增量，正值向下负值向上；clamp 到合法范围
-      const targetTop = Math.max(0, Math.min(maxScroll, textEl.scrollTop + e.deltaY));
-      textEl.scrollTo({ top: targetTop, behavior: 'smooth' });
+      const maxScroll = textEl.scrollHeight - textEl.clientHeight;
+      // 初始化目标值为当前 scrollTop（首次滚动或动画结束后的新起点）
+      if (scrollTarget === null) scrollTarget = textEl.scrollTop;
+      // 累加 delta，clamp 到合法范围
+      scrollTarget = Math.max(0, Math.min(maxScroll, scrollTarget + e.deltaY));
+
+      // 已有动画在跑就不重复启动
+      if (scrollRafId !== null) return;
+
+      // raf 动画：每帧向目标靠近 SCROLL_EASE 比例，实现缓动
+      function step() {
+        const current = textEl.scrollTop;
+        const diff = scrollTarget - current;
+        // 差距小于 1px 直接到位，结束动画
+        if (Math.abs(diff) < 1) {
+          textEl.scrollTop = scrollTarget;
+          scrollTarget = null;
+          scrollRafId = null;
+          return;
+        }
+        // 缓动：每帧移动差距的 SCROLL_EASE
+        textEl.scrollTop = current + diff * SCROLL_EASE;
+        scrollRafId = requestAnimationFrame(step);
+      }
+      scrollRafId = requestAnimationFrame(step);
     }, { passive: false });
 
     // resize handle 事件
