@@ -751,13 +751,14 @@ if (window.translatorContentScriptLoaded) {
       // 记录已处理的文本，防止同一文本重复触发
       selectedText = text;
 
-      // 固定状态下选中新文本 → 原地更新弹窗内容，不闪动
-      if (isPinned && existingPopup) {
+      // 弹窗已存在时（无论是否固定），选中新文本 → 原地更新弹窗内容，不闪动
+      // 这样用户在弹窗未关闭时选中新文本会自动触发新翻译，无需点图标
+      if (existingPopup) {
         reusePopupForNewTranslation(text);
         return;
       }
 
-      // 获取选区的视口坐标，用于精确定位选择图标
+      // 无弹窗时：获取选区的视口坐标，用于精确定位选择图标
       // 比 event.clientX/Y 更准：图标贴着选区右下角，而非鼠标松开位置
       // 且在 PDF.js viewer 等 transform 场景下，getBoundingClientRect 仍是视口坐标
       const sel = window.getSelection();
