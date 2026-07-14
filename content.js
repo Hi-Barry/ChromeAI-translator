@@ -580,12 +580,10 @@ if (window.translatorContentScriptLoaded) {
       e.preventDefault();
       e.stopPropagation();
 
-      // 手动滚动译文（deltaY 正值向下，负值向上）
-      textEl.scrollTop += e.deltaY;
-
-      // 边界 clamp（避免手动滚动超出范围）
-      if (textEl.scrollTop < 0) textEl.scrollTop = 0;
-      if (textEl.scrollTop > maxScroll) textEl.scrollTop = maxScroll;
+      // 平滑滚动：用 scrollTo behavior:smooth 实现动画
+      // deltaY 是滚轮增量，正值向下负值向上；clamp 到合法范围
+      const targetTop = Math.max(0, Math.min(maxScroll, textEl.scrollTop + e.deltaY));
+      textEl.scrollTo({ top: targetTop, behavior: 'smooth' });
     }, { passive: false });
 
     // resize handle 事件
