@@ -127,28 +127,31 @@
           </div>
           <div class="form-group">
             <label for="imageApiBaseUrl">图片翻译 API 地址</label>
-            <input type="url" id="imageApiBaseUrl" placeholder="https://api.openai.com/v1" spellcheck="false">
+            <input type="url" id="imageApiBaseUrl" placeholder="https://api.moonshot.ai/v1" spellcheck="false">
             <div class="preset-row">
-              <button type="button" class="preset-btn" data-target="imageApiBaseUrl" data-url="https://api.openai.com/v1">OpenAI</button>
+              <button type="button" class="preset-btn" data-target="imageApiBaseUrl" data-url="https://api.moonshot.ai/v1">Moonshot</button>
+              <button type="button" class="preset-btn" data-target="imageApiBaseUrl" data-url="https://api.minimax.io/v1">MiniMax</button>
+              <button type="button" class="preset-btn" data-target="imageApiBaseUrl" data-url="https://dashscope.aliyuncs.com/compatible-mode/v1">Qwen</button>
               <button type="button" class="preset-btn" data-target="imageApiBaseUrl" data-url="https://api.siliconflow.cn/v1">SiliconFlow</button>
-              <button type="button" class="preset-btn" data-target="imageApiBaseUrl" data-url="https://api.moonshot.cn/v1">Moonshot</button>
             </div>
           </div>
           <div class="form-group">
             <label for="imageModel">图片翻译模型</label>
             <select id="imageModel">
-              <optgroup label="OpenAI">
-                <option value="gpt-4o">GPT-4o</option>
-                <option value="gpt-4o-mini">GPT-4o-mini</option>
+              <optgroup label="Moonshot (Kimi)">
+                <option value="kimi-k2.6">Kimi K2.6</option>
               </optgroup>
               <optgroup label="MiniMax">
-                <option value="minimax/minimax-m3">MiniMax M3</option>
+                <option value="MiniMax-M3">MiniMax-M3</option>
               </optgroup>
-              <optgroup label="Moonshot">
-                <option value="moonshotai/kimi-k2.6">Kimi K2.6</option>
+              <optgroup label="Qwen (通义千问)">
+                <option value="qwen-vl-max">Qwen-VL-Max</option>
+                <option value="qwen3-vl-plus">Qwen3-VL-Plus</option>
               </optgroup>
-              <optgroup label="Qwen">
-                <option value="qwen/qwen3.6-35b-a3b">Qwen3.6-35B-A3B</option>
+              <optgroup label="SiliconFlow 中转">
+                <option value="Qwen/Qwen3-VL-235B-A22B-Instruct">Qwen3-VL-235B</option>
+                <option value="Qwen/Qwen3-VL-30B-A3B-Instruct">Qwen3-VL-30B-A3B</option>
+                <option value="moonshotai/Kimi-K2.6">Kimi-K2.6</option>
               </optgroup>
               <optgroup label="其他">
                 <option value="custom">自定义模型</option>
@@ -157,7 +160,7 @@
           </div>
           <div class="form-group" id="imageCustomModelGroup" hidden>
             <label for="imageCustomModel">自定义图片模型名称</label>
-            <input type="text" id="imageCustomModel" placeholder="gpt-4o" spellcheck="false">
+            <input type="text" id="imageCustomModel" placeholder="kimi-k2.6" spellcheck="false">
           </div>
           <div class="form-group">
             <label for="imageSystemPrompt">图片翻译 System Prompt</label>

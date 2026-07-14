@@ -172,7 +172,8 @@
     // 退出选区模式（选完即退）
     exitImagePickerMode();
 
-    // 截图 + 翻译
+    // 截图 + 翻译（async，不 await，让 loading 弹窗立即显示）
+    console.log(LOG_PREFIX, 'Starting captureAndTranslate...');
     captureAndTranslate(rect);
   }
 
@@ -248,8 +249,9 @@
    * 截取选区内容，返回 base64 编码的 JPEG
    * 策略：
    * 1. PDF viewer：遍历 PDF.js canvas，找到与选区相交的 canvas，按选区裁剪
-   * 2. 普通网页：尝试用 canvas.drawImage 截取可见 canvas/img 元素
-   * 3. 兜底：提示用户该区域无可截图内容
+   * 2. 普通网页：通过 background 的 chrome.tabs.captureVisibleTab 截取整个视口，
+   *    再按选区裁剪（支持任意 DOM 区域，不依赖 canvas/img 元素）
+   * 3. 兜底：尝试页面内的 canvas/img 元素
    *
    * @param {DOMRect} rect - 选区的视口坐标
    * @returns {Promise<string>} base64 编码的 JPEG（不含 data:image/jpeg;base64, 前缀）
@@ -262,16 +264,70 @@
       return processCanvas(pdfCanvas);
     }
 
-    // 2. 尝试页面内的 canvas/img 元素（普通网页场景）
+    // 2. 普通网页：通过 background 截取整个视口，再按选区裁剪
+    //    这是普通网页最可靠的截图方案，支持任意 DOM 区域
+    try {
+      var captureResp = await chrome.runtime.sendMessage({ action: 'capture-tab' });
+      if (captureResp && captureResp.success && captureResp.dataUrl) {
+        console.log(LOG_PREFIX, 'Captured visible tab, cropping to selection...');
+        var cropped = await cropDataUrl(captureResp.dataUrl, rect);
+        return cropped;
+      }
+      console.warn(LOG_PREFIX, 'capture-tab failed:', captureResp ? captureResp.error : 'no response');
+    } catch (e) {
+      console.warn(LOG_PREFIX, 'capture-tab error:', e.message);
+    }
+
+    // 3. 兜底：尝试页面内的 canvas/img 元素
     var pageCanvas = captureFromPageElements(rect);
     if (pageCanvas) {
-      console.log(LOG_PREFIX, 'Captured from page elements');
+      console.log(LOG_PREFIX, 'Captured from page elements (fallback)');
       return processCanvas(pageCanvas);
     }
 
-    // 3. 兜底：用 html2canvas 思路手动绘制 DOM（简化版，仅截取背景色）
-    //    实际上完整 DOM 截图需要 html2canvas 库，这里降级为提示
-    throw new Error('该区域无可截图内容。图片选区翻译适用于 PDF viewer 或包含 canvas/img 的页面。');
+    throw new Error('截图失败：无法截取该区域。请确保页面已完全加载。');
+  }
+
+  /**
+   * 将 dataUrl 图片按选区裁剪，灰度化+压缩后返回 base64
+   * @param {string} dataUrl - PNG dataUrl（整个视口）
+   * @param {DOMRect} rect - 选区的视口坐标
+   * @returns {Promise<string>} base64 JPEG（不含前缀）
+   */
+  function cropDataUrl(dataUrl, rect) {
+    return new Promise(function (resolve, reject) {
+      var img = new Image();
+      img.onload = function () {
+        try {
+          // captureVisibleTab 返回的是设备像素图，需要考虑 devicePixelRatio
+          var dpr = window.devicePixelRatio || 1;
+          var srcX = Math.round(rect.left * dpr);
+          var srcY = Math.round(rect.top * dpr);
+          var srcW = Math.round(rect.width * dpr);
+          var srcH = Math.round(rect.height * dpr);
+
+          // 边界保护
+          srcX = Math.max(0, Math.min(img.width - 1, srcX));
+          srcY = Math.max(0, Math.min(img.height - 1, srcY));
+          srcW = Math.max(1, Math.min(img.width - srcX, srcW));
+          srcH = Math.max(1, Math.min(img.height - srcY, srcH));
+
+          var canvas = document.createElement('canvas');
+          canvas.width = srcW;
+          canvas.height = srcH;
+          var ctx = canvas.getContext('2d');
+          ctx.drawImage(img, srcX, srcY, srcW, srcH, 0, 0, srcW, srcH);
+
+          resolve(processCanvas(canvas));
+        } catch (e) {
+          reject(e);
+        }
+      };
+      img.onerror = function () {
+        reject(new Error('截图加载失败'));
+      };
+      img.src = dataUrl;
+    });
   }
 
   /**

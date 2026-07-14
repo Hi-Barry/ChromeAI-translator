@@ -39,8 +39,8 @@ const DEFAULT_CONFIG = {
   // ==================== 图片翻译模型配置（独立双模型）====================
   // 用于扫描件 PDF / 图片内容的 OCR + 翻译，调用多模态 LLM
   imageApiKey: '',
-  imageApiBaseUrl: 'https://api.openai.com/v1',
-  imageModel: 'gpt-4o',
+  imageApiBaseUrl: 'https://api.moonshot.ai/v1',
+  imageModel: 'kimi-k2.6',
   imageCustomModel: '',
   imageSystemPrompt: '你是一个专业的 OCR + 翻译助手。请识别图片中的所有文字，将其翻译成目标语言，只返回译文，保留原文的段落结构。',
 
@@ -67,12 +67,20 @@ const DEFAULT_CONFIG = {
 
 // 图片翻译模型预设列表（已知多模态模型）
 // 用户也可选「自定义模型」手动输入
+// 注意：官方 API 不用 provider/ 前缀，SiliconFlow 中转需要 provider/ 前缀
 const IMAGE_MODEL_OPTIONS = [
-  { value: 'gpt-4o', label: 'GPT-4o (OpenAI)', group: 'OpenAI' },
-  { value: 'gpt-4o-mini', label: 'GPT-4o-mini (OpenAI)', group: 'OpenAI' },
-  { value: 'minimax/minimax-m3', label: 'MiniMax M3', group: 'MiniMax' },
-  { value: 'moonshotai/kimi-k2.6', label: 'Kimi K2.6 (Moonshot)', group: 'Moonshot' },
-  { value: 'qwen/qwen3.6-35b-a3b', label: 'Qwen3.6-35B-A3B', group: 'Qwen' },
+  // Moonshot 官方 API
+  { value: 'kimi-k2.6', label: 'Kimi K2.6 (Moonshot)', group: 'Moonshot' },
+  // MiniMax 官方 API（注意大写 M）
+  { value: 'MiniMax-M3', label: 'MiniMax-M3', group: 'MiniMax' },
+  // Qwen 官方 API（DashScope）
+  { value: 'qwen-vl-max', label: 'Qwen-VL-Max (DashScope)', group: 'Qwen' },
+  { value: 'qwen3-vl-plus', label: 'Qwen3-VL-Plus (DashScope)', group: 'Qwen' },
+  // SiliconFlow 中转（需要 provider/ 前缀）
+  { value: 'Qwen/Qwen3-VL-235B-A22B-Instruct', label: 'Qwen3-VL-235B (SiliconFlow)', group: 'SiliconFlow' },
+  { value: 'Qwen/Qwen3-VL-30B-A3B-Instruct', label: 'Qwen3-VL-30B-A3B (SiliconFlow)', group: 'SiliconFlow' },
+  { value: 'moonshotai/Kimi-K2.6', label: 'Kimi-K2.6 (SiliconFlow)', group: 'SiliconFlow' },
+  // 自定义
   { value: 'custom', label: '自定义模型', group: '其他' }
 ];
 

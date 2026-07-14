@@ -661,14 +661,28 @@ async function translateWithImageAPI(imageBase64, config) {
         ]
       }
     ],
-    max_tokens: 2000
+    max_tokens: 2000,
+    // 关闭思考模式：图片翻译不需要推理过程，关闭可大幅加速响应
+    // 兼容多供应商：Qwen 用 enable_thinking，部分供应商用 thinking 参数
+    enable_thinking: false
   };
+
+  // 检测供应商，对 Qwen 系列额外支持 enable_thinking（DashScope 原生参数）
+  const provider = detectProvider(imageApiBaseUrl);
+  if (provider === 'openai-compatible') {
+    // 检查是否为 DashScope（阿里云通义千问）
+    if (imageApiBaseUrl.toLowerCase().includes('dashscope')) {
+      // DashScope 已通过上面的 enable_thinking:false 覆盖
+    }
+  }
 
   console.log('[AI Translator] Image translation request:', {
     url,
     model: actualModel,
+    provider,
     imageBase64Length: imageBase64.length,
-    targetLanguage
+    targetLanguage,
+    thinkingDisabled: true
   });
 
   const controller = new AbortController();
@@ -799,6 +813,24 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         mode: 'image'
       }))
       .catch(error => sendResponse({ success: false, error: error.message }));
+    return true;
+  }
+
+  if (request.action === 'capture-tab') {
+    // 截取当前活动标签页的可见视口（用于普通网页的图片选区翻译）
+    // content script 无权调用 chrome.tabs.captureVisibleTab，必须由 background 代劳
+    try {
+      chrome.tabs.captureVisibleTab(sender.tab?.windowId, { format: 'png' }, function (dataUrl) {
+        if (chrome.runtime.lastError) {
+          console.error('[AI Translator] captureVisibleTab error:', chrome.runtime.lastError);
+          sendResponse({ success: false, error: chrome.runtime.lastError.message });
+          return;
+        }
+        sendResponse({ success: true, dataUrl: dataUrl });
+      });
+    } catch (e) {
+      sendResponse({ success: false, error: e.message });
+    }
     return true;
   }
 
