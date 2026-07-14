@@ -164,7 +164,8 @@
 
 /* ==================== 图片选区翻译模式 ==================== */
 
-/* 全屏遮罩（页面变暗，拖拽前显示；拖拽时 selection-box 的 box-shadow 接管遮罩）*/
+/* 全屏遮罩（页面变暗，拖拽前显示；拖拽时 selection-box 的 box-shadow 接管遮罩）
+   pointer-events: none 让事件穿透到 document，避免拦截 mousedown/mouseup */
 .ai-image-picker-overlay {
   position: fixed !important;
   top: 0 !important;
@@ -174,7 +175,7 @@
   background: rgba(0, 0, 0, 0.35) !important;
   z-index: 2147483646 !important;
   cursor: crosshair !important;
-  pointer-events: auto !important;
+  pointer-events: none !important;
 }
 
 /* 选区矩形（蓝色虚线 + 角点 handle，类似 Photoshop 选框）

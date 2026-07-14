@@ -752,10 +752,22 @@
       setTimeout(init, 100);
       return;
     }
+    // 检测当前是否为 PDF viewer 页面
+    // PDF viewer 是图片选区翻译的主要场景，即使 showPageTranslateFab=false 也强制显示 FAB
+    var isPdfViewer = location.protocol === 'chrome-extension:' &&
+                      location.pathname.toLowerCase().indexOf('pdf-viewer.html') !== -1;
+
+    // PDF viewer 页面给 body 加 overflow:hidden，防止出现双滚动条
+    // （PDF.js viewer 的 #viewerContainer 自身有滚动，body 不应再滚动）
+    if (isPdfViewer) {
+      document.body.style.overflow = 'hidden';
+      console.log(LOG_PREFIX, 'PDF viewer detected, body overflow set to hidden');
+    }
+
     window.loadConfig().then(function (config) {
-      if (config.showPageTranslateFab) {
+      if (config.showPageTranslateFab || isPdfViewer) {
         createFAB(config);
-        console.log(LOG_PREFIX, 'Initialized with FAB');
+        console.log(LOG_PREFIX, 'Initialized with FAB' + (isPdfViewer && !config.showPageTranslateFab ? ' (forced in PDF viewer)' : ''));
       } else {
         console.log(LOG_PREFIX, 'FAB disabled by config');
       }

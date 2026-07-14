@@ -37,10 +37,13 @@
     if (pickerActive) return;
     pickerActive = true;
 
+    console.log(LOG_PREFIX, 'Entering image picker mode...');
+
     // 创建全屏遮罩（页面变暗）
     overlay = document.createElement('div');
     overlay.className = 'ai-image-picker-overlay';
     document.body.appendChild(overlay);
+    console.log(LOG_PREFIX, 'Overlay created, display:', overlay.style.display, 'size:', overlay.offsetWidth + 'x' + overlay.offsetHeight);
 
     // 创建选区矩形（默认隐藏，拖拽时显示）
     selectionBox = document.createElement('div');
@@ -64,8 +67,8 @@
     document.addEventListener('mouseup', onMouseUp, true);
     document.addEventListener('keydown', onKeyDown, true);
 
+    console.log(LOG_PREFIX, 'Event listeners attached, pickerActive:', pickerActive);
     showToast('拖拽选择要翻译的区域，按 Esc 退出', 'info');
-    console.log(LOG_PREFIX, 'Image picker mode entered');
   }
 
   function exitImagePickerMode() {
@@ -96,8 +99,9 @@
     if (!pickerActive) return;
     if (e.button !== 0) return; // 只响应左键
 
+    // 只阻止默认行为，不 stopPropagation
+    // （stopPropagation 在 capture 阶段会阻止 PDF.js 的事件，但 PDF.js 不需要响应选区模式的点击）
     e.preventDefault();
-    e.stopPropagation();
 
     isDragging = true;
     startX = e.clientX;
@@ -113,13 +117,14 @@
     selectionBox.style.width = '0px';
     selectionBox.style.height = '0px';
     selectionBox.style.display = 'block';
+
+    console.log(LOG_PREFIX, 'Selection started at', startX, startY);
   }
 
   function onMouseMove(e) {
     if (!pickerActive || !isDragging) return;
 
     e.preventDefault();
-    e.stopPropagation();
 
     var currentX = e.clientX;
     var currentY = e.clientY;
@@ -140,13 +145,14 @@
     if (!pickerActive || !isDragging) return;
 
     e.preventDefault();
-    e.stopPropagation();
 
     isDragging = false;
 
     var rect = selectionBox.getBoundingClientRect();
     var width = rect.width;
     var height = rect.height;
+
+    console.log(LOG_PREFIX, 'Selection ended:', width + 'x' + height);
 
     // 选区太小，视为误触，不触发翻译
     if (width < MIN_SELECTION_SIZE || height < MIN_SELECTION_SIZE) {
@@ -171,7 +177,6 @@
   function onKeyDown(e) {
     if (e.key === 'Escape') {
       e.preventDefault();
-      e.stopPropagation();
       exitImagePickerMode();
     }
   }

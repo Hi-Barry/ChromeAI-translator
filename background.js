@@ -898,6 +898,9 @@ function createContextMenus() {
 // 扩展安装/更新时创建菜单
 chrome.runtime.onInstalled.addListener(createContextMenus);
 
+// 浏览器启动时也创建菜单（防止 onInstalled 后菜单被清除）
+chrome.runtime.onStartup?.addListener(createContextMenus);
+
 // service worker 启动时也确保菜单存在（createContextMenus 内部会先 removeAll）
 // 防止 onInstalled 未触发（如 service worker 被唤醒但 onInstalled 已错过）导致菜单丢失
 // 注意：service worker 每次唤醒都会执行此行，但 removeAll+create 是幂等的
