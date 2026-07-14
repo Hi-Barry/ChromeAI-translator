@@ -300,6 +300,21 @@ if (window.translatorContentScriptLoaded) {
   document.addEventListener('mouseup', handlePopupMouseUp);
 
   // ==================== 选择图标 ====================
+  /**
+   * 检测 position:fixed 是否被祖先元素的 transform/filter/will-change 等属性破坏
+   * （PDF.js viewer 容器常有 transform，导致 fixed 定位错乱）
+   * @returns {boolean} true 表示 fixed 定位可靠
+   */
+  function isFixedPositionReliable() {
+    const probe = document.createElement('div');
+    probe.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;visibility:hidden;pointer-events:none;';
+    document.body.appendChild(probe);
+    const rect = probe.getBoundingClientRect();
+    probe.remove();
+    // fixed 可靠时 getBoundingClientRect 应为 (0,0)；被 transform 破坏时偏移非零
+    return Math.abs(rect.left) < 1 && Math.abs(rect.top) < 1;
+  }
+
   function createSelectionIcon(text, x, y) {
     removeSelectionIcon();
     pendingTranslateText = text;
@@ -307,8 +322,21 @@ if (window.translatorContentScriptLoaded) {
     const icon = document.createElement('div');
     icon.className = 'ai-translator-selection-icon';
     icon.textContent = '📖';
-    icon.style.left = (x + 12) + 'px';
-    icon.style.top = (y + 12) + 'px';
+
+    // 检测 fixed 定位是否可靠（PDF.js viewer 的 transform 会破坏 fixed）
+    const fixedReliable = isFixedPositionReliable();
+    if (fixedReliable) {
+      // 普通页面：fixed 定位，x/y 是视口坐标
+      icon.style.position = 'fixed';
+      icon.style.left = (x + 12) + 'px';
+      icon.style.top = (y + 12) + 'px';
+    } else {
+      // PDF.js viewer 等场景：fixed 失效，改用 absolute + 补偿 scroll 偏移
+      // x/y 仍是视口坐标（来自 getBoundingClientRect），需加 scrollX/Y 转为文档坐标
+      icon.style.position = 'absolute';
+      icon.style.left = (x + 12 + window.scrollX) + 'px';
+      icon.style.top = (y + 12 + window.scrollY) + 'px';
+    }
 
     icon.addEventListener('click', function (e) {
       e.stopPropagation();
@@ -318,6 +346,7 @@ if (window.translatorContentScriptLoaded) {
     // 自动消失
     selectionIconTimer = setTimeout(removeSelectionIcon, SELECTION_ICON_TIMEOUT);
 
+    // 必须挂到 body 直接子节点，避免被任何 transform 容器包裹
     document.body.appendChild(icon);
     selectionIcon = icon;
   }
@@ -677,11 +706,6 @@ if (window.translatorContentScriptLoaded) {
   }
 
   // ==================== 事件处理 ====================
-  // 检测当前是否为扩展自身页面（如 pdf-viewer.html）
-  // 在扩展页面中，PDF.js viewer 的 transform/overflow 可能导致 selection icon 定位错误，
-  // 因此直接弹翻译窗口，跳过 icon 步骤
-  const isExtensionPage = location.protocol === 'chrome-extension:';
-
   function handleMouseUp(event) {
     const existingPopup = document.getElementById('ai-translator-popup');
     if (existingPopup && existingPopup.contains(event.target)) {
@@ -720,22 +744,31 @@ if (window.translatorContentScriptLoaded) {
         return;
       }
 
-      // 扩展页面（PDF viewer 等）：直接弹翻译窗口，跳过 selection icon
-      // 原因：PDF.js viewer 的 transform 创建新 stacking context，position:fixed 的 icon 定位会错乱
-      if (isExtensionPage) {
-        translateTextDirectly(text);
-        return;
+      // 获取选区的视口坐标，用于精确定位选择图标
+      // 比 event.clientX/Y 更准：图标贴着选区右下角，而非鼠标松开位置
+      // 且在 PDF.js viewer 等 transform 场景下，getBoundingClientRect 仍是视口坐标
+      const sel = window.getSelection();
+      let iconX = event.clientX;
+      let iconY = event.clientY;
+      if (sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        const rect = range.getBoundingClientRect();
+        if (rect.width > 0 || rect.height > 0) {
+          // 图标定位到选区右下角偏移 12px
+          iconX = rect.right;
+          iconY = rect.bottom;
+        }
       }
 
-      // 普通页面：记录鼠标位置用于定位选择图标
+      // 记录鼠标位置（备用）
       lastMouseX = event.clientX;
       lastMouseY = event.clientY;
 
       // 移除旧图标
       removeSelectionIcon();
 
-      // 显示选择图标
-      createSelectionIcon(text, lastMouseX, lastMouseY);
+      // 显示选择图标（所有页面统一行为：选中→图标→点击图标才弹翻译窗口）
+      createSelectionIcon(text, iconX, iconY);
     }, 200);
   }
 
