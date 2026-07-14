@@ -515,6 +515,8 @@ if (window.translatorContentScriptLoaded) {
       handlesHtml += `<div class="translator-resize-handle" data-edge="${edge}"></div>`;
     }
 
+    // 注意：不使用内联 style 属性（违反 chrome-extension:// 页面的 CSP style-src 'self'）
+    // 字体大小/颜色等动态样式通过 createTranslatorPopup 后的 setProperty 设置
     popup.innerHTML = `
       ${handlesHtml}
       <div class="translator-header">
@@ -522,8 +524,16 @@ if (window.translatorContentScriptLoaded) {
         <button class="translator-pin-btn" id="translator-pin-btn" title="固定弹窗">📌</button>
         <button class="translator-copy-btn" id="translator-copy-btn" title="复制翻译结果">📋</button>
       </div>
-      <div class="translator-text translated-text" style="font-size: ${userConfig.fontSize}px; line-height: 1.7; color: ${userConfig.popupBorderColor};">正在翻译...</div>
+      <div class="translator-text translated-text">正在翻译...</div>
     `;
+
+    // 通过 setProperty 设置动态样式（CSP 允许 JS 设置的 inline style，禁止 HTML 属性中的 inline style）
+    const textEl = popup.querySelector('.translated-text');
+    if (textEl) {
+      textEl.style.setProperty('font-size', userConfig.fontSize + 'px');
+      textEl.style.setProperty('line-height', '1.7');
+      textEl.style.setProperty('color', userConfig.popupBorderColor);
+    }
 
     // 挂到 documentElement（html）而非 body：
     // PDF.js 的 #outerContainer 完全覆盖 body 且有独立 stacking context，
@@ -552,6 +562,28 @@ if (window.translatorContentScriptLoaded) {
         textEl.innerHTML = '⏳ 翻译耗时较长，请耐心等待...';
       }
     }, 8000);
+
+    // 拦截弹窗内的滚轮事件，让 .translated-text 独立滚动，不冒泡到页面
+    // 否则鼠标在弹窗内滚动会滚动底层页面，弹窗内容无法查看
+    const scrollTextEl = popup.querySelector('.translated-text');
+    if (scrollTextEl) {
+      scrollTextEl.addEventListener('wheel', function (e) {
+        // 判断 .translated-text 是否可滚动（内容超出容器）
+        const canScroll = scrollTextEl.scrollHeight > scrollTextEl.clientHeight;
+        if (!canScroll) return; // 内容不超出不处理，让页面正常滚动
+
+        const scrollTop = scrollTextEl.scrollTop;
+        const maxScroll = scrollTextEl.scrollHeight - scrollTextEl.clientHeight;
+
+        // 向上滚动且已到顶 → 不阻止（让页面滚动）
+        if (e.deltaY < 0 && scrollTop <= 0) return;
+        // 向下滚动且已到底 → 不阻止（让页面滚动）
+        if (e.deltaY > 0 && scrollTop >= maxScroll) return;
+
+        // 中间状态 → 阻止默认行为，让 .translated-text 自己滚动
+        e.preventDefault();
+      }, { passive: false });
+    }
 
     // resize handle 事件
     popup.querySelectorAll('.translator-resize-handle').forEach(h => {
