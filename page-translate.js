@@ -309,7 +309,7 @@
     overlay = document.createElement('div');
     overlay.className = 'ai-picker-overlay';
     overlay.style.display = 'none';
-    document.body.appendChild(overlay);
+    document.documentElement.appendChild(overlay);
 
     // 禁用文本选择
     savedUserSelect = document.body.style.userSelect;
@@ -554,7 +554,7 @@
       wordBreak: 'break-word',
       animation: 'ai-translate-menu-in 0.2s ease-out'
     });
-    document.body.appendChild(toast);
+    document.documentElement.appendChild(toast);
 
     toastTimer = setTimeout(function () {
       if (toast.parentNode) toast.remove();
@@ -600,7 +600,7 @@
 
     menu.appendChild(textItem);
     menu.appendChild(imageItem);
-    document.body.appendChild(menu);
+    document.documentElement.appendChild(menu);
 
     // 定位到 FAB 上方
     var menuRect = menu.getBoundingClientRect();
@@ -714,7 +714,16 @@
     });
     fab.appendChild(closeBtn);
 
-    document.body.appendChild(fab);
+    // 挂到 documentElement（html）而非 body：
+    // PDF.js 的 #outerContainer 是 position:relative + width/height:100%，
+    // 完全覆盖 body 且内部有大量高 z-index 元素（toolbar z-index:100000），
+    // 会创建独立的 stacking context。FAB 挂到 body 时，即便 z-index:2147483646，
+    // 也可能因 stacking context 层级问题被 #outerContainer 的子元素遮挡。
+    // 挂到 documentElement 可避开 body 内所有 stacking context 干扰。
+    document.documentElement.appendChild(fab);
+
+    // 强制内联 z-index，确保盖过 PDF.js 所有元素（最高 z-index:100001）
+    fab.style.setProperty('z-index', '2147483647', 'important');
 
     // 应用保存的位置（需在 append 后读取 offsetWidth/Height）
     if (config && config.fabPos && typeof config.fabPos.x === 'number') {
@@ -726,13 +735,32 @@
       fab.style.setProperty('bottom', 'auto', 'important');
     }
 
-    console.log(LOG_PREFIX, 'FAB created');
+    console.log(LOG_PREFIX, 'FAB created, appended to documentElement, display:', fab.style.display,
+      'size:', fab.offsetWidth + 'x' + fab.offsetHeight,
+      'pos:', fab.getBoundingClientRect().left + ',' + fab.getBoundingClientRect().top);
   }
 
   // ==================== 消息监听 ====================
 
   chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
     if (request.action === 'trigger-page-translate') {
+      // 扩展页面（PDF viewer）走 chrome.runtime.sendMessage 广播，带 _targetTabId；
+      // 核对避免多个 viewer 页同时进入选区模式
+      if (request._targetTabId !== undefined) {
+        try {
+          chrome.tabs.getCurrent(function (tab) {
+            if (!tab || tab.id !== request._targetTabId) {
+              sendResponse({ success: false, skipped: true });
+              return;
+            }
+            enterPickerMode();
+            sendResponse({ success: true });
+          });
+          return true; // 异步响应
+        } catch (e) {
+          // 极少见：当前上下文无 tabs.getCurrent，直接放行
+        }
+      }
       enterPickerMode();
       sendResponse({ success: true });
       return true;
@@ -766,8 +794,17 @@
 
     window.loadConfig().then(function (config) {
       if (config.showPageTranslateFab || isPdfViewer) {
-        createFAB(config);
-        console.log(LOG_PREFIX, 'Initialized with FAB' + (isPdfViewer && !config.showPageTranslateFab ? ' (forced in PDF viewer)' : ''));
+        // PDF viewer 中延迟创建 FAB，等 PDF.js 完全渲染
+        // （PDF.js 可能动态修改 DOM，延迟可避免 FAB 被覆盖）
+        if (isPdfViewer) {
+          setTimeout(function () {
+            createFAB(config);
+            console.log(LOG_PREFIX, 'FAB created (delayed for PDF viewer)');
+          }, 1000);
+        } else {
+          createFAB(config);
+          console.log(LOG_PREFIX, 'Initialized with FAB');
+        }
       } else {
         console.log(LOG_PREFIX, 'FAB disabled by config');
       }

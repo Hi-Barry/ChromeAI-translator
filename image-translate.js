@@ -40,9 +40,11 @@
     console.log(LOG_PREFIX, 'Entering image picker mode...');
 
     // 创建全屏遮罩（页面变暗）
+    // 挂到 documentElement 而非 body：PDF.js 的 #outerContainer 完全覆盖 body
+    // 且有独立 stacking context，挂到 body 会被遮挡
     overlay = document.createElement('div');
     overlay.className = 'ai-image-picker-overlay';
-    document.body.appendChild(overlay);
+    document.documentElement.appendChild(overlay);
     console.log(LOG_PREFIX, 'Overlay created, display:', overlay.style.display, 'size:', overlay.offsetWidth + 'x' + overlay.offsetHeight);
 
     // 创建选区矩形（默认隐藏，拖拽时显示）
@@ -56,7 +58,7 @@
       handle.className = 'ai-image-selection-handle ai-image-handle-' + corners[i];
       selectionBox.appendChild(handle);
     }
-    document.body.appendChild(selectionBox);
+    document.documentElement.appendChild(selectionBox);
 
     // 禁用文本选择
     document.body.style.userSelect = 'none';
@@ -189,10 +191,14 @@
    */
   async function captureAndTranslate(rect) {
     try {
-      // 显示加载弹窗
-      window.dispatchEvent(new CustomEvent('ai-translator:loading-image-popup', {
-        detail: { sourceText: '🖼️ 图片选区翻译' }
-      }));
+      // 显示加载弹窗：优先直接调用 content.js 暴露的接口，CustomEvent 作为 fallback
+      if (typeof window.__aiTranslatorShowImageLoading === 'function') {
+        window.__aiTranslatorShowImageLoading();
+      } else {
+        window.dispatchEvent(new CustomEvent('ai-translator:loading-image-popup', {
+          detail: { sourceText: '🖼️ 图片选区翻译' }
+        }));
+      }
 
       // 截图选区内容
       var imageBase64 = await captureSelection(rect);
@@ -208,24 +214,33 @@
         throw new Error(response ? response.error : '图片翻译请求无响应');
       }
 
-      // 通过自定义事件交给 content.js 显示弹窗
-      window.dispatchEvent(new CustomEvent('ai-translator:show-image-popup', {
-        detail: {
-          sourceText: '🖼️ 图片选区翻译',
-          translation: response.translation,
-          mode: response.mode || 'image'
-        }
-      }));
+      // 显示翻译结果：优先直接调用，CustomEvent 作为 fallback
+      if (typeof window.__aiTranslatorShowImagePopup === 'function') {
+        window.__aiTranslatorShowImagePopup(response.translation, response.mode || 'image');
+      } else {
+        window.dispatchEvent(new CustomEvent('ai-translator:show-image-popup', {
+          detail: {
+            sourceText: '🖼️ 图片选区翻译',
+            translation: response.translation,
+            mode: response.mode || 'image'
+          }
+        }));
+      }
 
       console.log(LOG_PREFIX, 'Image translation completed');
     } catch (err) {
       console.error(LOG_PREFIX, 'Image translation failed:', err);
-      window.dispatchEvent(new CustomEvent('ai-translator:show-image-popup', {
-        detail: {
-          sourceText: '🖼️ 图片选区翻译',
-          error: err.message || '图片翻译失败'
-        }
-      }));
+      // 显示错误：优先直接调用，CustomEvent 作为 fallback
+      if (typeof window.__aiTranslatorShowImageError === 'function') {
+        window.__aiTranslatorShowImageError(err.message || '图片翻译失败');
+      } else {
+        window.dispatchEvent(new CustomEvent('ai-translator:show-image-popup', {
+          detail: {
+            sourceText: '🖼️ 图片选区翻译',
+            error: err.message || '图片翻译失败'
+          }
+        }));
+      }
     }
   }
 
@@ -516,7 +531,7 @@
       maxWidth: '320px',
       wordBreak: 'break-word'
     });
-    document.body.appendChild(toast);
+    document.documentElement.appendChild(toast);
 
     toastTimer = setTimeout(function () {
       if (toast.parentNode) toast.remove();
@@ -527,8 +542,39 @@
   // ==================== 消息监听 ====================
 
   // 监听来自 background 的消息（右键菜单 / 快捷键触发）
+  //
+  // 两条投递路径都会到这里：
+  //  - 普通网页：background 用 chrome.tabs.sendMessage，content script 上下文收到
+  //  - PDF viewer（chrome-extension:// 页面）：background 用 chrome.runtime.sendMessage
+  //    广播到所有扩展上下文，并带 _targetTabId。这里用 chrome.tabs.getCurrent()
+  //    核对，避免多个 viewer 页同时进入选区模式。
   chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
+    console.log(LOG_PREFIX, 'onMessage received:', request.action, '_targetTabId:', request._targetTabId);
     if (request.action === 'trigger-image-translate') {
+      // 扩展页面广播路径：核对目标 tab
+      if (request._targetTabId !== undefined) {
+        // content script 里 getCurrent() 返回 undefined，会自动跳过该分支
+        try {
+          chrome.tabs.getCurrent(function (tab) {
+            console.log(LOG_PREFIX, 'getCurrent tab:', tab ? tab.id : 'none', 'expected:', request._targetTabId);
+            if (!tab || tab.id !== request._targetTabId) {
+              console.log(LOG_PREFIX, 'Tab mismatch, skipping');
+              sendResponse({ success: false, skipped: true });
+              return;
+            }
+            console.log(LOG_PREFIX, 'Tab matched, entering image picker mode');
+            enterImagePickerMode();
+            sendResponse({ success: true });
+          });
+        } catch (e) {
+          // 当前上下文无 tabs.getCurrent（极少见），直接放行
+          console.log(LOG_PREFIX, 'getCurrent unavailable, entering directly:', e.message);
+          enterImagePickerMode();
+          sendResponse({ success: true });
+        }
+        return true; // 异步响应
+      }
+      console.log(LOG_PREFIX, 'No _targetTabId (content script path), entering image picker mode');
       enterImagePickerMode();
       sendResponse({ success: true });
       return true;

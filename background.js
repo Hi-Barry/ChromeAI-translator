@@ -861,6 +861,42 @@ async function handleTranslation(text, tabId) {
 // ==================== 右键菜单 ====================
 
 /**
+ * 向指定标签页发送“触发类”消息。
+ *
+ * 关键点：chrome.tabs.sendMessage 只能投递到该 tab 内注入的 content script。
+ * PDF viewer（chrome-extension://.../pdf-viewer.html）里没有 content script
+ * （manifest 的 content_scripts 不匹配 chrome-extension:// 协议），
+ * 页面里的 content.js / page-translate.js / image-translate.js 是通过
+ * <script> 标签加载的“扩展页面脚本”，它们能收到 chrome.runtime.onMessage，
+ * 但收不到 tabs.sendMessage——调用会以 "Could not establish connection.
+ * Receiving end does not exist." 失败。
+ *
+ * 因此对 chrome-extension:// 页面改用 chrome.runtime.sendMessage（广播给本
+ * 扩展所有上下文，含扩展页面），并附带 _targetTabId；接收方在 onMessage 里
+ * 用 chrome.tabs.getCurrent() 核对，避免多个 viewer 页同时响应。
+ */
+function sendTabTrigger(tab, message) {
+  if (!tab || !tab.id) {
+    return Promise.reject(new Error('No tab'));
+  }
+  const isExtPage = typeof tab.url === 'string' &&
+    tab.url.startsWith('chrome-extension://');
+  console.log('[AI Translator] sendTabTrigger:', {
+    action: message.action,
+    tabId: tab.id,
+    isExtPage: isExtPage,
+    tabUrl: tab.url
+  });
+  if (isExtPage) {
+    // 扩展页面：走 runtime 广播。background 自身不会收到自己发的消息。
+    return chrome.runtime.sendMessage(
+      Object.assign({}, message, { _targetTabId: tab.id })
+    );
+  }
+  return chrome.tabs.sendMessage(tab.id, message);
+}
+
+/**
  * 创建右键菜单
  * 抽成函数，便于 onInstalled 和 service worker 启动时都能调用，
  * 防止某些情况下 onInstalled 未触发或菜单丢失
@@ -908,20 +944,20 @@ createContextMenus();
 
 chrome.contextMenus.onClicked.addListener(function (info, tab) {
   if (info.menuItemId === 'translate-page' && tab && tab.id) {
-    chrome.tabs.sendMessage(tab.id, { action: 'trigger-page-translate' }).catch(function (e) {
+    sendTabTrigger(tab, { action: 'trigger-page-translate' }).catch(function (e) {
       console.warn('[AI Translator] Failed to send trigger-page-translate:', e);
     });
   }
   if (info.menuItemId === 'translate-selection' && tab && tab.id) {
     // 选中文本后右键翻译：复用 content.js 的 trigger-translation 消息
     // content.js 会读取 window.getSelection() 并弹出翻译弹窗
-    chrome.tabs.sendMessage(tab.id, { action: 'trigger-translation' }).catch(function (e) {
+    sendTabTrigger(tab, { action: 'trigger-translation' }).catch(function (e) {
       console.warn('[AI Translator] Failed to send trigger-translation:', e);
     });
   }
   if (info.menuItemId === 'translate-image' && tab && tab.id) {
     // 图片选区翻译：进入截图选区模式
-    chrome.tabs.sendMessage(tab.id, { action: 'trigger-image-translate' }).catch(function (e) {
+    sendTabTrigger(tab, { action: 'trigger-image-translate' }).catch(function (e) {
       console.warn('[AI Translator] Failed to send trigger-image-translate:', e);
     });
   }
@@ -1057,12 +1093,12 @@ chrome.commands.onCommand.addListener(async (command) => {
 
     if (command === 'toggle-translation') {
       // 进入选区翻译模式（与右键菜单「选区翻译」一致）
-      chrome.tabs.sendMessage(tab.id, { action: 'trigger-page-translate' }).catch(function () {
+      sendTabTrigger(tab, { action: 'trigger-page-translate' }).catch(function () {
         // 页面可能没有加载 page-translate.js，静默失败
       });
     } else if (command === 'toggle-image-translate') {
       // 进入图片选区翻译模式（与右键菜单「图片选区翻译」一致）
-      chrome.tabs.sendMessage(tab.id, { action: 'trigger-image-translate' }).catch(function () {
+      sendTabTrigger(tab, { action: 'trigger-image-translate' }).catch(function () {
         // 页面可能没有加载 image-translate.js，静默失败
       });
     }

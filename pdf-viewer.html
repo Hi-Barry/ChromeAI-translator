@@ -37,6 +37,11 @@ See https://github.com/adobe-type-tools/cmap-resources
   <script src="vendor/pdfjs/build/pdf.mjs" type="module"></script>
 
     <link rel="stylesheet" href="vendor/pdfjs/web/viewer.css" />
+  <!-- page-translate.css 必须在 pdf-viewer 中显式引入：
+       普通网页里它由 manifest content_scripts 注入，但 chrome-extension://
+       页面不走 content_scripts，缺失会导致 FAB 元素被创建但无样式（无
+       position:fixed / z-index），被 PDF.js 全屏 viewer 完全遮挡 → “没有 FAB” -->
+  <link rel="stylesheet" href="page-translate.css" />
 
   <script src="vendor/pdfjs/web/viewer.mjs" type="module"></script>
 

@@ -347,7 +347,8 @@ if (window.translatorContentScriptLoaded) {
     selectionIconTimer = setTimeout(removeSelectionIcon, SELECTION_ICON_TIMEOUT);
 
     // 必须挂到 body 直接子节点，避免被任何 transform 容器包裹
-    document.body.appendChild(icon);
+    // 挂到 documentElement 避免 PDF.js stacking context 遮挡
+    document.documentElement.appendChild(icon);
     selectionIcon = icon;
   }
 
@@ -522,7 +523,12 @@ if (window.translatorContentScriptLoaded) {
       <div class="translator-text translated-text" style="font-size: ${userConfig.fontSize}px; line-height: 1.7; color: ${userConfig.popupBorderColor};">正在翻译...</div>
     `;
 
-    document.body.appendChild(popup);
+    // 挂到 documentElement（html）而非 body：
+    // PDF.js 的 #outerContainer 完全覆盖 body 且有独立 stacking context，
+    // 弹窗挂到 body 会被遮挡。挂到 documentElement 可避开所有 body 内 stacking context。
+    document.documentElement.appendChild(popup);
+    // 强制内联 z-index 确保盖过 PDF.js 所有元素
+    popup.style.setProperty('z-index', '2147483647', 'important');
     currentPopup = popup;
 
     // 应用保存的位置
@@ -780,37 +786,59 @@ if (window.translatorContentScriptLoaded) {
     }
   }
 
+  // 处理 trigger-translation：抽成函数，便于在 _targetTabId 核对后再执行
+  function handleTriggerTranslation(sendResponse) {
+    const text = getSelectedText();
+    if (text && text.length >= 2) {
+      selectedText = text;
+
+      const cachedResult = getCache(text);
+      if (cachedResult) {
+        console.log('[AI Translator] Cache hit (shortcut)');
+        createTranslatorPopup(text);
+        updateTranslationResult(cachedResult);
+        sendResponse({ success: true, cached: true });
+        return;
+      }
+
+      createTranslatorPopup(text);
+      requestTranslation(text)
+        .then(({ translation, mode }) => {
+          setCache({ text, mode }, translation);
+          updateTranslationResult(translation);
+          sendResponse({ success: true, translation, mode });
+        })
+        .catch(error => {
+          showTranslationError(error);
+          sendResponse({ success: false, error: error.message });
+        });
+      // 异步响应，channel 由调用方保持
+    } else {
+      sendResponse({ success: false, error: 'No text selected' });
+    }
+  }
+
   chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request.action === 'trigger-translation') {
-      const text = getSelectedText();
-      if (text && text.length >= 2) {
-        selectedText = text;
-
-        const cachedResult = getCache(text);
-        if (cachedResult) {
-          console.log('[AI Translator] Cache hit (shortcut)');
-          createTranslatorPopup(text);
-          updateTranslationResult(cachedResult);
-          sendResponse({ success: true, cached: true });
-          return true;
-        }
-
-        createTranslatorPopup(text);
-        requestTranslation(text)
-          .then(({ translation, mode }) => {
-            setCache({ text, mode }, translation);
-            updateTranslationResult(translation);
-            sendResponse({ success: true, translation, mode });
-          })
-          .catch(error => {
-            showTranslationError(error);
-            sendResponse({ success: false, error: error.message });
+      // 扩展页面（PDF viewer）通过 chrome.runtime.sendMessage 广播投递，
+      // 带 _targetTabId；这里用 chrome.tabs.getCurrent() 核对，避免多个 viewer
+      // 页同时弹窗。普通网页走 chrome.tabs.sendMessage，无 _targetTabId，直接执行。
+      if (request._targetTabId !== undefined) {
+        try {
+          chrome.tabs.getCurrent((tab) => {
+            if (!tab || tab.id !== request._targetTabId) {
+              sendResponse({ success: false, skipped: true });
+              return;
+            }
+            handleTriggerTranslation(sendResponse);
           });
-        return true; // keep channel open for async response
-      } else {
-        sendResponse({ success: false, error: 'No text selected' });
+          return true; // 异步响应
+        } catch (e) {
+          // 极少见：当前上下文无 tabs.getCurrent，直接放行
+        }
       }
-      return true;
+      handleTriggerTranslation(sendResponse);
+      return true; // keep channel open for async response
     }
     return false;
   });
@@ -830,17 +858,21 @@ if (window.translatorContentScriptLoaded) {
   // 监听 image-translate.js 发来的自定义事件，复用现有翻译弹窗显示图片翻译结果
   // 这样弹窗的拖动/缩放/复制/固定功能全部复用，无需重复实现
   window.addEventListener('ai-translator:show-image-popup', function (e) {
+    console.log('[AI Translator] show-image-popup received, detail=', e.detail);
     const { sourceText, translation, mode, error } = e.detail || {};
-    // 用一个占位文本创建弹窗（图片翻译无原文文本，用「图片选区翻译」标识）
     const label = sourceText || '🖼️ 图片选区翻译';
     selectedText = label;
+    // 先关闭已有弹窗（避免复用旧弹窗时 loading 文本残留）
+    const existing = document.getElementById('ai-translator-popup');
+    if (existing) existing.remove();
     createTranslatorPopup(label);
+    const popup = document.getElementById('ai-translator-popup');
+    console.log('[AI Translator] popup created, exists:', !!popup);
     if (error) {
       showTranslationError(new Error(error));
     } else if (translation) {
       updateTranslationResult(translation);
       if (mode) {
-        // 图片翻译结果也写入缓存，key 用 label 区分
         setCache({ text: label, mode }, translation);
       }
     }
@@ -848,17 +880,24 @@ if (window.translatorContentScriptLoaded) {
 
   // 图片翻译加载中：先弹窗显示「正在识别图片并翻译...」
   window.addEventListener('ai-translator:loading-image-popup', function (e) {
+    console.log('[AI Translator] loading-image-popup received');
     const { sourceText } = e.detail || {};
     const label = sourceText || '🖼️ 图片选区翻译';
     selectedText = label;
+    // 先关闭已有弹窗
+    const existing = document.getElementById('ai-translator-popup');
+    if (existing) existing.remove();
     createTranslatorPopup(label);
-    // updateTranslationResult 会清 loadingTimer 并设置文本，这里手动设置加载提示
     const popup = document.getElementById('ai-translator-popup');
     if (popup) {
+      // 强制可见：PDF.js 等复杂页面可能遮挡弹窗
+      popup.style.setProperty('z-index', '2147483647', 'important');
+      popup.style.setProperty('display', 'block', 'important');
       const textEl = popup.querySelector('.translated-text');
       if (textEl) {
         textEl.innerHTML = '🖼️ 正在识别图片并翻译...';
       }
+      console.log('[AI Translator] loading popup shown, rect:', popup.getBoundingClientRect());
     }
   });
 
@@ -872,5 +911,61 @@ if (window.translatorContentScriptLoaded) {
   // 初始化时加载 UI 偏好配置
   loadUIConfig();
 
-  console.log('[AI Translator] Event listeners attached (capture phase)');
+  // ==================== 暴露图片翻译弹窗接口到 window ====================
+  // image-translate.js 通过直接调用（而非 CustomEvent）触发弹窗，
+  // 避免 CustomEvent 在某些场景下可能丢失的问题
+  window.__aiTranslatorShowImagePopup = function (translation, mode) {
+    console.log('[AI Translator] __aiTranslatorShowImagePopup called, translation length:', translation ? translation.length : 0);
+    const label = '🖼️ 图片选区翻译';
+    selectedText = label;
+    const existing = document.getElementById('ai-translator-popup');
+    if (existing) existing.remove();
+    createTranslatorPopup(label);
+    const popup = document.getElementById('ai-translator-popup');
+    if (popup) {
+      popup.style.setProperty('z-index', '2147483647', 'important');
+      popup.style.setProperty('display', 'block', 'important');
+    }
+    if (translation) {
+      updateTranslationResult(translation);
+      if (mode) {
+        setCache({ text: label, mode }, translation);
+      }
+    }
+  };
+
+  window.__aiTranslatorShowImageError = function (errorMsg) {
+    console.log('[AI Translator] __aiTranslatorShowImageError called:', errorMsg);
+    const label = '🖼️ 图片选区翻译';
+    selectedText = label;
+    const existing = document.getElementById('ai-translator-popup');
+    if (existing) existing.remove();
+    createTranslatorPopup(label);
+    const popup = document.getElementById('ai-translator-popup');
+    if (popup) {
+      popup.style.setProperty('z-index', '2147483647', 'important');
+      popup.style.setProperty('display', 'block', 'important');
+    }
+    showTranslationError(new Error(errorMsg));
+  };
+
+  window.__aiTranslatorShowImageLoading = function () {
+    console.log('[AI Translator] __aiTranslatorShowImageLoading called');
+    const label = '🖼️ 图片选区翻译';
+    selectedText = label;
+    const existing = document.getElementById('ai-translator-popup');
+    if (existing) existing.remove();
+    createTranslatorPopup(label);
+    const popup = document.getElementById('ai-translator-popup');
+    if (popup) {
+      popup.style.setProperty('z-index', '2147483647', 'important');
+      popup.style.setProperty('display', 'block', 'important');
+      const textEl = popup.querySelector('.translated-text');
+      if (textEl) {
+        textEl.innerHTML = '🖼️ 正在识别图片并翻译...';
+      }
+    }
+  };
+
+  console.log('[AI Translator] Event listeners attached (capture phase), image popup APIs exposed');
 }
