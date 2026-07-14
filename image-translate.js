@@ -191,21 +191,32 @@
    * @param {DOMRect} rect - 选区的视口坐标
    */
   async function captureAndTranslate(rect) {
-    try {
-      // 显示加载弹窗：优先直接调用 content.js 暴露的接口，CustomEvent 作为 fallback
-      if (typeof window.__aiTranslatorShowImageLoading === 'function') {
-        window.__aiTranslatorShowImageLoading();
-      } else {
-        window.dispatchEvent(new CustomEvent('ai-translator:loading-image-popup', {
-          detail: { sourceText: '🖼️ 图片选区翻译' }
-        }));
-      }
+    // 第一步：同步显示 loading 弹窗（在任何 await 之前，确保立即显示）
+    console.log(LOG_PREFIX, 'captureAndTranslate: showing loading popup immediately');
+    if (typeof window.__aiTranslatorShowImageLoading === 'function') {
+      window.__aiTranslatorShowImageLoading();
+    } else {
+      window.dispatchEvent(new CustomEvent('ai-translator:loading-image-popup', {
+        detail: { sourceText: '🖼️ 图片选区翻译' }
+      }));
+    }
 
-      // 截图选区内容
+    // 强制重排，确保弹窗在 DOM 中立即渲染（不等待下一帧）
+    // 这一步关键：避免 JS 执行到 await 时弹窗还没绘制到屏幕
+    var popup = document.getElementById('ai-translator-popup');
+    if (popup) {
+      // 触发同步重排
+      void popup.offsetHeight;
+    }
+
+    try {
+      // 第二步：截图选区内容（异步，但 loading 弹窗已显示）
+      console.log(LOG_PREFIX, 'captureAndTranslate: capturing selection...');
       var imageBase64 = await captureSelection(rect);
       console.log(LOG_PREFIX, 'Image captured, base64 length:', imageBase64.length);
 
-      // 发送到 background 翻译
+      // 第三步：发送到 background 翻译
+      console.log(LOG_PREFIX, 'captureAndTranslate: sending to background for translation...');
       var response = await chrome.runtime.sendMessage({
         action: 'translate-image',
         imageBase64: imageBase64
@@ -215,7 +226,8 @@
         throw new Error(response ? response.error : '图片翻译请求无响应');
       }
 
-      // 显示翻译结果：优先直接调用，CustomEvent 作为 fallback
+      // 第四步：显示翻译结果
+      console.log(LOG_PREFIX, 'captureAndTranslate: showing translation result');
       if (typeof window.__aiTranslatorShowImagePopup === 'function') {
         window.__aiTranslatorShowImagePopup(response.translation, response.mode || 'image');
       } else {
@@ -231,7 +243,6 @@
       console.log(LOG_PREFIX, 'Image translation completed');
     } catch (err) {
       console.error(LOG_PREFIX, 'Image translation failed:', err);
-      // 显示错误：优先直接调用，CustomEvent 作为 fallback
       if (typeof window.__aiTranslatorShowImageError === 'function') {
         window.__aiTranslatorShowImageError(err.message || '图片翻译失败');
       } else {

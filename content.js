@@ -16,6 +16,8 @@ if (window.translatorContentScriptLoaded) {
   let mouseUpTimer = null;
   // 加载超时定时器
   let loadingTimer = null;
+  // 图片翻译进行中标志：loading 期间禁止点击空白关闭弹窗
+  let isImageTranslating = false;
 
   // 选择图标
   let selectionIcon = null;
@@ -629,6 +631,11 @@ if (window.translatorContentScriptLoaded) {
         return;
       }
 
+      // 图片翻译进行中 → 不关闭弹窗（用户必须等翻译完成或失败）
+      if (isImageTranslating) {
+        return;
+      }
+
       const selection = window.getSelection();
       const clickedText = selection.toString().trim();
 
@@ -916,6 +923,8 @@ if (window.translatorContentScriptLoaded) {
   // 避免 CustomEvent 在某些场景下可能丢失的问题
   window.__aiTranslatorShowImagePopup = function (translation, mode) {
     console.log('[AI Translator] __aiTranslatorShowImagePopup called, translation length:', translation ? translation.length : 0);
+    // 翻译完成，清除 loading 标志，允许关闭弹窗
+    isImageTranslating = false;
     const label = '🖼️ 图片选区翻译';
     selectedText = label;
     const existing = document.getElementById('ai-translator-popup');
@@ -936,6 +945,8 @@ if (window.translatorContentScriptLoaded) {
 
   window.__aiTranslatorShowImageError = function (errorMsg) {
     console.log('[AI Translator] __aiTranslatorShowImageError called:', errorMsg);
+    // 翻译失败，清除 loading 标志，允许关闭弹窗
+    isImageTranslating = false;
     const label = '🖼️ 图片选区翻译';
     selectedText = label;
     const existing = document.getElementById('ai-translator-popup');
@@ -951,6 +962,8 @@ if (window.translatorContentScriptLoaded) {
 
   window.__aiTranslatorShowImageLoading = function () {
     console.log('[AI Translator] __aiTranslatorShowImageLoading called');
+    // 设置 loading 标志：翻译进行中，禁止点击空白关闭弹窗
+    isImageTranslating = true;
     const label = '🖼️ 图片选区翻译';
     selectedText = label;
     const existing = document.getElementById('ai-translator-popup');
@@ -964,6 +977,7 @@ if (window.translatorContentScriptLoaded) {
       if (textEl) {
         textEl.innerHTML = '🖼️ 正在识别图片并翻译...';
       }
+      console.log('[AI Translator] Loading popup shown immediately, isImageTranslating:', isImageTranslating);
     }
   };
 

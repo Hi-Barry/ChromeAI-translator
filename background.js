@@ -663,8 +663,13 @@ async function translateWithImageAPI(imageBase64, config) {
     ],
     max_tokens: 2000,
     // 关闭思考模式：图片翻译不需要推理过程，关闭可大幅加速响应
-    // 兼容多供应商：Qwen 用 enable_thinking，部分供应商用 thinking 参数
-    enable_thinking: false
+    // 兼容多供应商参数名：
+    //   - Qwen/DashScope: enable_thinking
+    //   - Kimi/Moonshot: enable_thinking (兼容)
+    //   - DeepSeek: enable_thinking
+    //   - 通用: thinking
+    enable_thinking: false,
+    thinking: { type: 'disabled' }
   };
 
   // 检测供应商，对 Qwen 系列额外支持 enable_thinking（DashScope 原生参数）
