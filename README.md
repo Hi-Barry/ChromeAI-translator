@@ -1,60 +1,84 @@
-# AI翻译助手
+# AI Translator Helper
 
-一个 Chrome 翻译扩展。支持 Chrome 内置离线 AI 和 OpenAI 兼容的远程 LLM 两种翻译方式。内置 PDF 查看器。MV3，无框架，纯 JS。
+A Chrome extension for translating text on web pages and PDFs. Runs on Manifest V3, plain JS, no build step.
 
-## 安装
+Supports two backends: Chrome's built-in on-device AI (TranslateKit API) or any OpenAI-compatible remote API.
 
-1. 打开 `chrome://flags/#translation-api` 和 `chrome://flags/#language-detection-api`，设为 Enabled，重启 Chrome（用离线翻译才需要）
-2. `chrome://extensions/` → 开发者模式 → 加载已解压的扩展 → 选本项目目录
+[中文说明](docs/README.zh-CN.md)
 
-## 用法
+## Install
 
-- **选中文本** → 自动弹出翻译结果
-- `Alt+Shift+T` 翻译选中文本，`Esc` 关弹窗
-- 右键菜单「翻译此页」全文翻译
-- 右下角 FAB 按钮切换原文/译文
-- 点击 PDF 链接或拖拽本地 PDF 到浏览器，自动用内置 PDF 查看器打开
+### From Chrome Web Store
 
-设置页可配：翻译模式（离线/远程）、API Key、模型、语言、弹窗样式、PDF 自动拦截等。
+https://chromewebstore.google.com/detail/occjdmfnginfhpnojdjkjaiakfakonkk
 
-## 翻译模式
-
-| 模式 | 网络 | API Key |
-|------|:---:|:-------:|
-| Chrome 离线 AI | 仅首次下模型 | 不需要 |
-| 远程 LLM | 需要 | 需要 |
-
-没配 API Key 自动用离线模式。
-
-## PDF 查看器
-
-- 自动拦截 `.pdf` 链接和 `Content-Type: application/pdf` 的 URL
-- 支持拖拽本地 PDF 文件到浏览器打开
-- 本地 PDF 需要在 `chrome://extensions` 中开启「允许访问文件网址」权限
-- 基于 PDF.js v6.1.200
-
-## 文件
+### From source (dev)
 
 ```
-├── manifest.json          # MV3 配置
-├── config.js              # 默认配置、语言码映射、工具函数
-├── background.js          # Service Worker：翻译调度、API 调用、快捷键、PDF 拦截
-├── content.js             # 内容脚本：选区监听、LRU 缓存、弹窗
-├── page-translate.js      # 全文翻译引擎
-├── page-translate.css     # 全文翻译样式
-├── translator-popup.css   # 翻译弹窗样式
-├── options.html/js/css    # 设置页
-├── pdf-viewer.html        # PDF 查看器（PDF.js）
-├── pdf-viewer-init.js     # PDF 加载桥接
-├── pdf-polyfill.js        # 旧版 Chrome Math.sumPrecise polyfill
+chrome://extensions → Developer mode → Load unpacked → pick this directory
+```
+
+If you want the offline AI mode, also enable:
+- `chrome://flags/#translation-api` → Enabled
+- `chrome://flags/#language-detection-api` → Enabled
+
+## What it does
+
+- Select text on any page → translation popup shows up automatically
+- `Alt+Shift+T` to translate selected text, `Esc` to close
+- Right-click → translate page, selected text, or images
+- FAB button (floating action button) to toggle between original and translation
+- PDF files: opens in a built-in PDF viewer with translation support
+- Side panel (chrome sidePanel API): type or paste text to translate, view history
+
+## Translation backends
+
+| Mode | Internet | API Key | Notes |
+|------|----------|---------|-------|
+| On-device AI | download once | not needed | Chrome TranslateKit, local only |
+| Remote LLM | yes | required | OpenAI-compatible APIs |
+
+No key configured = falls back to offline mode automatically.
+
+## PDF viewer
+
+Powered by PDF.js v6.1.200 (bundled). All cmaps and standard fonts are local, no CDN.
+
+- Intercepts `.pdf` URLs and `Content-Type: application/pdf`
+- Drag-and-drop local PDF files (requires "Allow access to file URLs" in chrome://extensions)
+- Watermark removal toggle: right-click → "Toggle PDF Watermark"
+- PDF translation uses the same backend as page translation
+
+## Configuration
+
+Options page covers:
+- Translation mode (offline / remote)
+- API key, base URL, model selection
+- Target language, system prompt
+- UI: font size, popup size, border color/width
+- Auto-intercept PDF toggle
+- Image translation (separate API config for OCR/multimodal models)
+
+## Project files
+
+```
+├── manifest.json
+├── config.js               shared config & helpers
+├── background.js           service worker
+├── content.js              selection listener, popup, cache
+├── page-translate.js       full-page translation engine
+├── page-translate.css
+├── translator-popup.css
+├── options.html/js/css     settings page
+├── pdf-viewer.html         PDF viewer entry
+├── pdf-viewer-init.js      PDF viewer ↔ extension bridge
+├── pdf-polyfill.js         Math.sumPrecise polyfill for old Chrome
+├── sidepanel.html/js/css   side panel
+├── image-translate.js      OCR / image translation
 ├── icons/
-└── vendor/pdfjs/          # PDF.js v6.1.200
+├── vendor/pdfjs/           PDF.js v6.1.200 (cmaps, fonts, wasm)
 ```
 
-## 兼容模型
-
-任何 OpenAI API 格式的模型：GPT-4o、DeepSeek、SiliconFlow、Qwen 等。
-
-## 许可证
+## License
 
 MIT
