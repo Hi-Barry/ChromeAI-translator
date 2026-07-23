@@ -8,7 +8,6 @@
   --text-secondary: #4A5568;
   --text-muted: #A0AEC0;
   --border: #E2E8F0;
-  --success: #38A169;
   --error: #E53E3E;
   --radius: 8px;
   --radius-sm: 4px;
@@ -23,30 +22,43 @@ body {
   color: var(--text);
   background: var(--bg);
   min-height: 100vh;
-  display: flex;
-  flex-direction: column;
 }
 
 #app {
   display: flex;
   flex-direction: column;
+  min-height: 100vh;
+}
+
+.view {
+  display: flex;
+  flex-direction: column;
   gap: 12px;
   padding: 12px;
   flex: 1;
+  min-height: 0;
 }
+.view[hidden] { display: none !important; }
 
 /* 顶栏 */
 .sp-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 8px;
   padding-bottom: 8px;
   border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
 }
-.sp-title {
+.sp-header .sp-title {
   font-size: 15px;
   font-weight: 600;
   color: var(--primary);
+  flex: 1;
+}
+.sp-header-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 .sp-mode-badge {
   font-size: 11px;
@@ -55,13 +67,26 @@ body {
   background: var(--primary);
   color: #fff;
   font-weight: 500;
+  white-space: nowrap;
 }
+.sp-icon-btn {
+  background: none;
+  border: none;
+  font-size: 16px;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+  transition: background 0.1s;
+  line-height: 1;
+}
+.sp-icon-btn:hover { background: #e2e8f0; }
 
 /* 输入区 */
 .sp-input-area {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  flex-shrink: 0;
 }
 .sp-input {
   width: 100%;
@@ -104,25 +129,13 @@ body {
 }
 .sp-btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
 
-/* 加载 */
-.sp-loading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px;
-  color: var(--text-secondary);
-  font-size: 13px;
-}
-.sp-loading[hidden] {
-  display: none !important;
-}
-
 /* 翻译结果 */
 .sp-result-area {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 12px;
+  flex-shrink: 0;
 }
 .sp-result-text {
   font-size: 14px;
@@ -147,6 +160,7 @@ body {
   color: var(--text-secondary);
   font-size: 13px;
 }
+.sp-loading[hidden] { display: none !important; }
 .sp-spinner {
   display: inline-block;
   width: 14px;
@@ -166,60 +180,45 @@ body {
   border-radius: var(--radius-sm);
   font-size: 13px;
 }
+.sp-error[hidden] { display: none !important; }
 
-/* 历史记录 */
-.sp-history-area {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
+/* 历史视图 */
+#viewHistory {
+  gap: 0;
 }
-.sp-section-label {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  margin-bottom: 6px;
+#viewHistory .sp-header {
+  flex-shrink: 0;
 }
 .sp-link-btn {
   background: none;
   border: none;
-  color: var(--text-muted);
-  font-size: 11px;
+  color: var(--error);
+  font-size: 12px;
   cursor: pointer;
-  text-decoration: underline;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
 }
-.sp-link-btn:hover { color: var(--error); }
+.sp-link-btn:hover { background: #fff5f5; }
+
 .sp-history-list {
   display: flex;
   flex-direction: column;
   gap: 4px;
   overflow-y: auto;
   flex: 1;
+  padding-top: 12px;
 }
 .sp-history-item {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  padding: 8px 10px;
+  padding: 10px 12px;
   cursor: pointer;
   transition: background 0.1s;
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 8px;
 }
 .sp-history-item:hover { background: #f7fafc; border-color: var(--text-muted); }
-.sp-history-text {
-  flex: 1;
-  min-width: 0;
-}
 .sp-history-source {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -231,18 +230,16 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  margin-top: 2px;
+  margin-top: 3px;
 }
 .sp-history-time {
   font-size: 10px;
   color: var(--text-muted);
-  white-space: nowrap;
-  flex-shrink: 0;
-  margin-top: 2px;
+  margin-top: 4px;
 }
 .sp-history-empty {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
   text-align: center;
-  padding: 20px;
+  padding: 30px 20px;
 }

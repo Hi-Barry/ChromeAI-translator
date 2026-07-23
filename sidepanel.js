@@ -1,14 +1,18 @@
 /**
  * 侧边栏翻译 - Side Panel
- * 点击扩展图标打开侧边栏，输入文本进行翻译
+ * 双视图：主视图(翻译) + 历史视图(完整列表)
  */
 
-// ==================== DOM 引用 ====================
+// ==================== DOM ====================
 var dom = {
+  viewMain: document.getElementById('viewMain'),
+  viewHistory: document.getElementById('viewHistory'),
   inputText: document.getElementById('inputText'),
   btnTranslate: document.getElementById('btnTranslate'),
   btnCopy: document.getElementById('btnCopy'),
   btnClear: document.getElementById('btnClear'),
+  btnShowHistory: document.getElementById('btnShowHistory'),
+  btnBack: document.getElementById('btnBack'),
   resultArea: document.getElementById('resultArea'),
   resultText: document.getElementById('resultText'),
   resultMeta: document.getElementById('resultMeta'),
@@ -19,11 +23,15 @@ var dom = {
   btnClearHistory: document.getElementById('btnClearHistory'),
 };
 
-var _modeMap = { local: '\u672C\u5730AI', remote: '\u8FDC\u7A0BAPI' };
-
-// ==================== 状态 ====================
+var MODE_MAP = { local: '\u672C\u5730AI', remote: '\u8FDC\u7A0BAPI' };
 var _resultText = '';
 var _resultMode = '';
+
+// ==================== 视图切换 ====================
+function showView(name) {
+  dom.viewMain.hidden = (name !== 'main');
+  dom.viewHistory.hidden = (name !== 'history');
+}
 
 // ==================== 历史管理 ====================
 function getHistory() {
@@ -44,7 +52,6 @@ function addHistory(src, tgt, mode) {
   var h = getHistory();
   h.push({ source: src, target: tgt, mode: mode, time: Date.now() });
   saveHistory(h);
-  renderHistory();
 }
 
 function renderHistory() {
@@ -54,20 +61,19 @@ function renderHistory() {
     return;
   }
   var html = '';
-  for (var i = 0; i < h.length; i++) {
+  for (var i = h.length - 1; i >= 0; i--) {
     var item = h[i];
     var d = new Date(item.time);
     var ts = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
     html += '<div class="sp-history-item" data-idx="' + i + '">' +
-      '<div class="sp-history-text">' +
-      '<div class="sp-history-source">' + escapeHtml(item.source) + '</div>' +
-      '<div class="sp-history-target">' + escapeHtml(item.target) + '</div>' +
-      '</div>' +
-      '<span class="sp-history-time">' + ts + '</span>' +
+      '<div class="sp-history-source">' + esc(item.source) + '</div>' +
+      '<div class="sp-history-target">' + esc(item.target) + '</div>' +
+      '<div class="sp-history-time">' + ts + '</div>' +
       '</div>';
   }
   dom.historyList.innerHTML = html;
-  // 点击历史 → 填充结果框
+
+  // 点击历史条目 → 回到主视图，填充结果框
   var items = dom.historyList.querySelectorAll('.sp-history-item');
   for (var j = 0; j < items.length; j++) {
     items[j].addEventListener('click', function () {
@@ -76,19 +82,20 @@ function renderHistory() {
       if (list[idx]) {
         dom.resultText.textContent = list[idx].target;
         _resultText = list[idx].target;
-        _resultMode = list[idx].mode;
+        _resultMode = list[idx].mode || '';
         dom.resultArea.hidden = false;
         updateMeta();
+        showView('main');
       }
     });
   }
 }
 
-function escapeHtml(str) {
+function esc(str) {
   return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-// ==================== UI 更新 ====================
+// ==================== UI ====================
 function setLoading(v) {
   dom.loading.hidden = !v;
   dom.btnTranslate.disabled = v;
@@ -106,18 +113,17 @@ function hideError() {
 }
 
 function updateMeta() {
-  dom.resultMeta.textContent = _resultMode ? '\u7FFB\u8BD1\u6A21\u5F0F: ' + (_modeMap[_resultMode] || _resultMode) : '';
+  dom.resultMeta.textContent = _resultMode ? '\u7FFB\u8BD1\u6A21\u5F0F: ' + (MODE_MAP[_resultMode] || _resultMode) : '';
 }
 
 function updateModeBadge() {
-  var cfg = window.DEFAULT_CONFIG || {};
   try {
     if (typeof window.loadConfig === 'function') {
       window.loadConfig().then(function (config) {
         var mode = (typeof window.getEffectiveMode === 'function')
           ? window.getEffectiveMode(config)
           : (config.translationMode || 'remote');
-        dom.modeBadge.textContent = _modeMap[mode] || mode;
+        dom.modeBadge.textContent = MODE_MAP[mode] || mode;
       }).catch(function () {
         dom.modeBadge.textContent = '\u8FDC\u7A0B';
       });
@@ -195,18 +201,33 @@ function handleKeydown(e) {
 
 // ==================== 初始化 ====================
 function init() {
-  // 即使 updateModeBadge 失败也不影响事件绑定
   try { updateModeBadge(); } catch (e) { console.error('[SidePanel]', e); }
 
-  renderHistory();
+  showView('main');
+  dom.resultArea.hidden = true;
+  dom.loading.hidden = true;
+  dom.error.hidden = true;
 
   dom.btnTranslate.addEventListener('click', doTranslate);
   dom.btnCopy.addEventListener('click', doCopy);
   dom.btnClear.addEventListener('click', doClear);
-  dom.btnClearHistory.addEventListener('click', function () {
-    localStorage.removeItem('sidepanel_history');
+
+  dom.btnShowHistory.addEventListener('click', function () {
     renderHistory();
+    showView('history');
   });
+
+  dom.btnBack.addEventListener('click', function () {
+    showView('main');
+  });
+
+  dom.btnClearHistory.addEventListener('click', function () {
+    if (confirm('\u786E\u5B9A\u6E05\u7A7A\u5168\u90E8\u7FFB\u8BD1\u5386\u53F2\u5417\uFF1F')) {
+      localStorage.removeItem('sidepanel_history');
+      renderHistory();
+    }
+  });
+
   dom.inputText.addEventListener('keydown', handleKeydown);
   dom.inputText.focus();
 }
