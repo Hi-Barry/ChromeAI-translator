@@ -1,68 +1,65 @@
-name: Release
+name: Release to Chrome Web Store
 
 on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: '\u63D0\u4EA4\u5BA1\u6838\uFF1F\u5426\u5219\u53EA\u4E0A\u4F20\u8349\u7A3F'
+        type: boolean
+        required: false
+        default: false
 
-permissions:
-  contents: write
+env:
+  EXTENSION_ID: occjdmfnginfhpnojdjkjaiakfakonkk
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Package CRX
-        env:
-          EXTENSION_KEY: ${{ secrets.CRX_KEY }}
+      - name: Get version from manifest
+        id: version
         run: |
-          # 1. 获取版本号和变量
-          VERSION=${GITHUB_REF#refs/tags/}
-          EXT_NAME="ChromeAI-translator"
-          CURRENT_DIR=$(pwd)
-          
-          # 2. 准备私钥 (放在 /tmp 目录下最安全，完全隔离)
-          echo "$EXTENSION_KEY" > /tmp/extension_key.pem
-          
-          # 3. 执行打包
-          # 使用 GitHub Ubuntu 镜像内置的 google-chrome
-          google-chrome --headless --no-sandbox \
-            --pack-extension="$CURRENT_DIR" \
-            --pack-extension-key="/tmp/extension_key.pem"
-          
-          # 4. 寻找并重命名产物
-          # Chrome 默认会将 .crx 放在与 $CURRENT_DIR 同级的目录下
-          DIR_BASE_NAME=$(basename "$CURRENT_DIR")
-          EXPECTED_CRX="../${DIR_BASE_NAME}.crx"
-          
-          echo "Looking for CRX at: $EXPECTED_CRX"
-          
-          if [ -f "$EXPECTED_CRX" ]; then
-            mv "$EXPECTED_CRX" "./${EXT_NAME}-${VERSION}.crx"
-            echo "Successfully prepared: ${EXT_NAME}-${VERSION}.crx"
-          else
-            echo "Error: CRX file not found. Listing parent directory:"
-            ls -la ..
-            exit 1
-          fi
-          
-          # 5. 清理私钥
-          rm /tmp/extension_key.pem
+          VER=$(node -p "require('./manifest.json').version")
+          echo "version=$VER" >> $GITHUB_OUTPUT
+          echo "archive=ai-translator-v$VER.zip" >> $GITHUB_OUTPUT
 
-      - name: Create Release
-        uses: softprops/action-gh-release@v2
-        with:
-          # 自动上传刚才重命名好的文件
-          files: |
-            ChromeAI-translator-*.crx
-          generate_release_notes: true
+      - name: Package extension
+        run: |
+          zip -r "${{ steps.version.outputs.archive }}" . \
+            -x ".git/*" ".github/*" "AGENTS.md" "README.md" ".gitignore"
+
+      - name: Upload to Chrome Web Store
+        run: |
+          npx chrome-webstore-upload-cli@latest upload \
+            --source "${{ steps.version.outputs.archive }}" \
+            --extension-id $EXTENSION_ID
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+
+      - name: Publish to Chrome Web Store
+        if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish == 'true') }}
+        run: |
+          npx chrome-webstore-upload-cli@latest publish \
+            --extension-id $EXTENSION_ID
+        env:
+          CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        with:
+          files: ${{ steps.version.outputs.archive }}
+          generate_release_notes: true
