@@ -1,0 +1,218 @@
+/**
+ * 侧边栏翻译 - Side Panel
+ * 点击扩展图标打开侧边栏，输入文本进行翻译
+ */
+
+// ==================== DOM 引用 ====================
+var dom = {
+  inputText: document.getElementById('inputText'),
+  btnTranslate: document.getElementById('btnTranslate'),
+  btnCopy: document.getElementById('btnCopy'),
+  btnClear: document.getElementById('btnClear'),
+  resultArea: document.getElementById('resultArea'),
+  resultText: document.getElementById('resultText'),
+  resultMeta: document.getElementById('resultMeta'),
+  loading: document.getElementById('loadingIndicator'),
+  error: document.getElementById('errorMsg'),
+  modeBadge: document.getElementById('modeBadge'),
+  historyList: document.getElementById('historyList'),
+  btnClearHistory: document.getElementById('btnClearHistory'),
+};
+
+var _modeMap = { local: '\u672C\u5730AI', remote: '\u8FDC\u7A0BAPI' };
+
+// ==================== 状态 ====================
+var _resultText = '';
+var _resultMode = '';
+
+// ==================== 历史管理 ====================
+function getHistory() {
+  try {
+    var data = localStorage.getItem('sidepanel_history');
+    return data ? JSON.parse(data) : [];
+  } catch (e) { return []; }
+}
+
+function saveHistory(h) {
+  try {
+    if (h.length > 50) h = h.slice(-50);
+    localStorage.setItem('sidepanel_history', JSON.stringify(h));
+  } catch (e) { console.warn('[SidePanel] \u4FDD\u5B58\u5386\u53F2\u5931\u8D25:', e); }
+}
+
+function addHistory(src, tgt, mode) {
+  var h = getHistory();
+  h.push({ source: src, target: tgt, mode: mode, time: Date.now() });
+  saveHistory(h);
+  renderHistory();
+}
+
+function renderHistory() {
+  var h = getHistory();
+  if (h.length === 0) {
+    dom.historyList.innerHTML = '<div class="sp-history-empty">\u6682\u65E0\u7FFB\u8BD1\u8BB0\u5F55</div>';
+    return;
+  }
+  var html = '';
+  for (var i = 0; i < h.length; i++) {
+    var item = h[i];
+    var d = new Date(item.time);
+    var ts = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+    html += '<div class="sp-history-item" data-idx="' + i + '">' +
+      '<div class="sp-history-text">' +
+      '<div class="sp-history-source">' + escapeHtml(item.source) + '</div>' +
+      '<div class="sp-history-target">' + escapeHtml(item.target) + '</div>' +
+      '</div>' +
+      '<span class="sp-history-time">' + ts + '</span>' +
+      '</div>';
+  }
+  dom.historyList.innerHTML = html;
+  // 点击历史 → 填充结果框
+  var items = dom.historyList.querySelectorAll('.sp-history-item');
+  for (var j = 0; j < items.length; j++) {
+    items[j].addEventListener('click', function () {
+      var idx = parseInt(this.dataset.idx, 10);
+      var list = getHistory();
+      if (list[idx]) {
+        dom.resultText.textContent = list[idx].target;
+        _resultText = list[idx].target;
+        _resultMode = list[idx].mode;
+        dom.resultArea.hidden = false;
+        updateMeta();
+      }
+    });
+  }
+}
+
+function escapeHtml(str) {
+  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+// ==================== UI 更新 ====================
+function setLoading(v) {
+  dom.loading.hidden = !v;
+  dom.btnTranslate.disabled = v;
+  dom.btnTranslate.textContent = v ? '\u7FFB\u8BD1\u4E2D...' : '\u7FFB\u8BD1';
+}
+
+function showError(msg) {
+  dom.error.textContent = msg;
+  dom.error.hidden = false;
+  dom.resultArea.hidden = true;
+}
+
+function hideError() {
+  dom.error.hidden = true;
+}
+
+function updateMeta() {
+  dom.resultMeta.textContent = _resultMode ? '\u7FFB\u8BD1\u6A21\u5F0F: ' + (_modeMap[_resultMode] || _resultMode) : '';
+}
+
+function updateModeBadge() {
+  var cfg = window.DEFAULT_CONFIG || {};
+  try {
+    if (typeof window.loadConfig === 'function') {
+      window.loadConfig().then(function (config) {
+        var mode = (typeof window.getEffectiveMode === 'function')
+          ? window.getEffectiveMode(config)
+          : (config.translationMode || 'remote');
+        dom.modeBadge.textContent = _modeMap[mode] || mode;
+      }).catch(function () {
+        dom.modeBadge.textContent = '\u8FDC\u7A0B';
+      });
+    } else {
+      dom.modeBadge.textContent = '\u8FDC\u7A0B';
+    }
+  } catch (e) {
+    dom.modeBadge.textContent = '\u8FDC\u7A0B';
+  }
+}
+
+// ==================== 翻译 ====================
+function doTranslate() {
+  hideError();
+  var text = dom.inputText.value.trim();
+  if (!text) return;
+
+  setLoading(true);
+
+  chrome.runtime.sendMessage({ action: 'translate', text: text }, function (response) {
+    setLoading(false);
+    if (chrome.runtime.lastError) {
+      showError('\u7FFB\u8BD1\u5931\u8D25: ' + chrome.runtime.lastError.message);
+      return;
+    }
+    if (!response || !response.success) {
+      showError(response && response.error ? response.error : '\u7FFB\u8BD1\u5931\u8D25');
+      return;
+    }
+    dom.resultText.textContent = response.translation;
+    _resultText = response.translation;
+    _resultMode = response.mode || '';
+    dom.resultArea.hidden = false;
+    updateMeta();
+    addHistory(text, response.translation, response.mode || '');
+  });
+}
+
+// ==================== 复制 ====================
+function doCopy() {
+  if (!_resultText) return;
+  navigator.clipboard.writeText(_resultText).catch(function () {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = _resultText;
+      ta.style.cssText = 'position:fixed;left:-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    } catch (e) { console.warn('[SidePanel] \u590D\u5236\u5931\u8D25:', e); }
+  });
+}
+
+// ==================== 清除 ====================
+function doClear() {
+  dom.inputText.value = '';
+  dom.resultArea.hidden = true;
+  _resultText = '';
+  _resultMode = '';
+  hideError();
+  dom.inputText.focus();
+}
+
+// ==================== 快捷键 ====================
+function handleKeydown(e) {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    doTranslate();
+  }
+  if (e.key === 'Escape') {
+    dom.inputText.focus();
+  }
+}
+
+// ==================== 初始化 ====================
+function init() {
+  // 即使 updateModeBadge 失败也不影响事件绑定
+  try { updateModeBadge(); } catch (e) { console.error('[SidePanel]', e); }
+
+  renderHistory();
+
+  dom.btnTranslate.addEventListener('click', doTranslate);
+  dom.btnCopy.addEventListener('click', doCopy);
+  dom.btnClear.addEventListener('click', doClear);
+  dom.btnClearHistory.addEventListener('click', function () {
+    localStorage.removeItem('sidepanel_history');
+    renderHistory();
+  });
+  dom.inputText.addEventListener('keydown', handleKeydown);
+  dom.inputText.focus();
+}
+
+if (document.readyState === 'complete' || document.readyState === 'interactive') {
+  init();
+} else {
+  document.addEventListener('DOMContentLoaded', init);
+}

@@ -15,6 +15,7 @@
     "scripting",
     "contextMenus",
     "webRequest",
+    "sidePanel",
     "webNavigation"
   ],
   "host_permissions": [
@@ -35,6 +36,9 @@
       "run_at": "document_end"
     }
   ],
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
   "options_page": "options.html",
   "background": {
     "service_worker": "background.js"

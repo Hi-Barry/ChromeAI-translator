@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI翻译助手</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <div id="app">
+    <!-- 顶栏 -->
+    <div class="sp-header">
+      <h1 class="sp-title">AI翻译助手</h1>
+      <span class="sp-mode-badge" id="modeBadge">远程</span>
+    </div>
+
+    <!-- 输入区 -->
+    <div class="sp-input-area">
+      <textarea id="inputText" class="sp-input" placeholder="输入要翻译的文本..." rows="3"></textarea>
+      <div class="sp-btn-row">
+        <button id="btnTranslate" class="sp-btn sp-btn-primary">翻译</button>
+        <button id="btnCopy" class="sp-btn">复制</button>
+        <button id="btnClear" class="sp-btn">清除</button>
+      </div>
+    </div>
+
+    <!-- 翻译结果 -->
+    <div class="sp-result-area" id="resultArea" hidden>
+      <div class="sp-section-label">翻译结果</div>
+      <div id="resultText" class="sp-result-text"></div>
+      <div class="sp-result-meta" id="resultMeta"></div>
+    </div>
+
+    <!-- 加载提示 -->
+    <div id="loadingIndicator" class="sp-loading" hidden>
+      <span class="sp-spinner"></span>
+      <span>翻译中...</span>
+    </div>
+
+    <!-- 错误提示 -->
+    <div id="errorMsg" class="sp-error" hidden></div>
+
+    <!-- 历史记录 -->
+    <div class="sp-history-area">
+      <div class="sp-section-label">
+        历史记录
+        <button id="btnClearHistory" class="sp-link-btn">清空</button>
+      </div>
+      <div id="historyList" class="sp-history-list"></div>
+    </div>
+  </div>
+
+  <script src="config.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

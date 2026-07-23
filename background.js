@@ -994,6 +994,12 @@ chrome.runtime.onStartup?.addListener(createContextMenus);
 // 注意：service worker 每次唤醒都会执行此行，但 removeAll+create 是幂等的
 createContextMenus();
 
+// ==================== 侧边栏 ====================
+// 点击扩展图标打开侧边栏
+chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(function (e) {
+  console.warn('[AI Translator] 侧边栏初始化失败:', e);
+});
+
 chrome.contextMenus.onClicked.addListener(function (info, tab) {
   if (info.menuItemId === 'translate-page' && tab && tab.id) {
     sendTabTrigger(tab, { action: 'trigger-page-translate' }).catch(function (e) {
