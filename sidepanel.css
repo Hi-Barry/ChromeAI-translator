@@ -3,7 +3,6 @@
   --surface: #FFFFFF;
   --primary: #1E3A5F;
   --primary-hover: #162D4A;
-  --accent: #E8724A;
   --text: #1A202C;
   --text-secondary: #4A5568;
   --text-muted: #A0AEC0;
@@ -69,17 +68,23 @@ body {
   font-weight: 500;
   white-space: nowrap;
 }
-.sp-icon-btn {
+
+/* 通用链接按钮（导航用） */
+.sp-link-btn {
   background: none;
   border: none;
-  font-size: 16px;
+  font-size: 12px;
   cursor: pointer;
-  padding: 4px 6px;
+  padding: 4px 8px;
   border-radius: var(--radius-sm);
+  color: var(--primary);
   transition: background 0.1s;
-  line-height: 1;
 }
-.sp-icon-btn:hover { background: #e2e8f0; }
+.sp-link-btn:hover { background: #edf2f7; }
+.sp-link-btn.sp-link-danger {
+  color: var(--error);
+}
+.sp-link-btn.sp-link-danger:hover { background: #fff5f5; }
 
 /* 输入区 */
 .sp-input-area {
@@ -189,17 +194,6 @@ body {
 #viewHistory .sp-header {
   flex-shrink: 0;
 }
-.sp-link-btn {
-  background: none;
-  border: none;
-  color: var(--error);
-  font-size: 12px;
-  cursor: pointer;
-  padding: 4px 8px;
-  border-radius: var(--radius-sm);
-}
-.sp-link-btn:hover { background: #fff5f5; }
-
 .sp-history-list {
   display: flex;
   flex-direction: column;
@@ -242,4 +236,14 @@ body {
   color: var(--text-muted);
   text-align: center;
   padding: 30px 20px;
+}
+
+/* section label */
+.sp-section-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-bottom: 6px;
 }
