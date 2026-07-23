@@ -442,6 +442,23 @@ async function clearFabCache() {
   }
 }
 
+/**
+ * API 密钥显隐切换
+ */
+function setupApiKeyToggle() {
+  const toggle = document.getElementById('apiKeyToggle');
+  if (!toggle) return;
+  toggle.addEventListener('click', () => {
+    if (dom.apiKey.type === 'password') {
+      dom.apiKey.type = 'text';
+      toggle.textContent = '\u9690\u85CF';
+    } else {
+      dom.apiKey.type = 'password';
+      toggle.textContent = '\u663E\u793A';
+    }
+  });
+}
+
 // ==================== 9. Event Binding ====================
 
 function bindEvents() {
@@ -472,12 +489,14 @@ function bindEvents() {
   dom.apiKey.addEventListener('input', updateModeHint);
 }
 
+
 // ==================== 10. Init ====================
 
 function init() {
   loadSettings();
   bindPresetUrls();
   bindRangePreviews();
+  setupApiKeyToggle();
   bindEvents();
   requestAnimationFrame(checkBuiltInAI);
 }

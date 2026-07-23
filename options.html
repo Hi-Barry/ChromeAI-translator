@@ -7,54 +7,83 @@
   <link rel="stylesheet" href="options.css">
 </head>
 <body>
-  <div class="card">
-    <header class="card-header">
-      <h1 class="card-title">AI 翻译助手</h1>
-      <span class="mode-badge" id="modeBadge" data-mode="remote">远程翻译</span>
+  <div class="toast-host" id="toastHost"></div>
+
+  <div class="container">
+    <header class="header">
+      <div class="header__left">
+        <h1 class="header__title">AI 翻译助手</h1>
+        <span class="header__version">v1.5</span>
+      </div>
+      <div class="header__right">
+        <span class="mode-indicator" id="modeBadge" data-mode="remote">远程翻译</span>
+      </div>
     </header>
 
-    <div class="toast-host" id="toastHost" aria-live="polite"></div>
-
-    <main class="card-body">
-      <div class="card-body-col">
-        <section class="section">
-          <h2 class="section-title">翻译模式</h2>
-          <div class="radio-group" id="modeGroup">
-            <label class="radio-card">
-              <input type="radio" name="translationMode" value="local" id="modeLocal">
-              <div class="radio-card-body">
-                <span class="radio-card-title">Chrome 离线翻译</span>
-                <span class="radio-card-desc">无需联网，翻译完全在本地完成，保护隐私</span>
-              </div>
-            </label>
-            <label class="radio-card">
-              <input type="radio" name="translationMode" value="remote" id="modeRemote">
-              <div class="radio-card-body">
-                <span class="radio-card-title">远程 LLM 翻译</span>
-                <span class="radio-card-desc">使用 OpenAI 兼容 API，翻译质量更高</span>
-              </div>
-            </label>
+    <main class="content">
+      <!-- ==================== 翻译模式 ==================== -->
+      <div class="mode-grid">
+        <label class="mode-card" id="modeCardLocal">
+          <input type="radio" name="translationMode" value="local" id="modeLocal" hidden>
+          <svg class="mode-card__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L3 7v6c0 5.25 3.83 10 9 12 5.17-2 9-6.75 9-12V7l-9-5z"/>
+            <path d="M9 12l2 2 4-4"/>
+          </svg>
+          <div class="mode-card__body">
+            <div class="mode-card__title">本地离线</div>
+            <div class="mode-card__desc">无需联网，保护隐私，翻译完全在本地完成</div>
           </div>
-          <p class="hint" id="modeHint">未配置 API 密钥时自动降级为离线翻译</p>
-          <div class="api-status" id="builtInAIStatus" hidden></div>
-          <div class="lang-pack" id="langPackSection" hidden>
-            <div class="lang-pack-row">
-              <span class="indicator-dot" id="langPackIndicator"></span>
-              <span id="langPackStatusText">检测语言包...</span>
-            </div>
-            <div class="lang-pack-actions">
-              <button id="installLangPackBtn" class="btn btn-sm" hidden>安装语言包</button>
-              <button id="checkLangPackBtn" class="btn btn-ghost btn-sm" hidden>重新检测</button>
-            </div>
-            <p class="hint" id="langPackHint"></p>
+          <div class="mode-card__check">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="20 6 9 17 4 12"/>
+            </svg>
           </div>
-        </section>
+        </label>
+        <label class="mode-card" id="modeCardRemote">
+          <input type="radio" name="translationMode" value="remote" id="modeRemote" hidden>
+          <svg class="mode-card__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8L12 2z"/>
+          </svg>
+          <div class="mode-card__body">
+            <div class="mode-card__title">远程 LLM</div>
+            <div class="mode-card__desc">质量更高，支持更多语言，需要配置 API 密钥</div>
+          </div>
+          <div class="mode-card__check">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="20 6 9 17 4 12"/>
+            </svg>
+          </div>
+        </label>
+      </div>
 
-        <section class="section">
-          <h2 class="section-title">翻译设置</h2>
-          <div class="form-group">
-            <label for="targetLanguage">目标语言</label>
-            <select id="targetLanguage">
+      <p class="hint hint-info" id="modeHint">使用 Chrome 内置离线 AI，无需联网，无需 API 密钥</p>
+
+      <div class="api-status" id="builtInAIStatus" hidden></div>
+
+      <div class="lang-pack" id="langPackSection" hidden>
+        <div class="lang-pack__header">语言包状态</div>
+        <div class="lang-pack__body">
+          <div class="lang-pack__row">
+            <span class="indicator-dot" id="langPackIndicator" data-status="checking"></span>
+            <span id="langPackStatusText">检测语言包...</span>
+          </div>
+          <div class="lang-pack__actions">
+            <button id="installLangPackBtn" class="btn btn-sm" hidden>安装语言包</button>
+            <button id="checkLangPackBtn" class="btn btn-ghost btn-sm" hidden>重新检测</button>
+          </div>
+          <p class="hint" id="langPackHint"></p>
+        </div>
+      </div>
+
+      <hr class="section-divider">
+
+      <!-- ==================== 通用设置 ==================== -->
+      <section class="section">
+        <h2 class="section__title">通用设置</h2>
+        <div class="form-row">
+          <label class="form-row__label" for="targetLanguage">目标语言</label>
+          <div class="form-row__control">
+            <select id="targetLanguage" class="form-select">
               <option value="zh-CN">简体中文</option>
               <option value="zh-TW">繁体中文</option>
               <option value="en">English</option>
@@ -66,32 +95,44 @@
               <option value="ru">Русский</option>
             </select>
           </div>
-          <div class="form-group">
-            <label for="systemPrompt">System Prompt</label>
-            <textarea id="systemPrompt" rows="3" placeholder="自定义翻译风格，留空使用默认"></textarea>
+        </div>
+        <div class="form-row">
+          <label class="form-row__label" for="systemPrompt">System Prompt</label>
+          <div class="form-row__control">
+            <textarea id="systemPrompt" class="form-textarea" rows="3" placeholder="自定义翻译风格，留空使用默认"></textarea>
           </div>
-        </section>
-      </div>
+        </div>
+      </section>
 
-      <div class="card-body-col">
-        <section class="section" id="apiSection">
-          <h2 class="section-title">API 配置</h2>
-          <div class="form-group">
-            <label for="apiKey">API 密钥 <span class="required" id="apiKeyRequired" hidden>*</span></label>
-            <input type="password" id="apiKey" placeholder="sk-..." autocomplete="off" spellcheck="false">
+      <hr class="section-divider">
+
+      <!-- ==================== API ==================== -->
+      <section class="section" id="apiSection">
+        <h2 class="section__title">API <span class="required" id="apiKeyRequired" hidden>*</span></h2>
+        <div class="form-row">
+          <label class="form-row__label" for="apiKey">密钥</label>
+          <div class="form-row__control">
+            <div class="input-with-toggle">
+              <input type="password" id="apiKey" class="form-input" placeholder="sk-..." autocomplete="off" spellcheck="false">
+              <button type="button" class="input-toggle" id="apiKeyToggle" tabindex="-1">显示</button>
+            </div>
           </div>
-          <div class="form-group">
-            <label for="apiBaseUrl">API 地址</label>
-            <input type="url" id="apiBaseUrl" placeholder="https://api.openai.com/v1" spellcheck="false">
-            <div class="preset-row">
+        </div>
+        <div class="form-row">
+          <label class="form-row__label" for="apiBaseUrl">地址</label>
+          <div class="form-row__control">
+            <input type="url" id="apiBaseUrl" class="form-input" placeholder="https://api.openai.com/v1" spellcheck="false">
+            <div class="preset-chips">
               <button type="button" class="preset-btn" data-url="https://api.openai.com/v1">OpenAI</button>
               <button type="button" class="preset-btn" data-url="https://api.siliconflow.cn/v1">SiliconFlow</button>
               <button type="button" class="preset-btn" data-url="https://api.deepseek.com/v1">DeepSeek</button>
             </div>
           </div>
-          <div class="form-group">
-            <label for="model">模型</label>
-            <select id="model">
+        </div>
+        <div class="form-row">
+          <label class="form-row__label" for="model">模型</label>
+          <div class="form-row__control">
+            <select id="model" class="form-select">
               <optgroup label="OpenAI">
                 <option value="gpt-4o-mini" selected>GPT-4o-mini</option>
                 <option value="gpt-4o">GPT-4o</option>
@@ -105,130 +146,171 @@
               </optgroup>
             </select>
           </div>
-          <div class="form-group" id="customModelGroup" hidden>
-            <label for="customModel">自定义模型名称</label>
-            <input type="text" id="customModel" placeholder="gpt-4-vision-preview" spellcheck="false">
+        </div>
+        <div class="form-row" id="customModelGroup" hidden>
+          <label class="form-row__label" for="customModel">自定义模型名</label>
+          <div class="form-row__control">
+            <input type="text" id="customModel" class="form-input" placeholder="gpt-4-vision-preview" spellcheck="false">
           </div>
-          <div class="form-inline">
-            <label class="checkbox-label">
-              <input type="checkbox" id="disableThinking">
-              <span>关闭思考模式</span>
-            </label>
-            <button id="testBtn" class="btn btn-outline">测试连接</button>
-          </div>
-        </section>
+        </div>
+        <div class="form-row form-row--inline">
+          <label class="checkbox-label">
+            <input type="checkbox" id="disableThinking">
+            <span>关闭思考模式</span>
+          </label>
+          <button id="testBtn" class="btn btn-outline">测试连接</button>
+        </div>
+      </section>
 
-        <section class="section" id="imageApiSection">
-          <h2 class="section-title">图片翻译模型 <span class="hint" style="font-size:12px;font-weight:normal;">（用于扫描件 PDF / 图片 OCR 翻译）</span></h2>
-          <div class="form-group">
-            <label for="imageApiKey">图片翻译 API 密钥</label>
-            <input type="password" id="imageApiKey" placeholder="sk-..." autocomplete="off" spellcheck="false">
-            <p class="hint">独立于文本翻译模型，可配置不同供应商。留空则图片翻译功能不可用。</p>
-          </div>
-          <div class="form-group">
-            <label for="imageApiBaseUrl">图片翻译 API 地址</label>
-            <input type="url" id="imageApiBaseUrl" placeholder="https://api.moonshot.ai/v1" spellcheck="false">
-            <div class="preset-row">
-              <button type="button" class="preset-btn" data-target="imageApiBaseUrl" data-url="https://api.moonshot.ai/v1">Moonshot</button>
-              <button type="button" class="preset-btn" data-target="imageApiBaseUrl" data-url="https://api.minimax.io/v1">MiniMax</button>
-              <button type="button" class="preset-btn" data-target="imageApiBaseUrl" data-url="https://dashscope.aliyuncs.com/compatible-mode/v1">Qwen</button>
-              <button type="button" class="preset-btn" data-target="imageApiBaseUrl" data-url="https://api.siliconflow.cn/v1">SiliconFlow</button>
-            </div>
-          </div>
-          <div class="form-group">
-            <label for="imageModel">图片翻译模型</label>
-            <select id="imageModel">
-              <optgroup label="Moonshot (Kimi)">
-                <option value="kimi-k2.6">Kimi K2.6</option>
-              </optgroup>
-              <optgroup label="MiniMax">
-                <option value="MiniMax-M3">MiniMax-M3</option>
-              </optgroup>
-              <optgroup label="Qwen (通义千问)">
-                <option value="qwen-vl-max">Qwen-VL-Max</option>
-                <option value="qwen3-vl-plus">Qwen3-VL-Plus</option>
-              </optgroup>
-              <optgroup label="SiliconFlow 中转">
-                <option value="Qwen/Qwen3-VL-235B-A22B-Instruct">Qwen3-VL-235B</option>
-                <option value="Qwen/Qwen3-VL-30B-A3B-Instruct">Qwen3-VL-30B-A3B</option>
-                <option value="moonshotai/Kimi-K2.6">Kimi-K2.6</option>
-              </optgroup>
-              <optgroup label="其他">
-                <option value="custom">自定义模型</option>
-              </optgroup>
-            </select>
-          </div>
-          <div class="form-group" id="imageCustomModelGroup" hidden>
-            <label for="imageCustomModel">自定义图片模型名称</label>
-            <input type="text" id="imageCustomModel" placeholder="kimi-k2.6" spellcheck="false">
-          </div>
-          <div class="form-group">
-            <label for="imageSystemPrompt">图片翻译 System Prompt</label>
-            <textarea id="imageSystemPrompt" rows="3" placeholder="自定义 OCR + 翻译提示词"></textarea>
-          </div>
-        </section>
+      <hr class="section-divider">
 
-        <section class="section">
-          <h2 class="section-title">界面设置</h2>
-          <div class="settings-grid">
-            <div class="form-group">
-              <label for="fontSize">字体大小 <span class="range-label" id="fontSizeValue">14px</span></label>
-              <input type="range" id="fontSize" min="10" max="28" step="1" value="14">
+      <!-- ==================== 图片翻译 ==================== -->
+      <details class="section section--collapsible">
+        <summary class="section__title section__title--summary">图片翻译</summary>
+        <div class="section__body">
+          <p class="hint">独立于文本翻译模型，可配置不同供应商。留空则图片翻译功能不可用。</p>
+          <div class="form-row">
+            <label class="form-row__label" for="imageApiKey">密钥</label>
+            <div class="form-row__control">
+              <input type="password" id="imageApiKey" class="form-input" placeholder="sk-..." autocomplete="off" spellcheck="false">
             </div>
-            <div class="form-group">
-              <label for="popupWidth">弹窗宽度 <span class="range-label" id="popupWidthValue">280px</span></label>
-              <input type="range" id="popupWidth" min="200" max="800" step="20" value="280">
-            </div>
-            <div class="form-group">
-              <label for="popupHeight">弹窗高度 <span class="range-label" id="popupHeightValue">0px</span></label>
-              <input type="range" id="popupHeight" min="0" max="600" step="20" value="0">
-            </div>
-            <div class="form-group">
-              <label for="popupBorderWidth">边框宽度 <span class="range-label" id="popupBorderWidthValue">2px</span></label>
-              <input type="range" id="popupBorderWidth" min="1" max="8" step="1" value="2">
-            </div>
-            <div class="form-group">
-              <label for="popupBorderColor">边框颜色</label>
-              <div class="color-wrap">
-                <input type="color" id="popupBorderColor" value="#1a365d">
-                <span class="color-hex" id="popupBorderColorValue">#1A365D</span>
+          </div>
+          <div class="form-row">
+            <label class="form-row__label" for="imageApiBaseUrl">地址</label>
+            <div class="form-row__control">
+              <input type="url" id="imageApiBaseUrl" class="form-input" placeholder="https://api.moonshot.ai/v1" spellcheck="false">
+              <div class="preset-chips">
+                <button type="button" class="preset-btn" data-target="imageApiBaseUrl" data-url="https://api.moonshot.ai/v1">Moonshot</button>
+                <button type="button" class="preset-btn" data-target="imageApiBaseUrl" data-url="https://api.minimax.io/v1">MiniMax</button>
+                <button type="button" class="preset-btn" data-target="imageApiBaseUrl" data-url="https://dashscope.aliyuncs.com/compatible-mode/v1">Qwen</button>
+                <button type="button" class="preset-btn" data-target="imageApiBaseUrl" data-url="https://api.siliconflow.cn/v1">SiliconFlow</button>
               </div>
             </div>
           </div>
-          <div class="form-group">
-            <label class="checkbox-label">
-              <input type="checkbox" id="showPageTranslateFab">
-              <span>显示翻译悬浮按钮</span>
-            </label>
+          <div class="form-row">
+            <label class="form-row__label" for="imageModel">模型</label>
+            <div class="form-row__control">
+              <select id="imageModel" class="form-select">
+                <optgroup label="Moonshot (Kimi)">
+                  <option value="kimi-k2.6">Kimi K2.6</option>
+                </optgroup>
+                <optgroup label="MiniMax">
+                  <option value="MiniMax-M3">MiniMax-M3</option>
+                </optgroup>
+                <optgroup label="Qwen (通义千问)">
+                  <option value="qwen-vl-max">Qwen-VL-Max</option>
+                  <option value="qwen3-vl-plus">Qwen3-VL-Plus</option>
+                </optgroup>
+                <optgroup label="SiliconFlow 中转">
+                  <option value="Qwen/Qwen3-VL-235B-A22B-Instruct">Qwen3-VL-235B</option>
+                  <option value="Qwen/Qwen3-VL-30B-A3B-Instruct">Qwen3-VL-30B-A3B</option>
+                  <option value="moonshotai/Kimi-K2.6">Kimi-K2.6</option>
+                </optgroup>
+                <optgroup label="其他">
+                  <option value="custom">自定义模型</option>
+                </optgroup>
+              </select>
+            </div>
           </div>
-          <div class="form-group">
-            <label class="checkbox-label">
-              <input type="checkbox" id="autoInterceptPdf">
-              <span>自动用 PDF 翻译器打开 PDF 文档</span>
-            </label>
-            <p class="hint">拖拽或打开本地 PDF 时，需要先在 chrome://extensions 中为本扩展开启“允许访问文件网址”权限。</p>
+          <div class="form-row" id="imageCustomModelGroup" hidden>
+            <label class="form-row__label" for="imageCustomModel">自定义模型名</label>
+            <div class="form-row__control">
+              <input type="text" id="imageCustomModel" class="form-input" placeholder="kimi-k2.6" spellcheck="false">
+            </div>
           </div>
-          <button id="clearFabCacheBtn" class="btn btn-ghost btn-sm">清除选区翻译缓存</button>
-        </section>
-      </div>
+          <div class="form-row">
+            <label class="form-row__label" for="imageSystemPrompt">System Prompt</label>
+            <div class="form-row__control">
+              <textarea id="imageSystemPrompt" class="form-textarea" rows="3" placeholder="自定义 OCR + 翻译提示词"></textarea>
+            </div>
+          </div>
+        </div>
+      </details>
 
-      <section class="section section-full">
-        <h2 class="section-title">快捷键</h2>
-        <div class="shortcut-list">
-          <div class="shortcut-item">
-            <kbd>Alt+Shift+T</kbd>
-            <span>进入选区翻译</span>
+      <hr class="section-divider">
+
+      <!-- ==================== 界面 ==================== -->
+      <section class="section">
+        <h2 class="section__title">界面</h2>
+        <div class="form-row">
+          <label class="form-row__label" for="fontSize">字体大小</label>
+          <div class="form-row__control">
+            <div class="range-wrap">
+              <input type="range" id="fontSize" min="10" max="28" step="1" value="14">
+              <span class="range-value" id="fontSizeValue">14px</span>
+            </div>
           </div>
-          <div class="shortcut-item">
-            <kbd>Esc</kbd>
-            <span>关闭翻译窗口</span>
+        </div>
+        <div class="form-row">
+          <label class="form-row__label" for="popupWidth">弹窗宽度</label>
+          <div class="form-row__control">
+            <div class="range-wrap">
+              <input type="range" id="popupWidth" min="200" max="800" step="20" value="280">
+              <span class="range-value" id="popupWidthValue">280px</span>
+            </div>
           </div>
+        </div>
+        <div class="form-row">
+          <label class="form-row__label" for="popupHeight">弹窗高度</label>
+          <div class="form-row__control">
+            <div class="range-wrap">
+              <input type="range" id="popupHeight" min="0" max="600" step="20" value="0">
+              <span class="range-value" id="popupHeightValue">0px</span>
+            </div>
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="form-row__label" for="popupBorderWidth">边框宽度</label>
+          <div class="form-row__control">
+            <div class="range-wrap">
+              <input type="range" id="popupBorderWidth" min="1" max="8" step="1" value="2">
+              <span class="range-value" id="popupBorderWidthValue">2px</span>
+            </div>
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="form-row__label" for="popupBorderColor">边框颜色</label>
+          <div class="form-row__control">
+            <div class="color-wrap">
+              <input type="color" id="popupBorderColor" value="#1a365d">
+              <span class="color-hex" id="popupBorderColorValue">#1A365D</span>
+            </div>
+          </div>
+        </div>
+        <div class="form-row form-row--checkbox">
+          <label class="checkbox-label">
+            <input type="checkbox" id="showPageTranslateFab">
+            <span>显示翻译悬浮按钮</span>
+          </label>
+        </div>
+        <div class="form-row form-row--checkbox">
+          <label class="checkbox-label">
+            <input type="checkbox" id="autoInterceptPdf">
+            <span>自动用 PDF 翻译器打开 PDF 文档</span>
+          </label>
+          <p class="hint">需先在 chrome://extensions 中为本扩展开启"允许访问文件网址"权限</p>
+        </div>
+        <button id="clearFabCacheBtn" class="btn btn-ghost btn-sm">清除选区翻译缓存</button>
+      </section>
+
+      <hr class="section-divider">
+
+      <!-- ==================== 快捷键 ==================== -->
+      <section class="section">
+        <h2 class="section__title">快捷键</h2>
+        <div class="shortcut-row">
+          <kbd>Alt+Shift+T</kbd>
+          <span>进入选区翻译</span>
+        </div>
+        <div class="shortcut-row">
+          <kbd>Esc</kbd>
+          <span>关闭翻译窗口</span>
         </div>
         <p class="hint">可在 <a href="chrome://extensions/shortcuts" target="_blank">Chrome 扩展快捷键设置</a> 中自定义</p>
       </section>
     </main>
 
-    <footer class="card-footer">
+    <footer class="footer">
       <button id="resetBtn" class="btn btn-ghost">重置默认</button>
       <button id="saveBtn" class="btn btn-primary">保存设置</button>
     </footer>
