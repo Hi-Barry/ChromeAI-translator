@@ -14,7 +14,7 @@ on:
 
 env:
   EXTENSION_ID: occjdmfnginfhpnojdjkjaiakfakonkk
-
+  PUBLISHER_ID: 92c294e4-3f02-48c5-b475-d772025d5901
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -41,7 +41,8 @@ jobs:
         run: |
           npx chrome-webstore-upload-cli@latest upload \
             --source "${{ steps.version.outputs.archive }}" \
-            --extension-id $EXTENSION_ID
+            --extension-id $EXTENSION_ID \
+            --publisher-id $PUBLISHER_ID
         env:
           CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
           CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
@@ -51,7 +52,8 @@ jobs:
         if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish == 'true') }}
         run: |
           npx chrome-webstore-upload-cli@latest publish \
-            --extension-id $EXTENSION_ID
+            --extension-id $EXTENSION_ID \
+            --publisher-id $PUBLISHER_ID
         env:
           CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
           CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
