@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AI翻译助手",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "支持 Chrome 内置离线 AI 翻译和 OpenAI 兼容大语言模型翻译",
   "icons": {
     "16": "icons/icon-16.png",
@@ -24,15 +24,29 @@
   ],
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "js": ["config.js", "content.js"],
-      "css": ["translator-popup.css"],
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "config.js",
+        "content.js"
+      ],
+      "css": [
+        "translator-popup.css"
+      ],
       "run_at": "document_end"
     },
     {
-      "matches": ["<all_urls>"],
-      "js": ["page-translate.js", "image-translate.js"],
-      "css": ["page-translate.css"],
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "page-translate.js",
+        "image-translate.js"
+      ],
+      "css": [
+        "page-translate.css"
+      ],
       "run_at": "document_end"
     }
   ],
@@ -46,15 +60,19 @@
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'"
   },
-  "web_accessible_resources": [{
-    "resources": [
-      "translator-popup.css",
-      "vendor/pdfjs/build/*",
-      "vendor/pdfjs/web/*",
-      "pdf-viewer.html"
-    ],
-    "matches": ["<all_urls>"]
-  }],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "translator-popup.css",
+        "vendor/pdfjs/build/*",
+        "vendor/pdfjs/web/*",
+        "pdf-viewer.html"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ],
   "commands": {
     "toggle-translation": {
       "suggested_key": {
