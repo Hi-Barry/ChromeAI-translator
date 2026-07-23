@@ -893,13 +893,36 @@ async function handleTranslation(text, tabId) {
     tabId
   });
 
-  let translation;
+  // 内置 AI 翻译需要 inject 到页面 MAIN world
+  // 侧边栏/设置页：无 tabId，无法注入
+  // PDF viewer 页：chrome-extension:// 被 CSP/权限限制，也无法注入
+  // 自动降级到远程 API（如有配置），否则继续走 LOCAL 让其抛明确错误
   if (effectiveMode === TRANSLATION_MODE.LOCAL) {
-    translation = await translateWithBuiltInAI(text, config.targetLanguage, tabId);
-  } else {
-    translation = await translateWithAPI(text, config);
+    if (!tabId) {
+      if (config.apiKey && config.apiKey.trim() !== '') {
+        console.log('[AI Translator] 无页面上下文，降级到远程 API');
+        const translation = await translateWithAPI(text, config);
+        return { translation, mode: TRANSLATION_MODE.REMOTE };
+      }
+      throw new Error('\u4FA7\u8FB9\u680F\u4E0D\u652F\u6301\u79BB\u7EBFAI\u7FFB\u8BD1\uFF0C\u8BF7\u5207\u6362\u8FDC\u7A0B\u7FFB\u8BD1\u6A21\u5F0F\u6216\u914D\u7F6EAPI\u5BC6\u94A5');
+    }
+
+    // 有 tabId：尝试内置 AI，失败时如有 API Key 则降级
+    try {
+      const translation = await translateWithBuiltInAI(text, config.targetLanguage, tabId);
+      return { translation, mode: effectiveMode };
+    } catch (err) {
+      // extension 页面权限不足时，自动降级远程 API（如有密钥）
+      if (config.apiKey && config.apiKey.trim() !== '' && err.message && err.message.indexOf('Cannot access contents') !== -1) {
+        console.log('[AI Translator] 内置 AI 无法注入扩展页面，降级到远程 API');
+        const translation = await translateWithAPI(text, config);
+        return { translation, mode: TRANSLATION_MODE.REMOTE };
+      }
+      throw err;
+    }
   }
 
+  const translation = await translateWithAPI(text, config);
   return { translation, mode: effectiveMode };
 }
 
