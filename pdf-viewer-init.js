@@ -8,6 +8,13 @@
 (function () {
   'use strict';
 
+  // 从 sessionStorage 恢复去水印设置（页面刷新后保持）
+  try {
+    if (sessionStorage.getItem('__pdfRemoveWatermark') === 'true') {
+      window.__pdfRemoveWatermark = true;
+    }
+  } catch (e) {}
+
   const STORAGE_KEY = '__pdfExtensionFileUrl';
 
   function saveFileUrl(url) {
@@ -54,13 +61,13 @@
         workerSrc: chrome.runtime.getURL('vendor/pdfjs/build/pdf.worker.polyfill.mjs'),
         sandboxBundleSrc: chrome.runtime.getURL('vendor/pdfjs/build/pdf.sandbox.polyfill.mjs'),
         wasmUrl: chrome.runtime.getURL('vendor/pdfjs/web/wasm/'),
-        // 禁止 Preferences 覆盖我们手动设置的 AppOptions，避免控制台警告
+        // CMap 和标准字体数据路径（相对于 worker 脚本的 URL）
+        cMapUrl: chrome.runtime.getURL('vendor/pdfjs/web/cmaps/'),
+        standardFontDataUrl: chrome.runtime.getURL('vendor/pdfjs/web/standard_fonts/'),
         disablePreferences: true,
-        // 清空默认打开文件，防止 run() 自动加载不存在的默认 PDF
         defaultUrl: '',
       });
     }
-
     var savedFileUrl = window.__pdfExtensionFileUrl;
     if (!savedFileUrl) return;
 
@@ -159,5 +166,41 @@
         PDFViewerApplication._documentError('pdfjs-loading-error', { message: message });
       }
     }
+
   }, { once: true });
+
+  // 通知 background 更新右键菜单标题
+  try {
+    chrome.runtime.sendMessage({
+      action: 'update-watermark-menu',
+      watermarkActive: window.__pdfRemoveWatermark === true
+    });
+  } catch (e) {}
+
+  // 监听来自 background.js 的去水印切换消息
+  chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
+    if (request.action === 'toggle-watermark') {
+      // 核对 _targetTabId（扩展页面走 runtime.sendMessage 广播）
+      if (request._targetTabId) {
+        chrome.tabs.getCurrent(function (tab) {
+          if (tab && tab.id === request._targetTabId) {
+            toggleWatermark();
+          }
+        });
+      } else {
+        toggleWatermark();
+      }
+    }
+  });
+
+  function toggleWatermark() {
+    if (window.__pdfRemoveWatermark) {
+      window.__pdfRemoveWatermark = false;
+      try { sessionStorage.removeItem('__pdfRemoveWatermark'); } catch (e) {}
+    } else {
+      window.__pdfRemoveWatermark = true;
+      try { sessionStorage.setItem('__pdfRemoveWatermark', 'true'); } catch (e) {}
+    }
+    location.reload();
+  }
 })();

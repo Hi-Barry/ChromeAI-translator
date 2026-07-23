@@ -816,23 +816,10 @@ if (window.translatorContentScriptLoaded) {
         return;
       }
 
-      // 无弹窗时：获取选区的视口坐标，用于精确定位选择图标
-      // 比 event.clientX/Y 更准：图标贴着选区右下角，而非鼠标松开位置
-      // 且在 PDF.js viewer 等 transform 场景下，getBoundingClientRect 仍是视口坐标
-      const sel = window.getSelection();
-      let iconX = event.clientX;
-      let iconY = event.clientY;
-      if (sel && sel.rangeCount > 0) {
-        const range = sel.getRangeAt(0);
-        const rect = range.getBoundingClientRect();
-        if (rect.width > 0 || rect.height > 0) {
-          // 图标定位到选区右下角偏移 12px
-          iconX = rect.right;
-          iconY = rect.bottom;
-        }
-      }
-
-      // 记录鼠标位置（备用）
+      // 使用鼠标松开时的位置（event.clientX/Y），而非选区右下角，
+      // 确保图标始终出现在鼠标旁边
+      const iconX = event.clientX;
+      const iconY = event.clientY;
       lastMouseX = event.clientX;
       lastMouseY = event.clientY;
 

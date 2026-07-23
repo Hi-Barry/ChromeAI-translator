@@ -12902,6 +12902,11 @@ class CanvasGraphics {
       this.markedContentStack.push({
         visible: this.optionalContentConfig.isVisible(properties)
       });
+    } else if (tag === "Artifact" && typeof window !== "undefined" && window.__pdfRemoveWatermark) {
+      // 用户启用了去水印：跳过所有 /Artifact 标记的内容块
+      this.markedContentStack.push({
+        visible: false
+      });
     } else {
       this.markedContentStack.push({
         visible: true

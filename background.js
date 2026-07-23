@@ -846,6 +846,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       .catch(error => sendResponse({ success: false, error: error.message }));
     return true;
   }
+
+
+  if (request.action === 'update-watermark-menu') {
+    chrome.contextMenus.update('pdf-toggle-watermark', {
+      title: request.watermarkActive ? '🔓 还原水印' : '🔒 PDF 去水印'
+    });
+  }
 });
 
 /**
@@ -964,7 +971,14 @@ function createContextMenus() {
     chrome.contextMenus.create({
       id: 'open-pdf-translator',
       title: '📄 用 PDF 翻译器打开',
-      contexts: ['page', 'link']
+      contexts: ['page', 'link'],
+      documentUrlPatterns: ['<all_urls>']
+    });
+    // PDF 去水印（仅 PDF 查看器页面生效，其他页面静默忽略）
+    chrome.contextMenus.create({
+      id: 'pdf-toggle-watermark',
+      title: '🔒 PDF 去水印',
+      contexts: ['all']
     });
   });
 }
@@ -1005,6 +1019,14 @@ chrome.contextMenus.onClicked.addListener(function (info, tab) {
     if (targetUrl) {
       openPdfViewer(targetUrl);
     }
+  }
+  if (info.menuItemId === 'pdf-toggle-watermark' && tab && tab.id) {
+    // 只在 PDF 查看器页面执行，其他页面静默忽略
+    if (!tab.url || !tab.url.includes('pdf-viewer.html')) return;
+    chrome.runtime.sendMessage({
+      action: 'toggle-watermark',
+      _targetTabId: tab.id
+    });
   }
 });
 

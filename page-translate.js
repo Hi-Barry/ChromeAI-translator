@@ -14,6 +14,7 @@
   // ==================== 常量 ====================
 
   var fabDismissed = false;
+var fabMenuHideTimer = null;
   var LOG_PREFIX = '[AI Translator][Page]';
   var MIN_TEXT_LENGTH = 2;
   // 可翻译块候选标签
@@ -562,11 +563,26 @@
     }, 5000);
   }
 
+  function scheduleFabMenuHide() {
+    cancelFabMenuHide();
+    fabMenuHideTimer = setTimeout(function () {
+      var menu = document.querySelector('.ai-fab-menu');
+      if (menu) menu.remove();
+    }, 300);
+  }
+
+  function cancelFabMenuHide() {
+    if (fabMenuHideTimer) {
+      clearTimeout(fabMenuHideTimer);
+      fabMenuHideTimer = null;
+    }
+  }
+
   // ==================== FAB ====================
 
   /**
-   * FAB 点击后弹出小菜单，让用户选「文本选区翻译」或「图片选区翻译」
-   * 菜单定位在 FAB 上方，点击外部或选项后关闭
+   * 鼠标悬停 FAB 时弹出小菜单，让用户选「文本选区翻译」或「图片选区翻译」
+   * 菜单定位在 FAB 上方，鼠标移出 FAB/菜单后约 300ms 自动关闭
    */
   function showFabMenu(fab) {
     // 移除已有菜单
@@ -583,6 +599,7 @@
     textItem.innerHTML = '<span class="ai-fab-menu-icon">🌐</span><span>文本选区翻译</span>';
     textItem.addEventListener('click', function (e) {
       e.stopPropagation();
+      cancelFabMenuHide();
       menu.remove();
       enterPickerMode();
     });
@@ -592,15 +609,20 @@
     imageItem.innerHTML = '<span class="ai-fab-menu-icon">🖼️</span><span>图片选区翻译</span>';
     imageItem.addEventListener('click', function (e) {
       e.stopPropagation();
+      cancelFabMenuHide();
       menu.remove();
-      // 通过自定义事件触发 image-translate.js 的截图选区模式
-      // （image-translate.js 与本文件在同一 content script 上下文，直接用事件最快）
       window.dispatchEvent(new CustomEvent('ai-translator:trigger-image-picker'));
     });
 
     menu.appendChild(textItem);
     menu.appendChild(imageItem);
     document.documentElement.appendChild(menu);
+
+    // 菜单 hover：防止从 FAB 移到菜单时菜单消失
+    menu.addEventListener('mouseenter', cancelFabMenuHide);
+    menu.addEventListener('mouseleave', function () {
+      scheduleFabMenuHide();
+    });
 
     // 定位到 FAB 上方
     var menuRect = menu.getBoundingClientRect();
@@ -615,9 +637,10 @@
     menu.style.left = menuLeft + 'px';
     menu.style.top = menuTop + 'px';
 
-    // 点击外部关闭菜单
+    // 点击外部关闭菜单（鼠标移出 FAB/菜单后点击外部才关闭）
     var closeHandler = function (e) {
       if (!menu.contains(e.target) && e.target !== fab) {
+        cancelFabMenuHide();
         menu.remove();
         document.removeEventListener('mousedown', closeHandler, true);
       }
@@ -643,7 +666,7 @@
     var fab = document.createElement('div');
     fab.className = 'ai-translate-fab';
     fab.textContent = '译';
-    fab.setAttribute('title', '选区翻译（拖动可移动位置）');
+    fab.setAttribute('title', '选区翻译（悬停展开菜单，拖动移动位置）');
 
     // 拖动 vs 点击判定
     var mouseDownX = 0, mouseDownY = 0, mouseDownTime = 0, isDragging = false, moved = false;
@@ -669,13 +692,9 @@
       if (!isDragging) return;
       isDragging = false;
       fab.style.cursor = '';
-      var elapsed = Date.now() - mouseDownTime;
-      if (!moved && elapsed < 300) {
-        // 视为点击：弹出小菜单让用户选「文本选区翻译」或「图片选区翻译」
-        e.stopPropagation();
-        showFabMenu(fab);
-      } else if (moved) {
-        // 保存位置
+      // 不再监听点击弹出菜单（改为 hover 触发）
+      // 仅在拖动后保存位置
+      if (moved) {
         var rect = fab.getBoundingClientRect();
         chrome.storage.sync.set({ fabPos: { x: Math.round(rect.left), y: Math.round(rect.top) } });
       }
@@ -684,6 +703,10 @@
     fab.addEventListener('mousedown', function (e) {
       if (e.button !== 0) return;
       if (e.target === closeBtn) return; // × 按钮自己处理
+      // 开始拖动时隐藏菜单
+      cancelFabMenuHide();
+      var openMenu = document.querySelector('.ai-fab-menu');
+      if (openMenu) openMenu.remove();
       mouseDownX = e.clientX;
       mouseDownY = e.clientY;
       mouseDownTime = Date.now();
@@ -692,8 +715,23 @@
       e.preventDefault();
     });
 
+
     document.addEventListener('mousemove', onMouseMove);
     document.addEventListener('mouseup', onMouseUp);
+
+    // hover 显示菜单
+    fab.addEventListener('mouseenter', function () {
+      if (isDragging) return;
+      cancelFabMenuHide();
+      // 如果已有菜单则不重复创建
+      if (document.querySelector('.ai-fab-menu')) return;
+      showFabMenu(fab);
+    });
+    fab.addEventListener('mouseleave', function () {
+      // 延迟隐藏，允许鼠标移入菜单项
+      scheduleFabMenuHide();
+    });
+
 
     // FAB 销毁时移除全局 listener，避免泄漏
     fab._cleanupListeners = function () {
