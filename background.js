@@ -897,7 +897,11 @@ async function handleTranslation(text, tabId) {
   // 侧边栏/设置页来的请求无 tabId，PDF viewer 等 extension 页面被拒绝注入
   if (effectiveMode === TRANSLATION_MODE.LOCAL) {
     if (!tabId || await tabIdIsExtensionPage(tabId)) {
-      tabId = await findInjectableTab(tabId);
+      var candidates = await findInjectableTab(tabId);
+      tabId = candidates.length > 0 ? candidates[0] : null;
+    } else {
+      // 原始 tabId 可用，仍用它
+      var candidates = [tabId];
     }
 
     if (!tabId) {
@@ -910,48 +914,59 @@ async function handleTranslation(text, tabId) {
       throw new Error('\u6CA1\u6709\u53EF\u7528\u7684\u666E\u901A\u7F51\u9875\u6765\u6267\u884C\u79BB\u7EBFAI\u7FFB\u8BD1\uFF0C\u8BF7\u6253\u5F00\u4E00\u4E2A\u7F51\u9875\u540E\u91CD\u8BD5\uFF0C\u6216\u5207\u6362\u5230\u8FDC\u7A0B\u7FFB\u8BD1\u6A21\u5F0F');
     }
 
-    try {
-      const translation = await translateWithBuiltInAI(text, config.targetLanguage, tabId);
-      return { translation, mode: effectiveMode };
-    } catch (err) {
-      if (config.apiKey && config.apiKey.trim() !== '' && err.message && err.message.indexOf('Cannot access contents') !== -1) {
-        console.log('[AI Translator] 仍无法注入，降级到远程 API');
-        const translation = await translateWithAPI(text, config);
-        return { translation, mode: TRANSLATION_MODE.REMOTE };
+    // 逐一尝试候选标签页，直到成功或全部失败
+    var lastError = null;
+    for (var i = 0; i < candidates.length; i++) {
+      var candidate = (i === 0) ? tabId : candidates[i];
+      try {
+        const translation = await translateWithBuiltInAI(text, config.targetLanguage, candidate);
+        return { translation, mode: effectiveMode };
+      } catch (err) {
+        lastError = err;
+        // 预期的注入失败：扩展页面 / 错误页，继续尝试下一个
+        if (err.message && (
+          err.message.indexOf('Cannot access contents') !== -1 ||
+          err.message.indexOf('Frame with ID 0') !== -1
+        )) {
+          console.log('[AI Translator] 标签页', candidate, '不可注入:', err.message.substring(0, 60));
+          continue;
+        }
+        // 非预期错误（API 不可用等），不再重试
+        throw err;
       }
-      throw err;
     }
-  }
 
+    // 全部候选都失败，有 Key 则降级
+    if (config.apiKey && config.apiKey.trim() !== '') {
+      console.log('[AI Translator] 无可注入标签页，降级到远程 API');
+      const translation = await translateWithAPI(text, config);
+      return { translation, mode: TRANSLATION_MODE.REMOTE };
+    }
+    throw lastError || new Error('\u6CA1\u6709\u53EF\u7528\u7684\u666E\u901A\u7F51\u9875\u6765\u6267\u884C\u79BB\u7EBFAI\u7FFB\u8BD1');
+  }
   const translation = await translateWithAPI(text, config);
   return { translation, mode: effectiveMode };
 }
-
 /**
- * 查找可用于注入 MAIN world 的普通网页标签页
- * 优先使用原始 tabId（如果是可注入页面），否则扫描所有标签页
+ * 查找可用于注入 MAIN world 的普通网页标签页列表
+ * 返回所有可用的候选 tabId 数组（按标签页 ID 排序），排除 excludeTabId
  */
-async function findInjectableTab(originalTabId) {
-  // 检查原始 tab 是否可用
-  if (originalTabId) {
-    try {
-      var tab = await chrome.tabs.get(originalTabId);
-      if (tab && tab.url && !tab.url.startsWith('chrome-extension://') && !tab.url.startsWith('chrome://')) {
-        return originalTabId;
-      }
-    } catch (e) {}
-  }
-
-  // 扫描所有标签页找第一个普通网页
+async function findInjectableTab(excludeTabId) {
   var allTabs = await chrome.tabs.query({});
+  var candidates = [];
   for (var i = 0; i < allTabs.length; i++) {
     var t = allTabs[i];
-    if (t.id && t.url && t.url.startsWith('http') && !t.url.startsWith('chrome-extension://') && !t.url.startsWith('chrome://')) {
-      console.log('[AI Translator] 找到可注入标签页', t.id, t.url.substring(0, 50));
-      return t.id;
+    if (t.id && t.id !== excludeTabId && t.url && t.url.startsWith('http') &&
+        !t.url.startsWith('chrome-extension://') && !t.url.startsWith('chrome://')) {
+      candidates.push(t.id);
     }
   }
-  return null;
+  // 按 ID 稳定排序，行为可预测
+  candidates.sort(function(a, b) { return a - b; });
+  if (candidates.length > 0) {
+    console.log('[AI Translator] 找到', candidates.length, '个可注入标签页:', candidates);
+  }
+  return candidates;
 }
 
 /**
