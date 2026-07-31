@@ -144,9 +144,14 @@ async function translateWithAPI(text, config) {
   }
 
   // 构建系统提示词
-  const finalSystemPrompt = systemPrompt.includes('目标语言') || systemPrompt.includes('target language')
+  let finalSystemPrompt = systemPrompt.includes('目标语言') || systemPrompt.includes('target language')
     ? systemPrompt
     : `${systemPrompt}\n目标语言：${targetLanguage}`;
+
+  // 强制保留段落结构：老用户 storage 里可能存着旧默认提示词，不能只靠改 DEFAULT_CONFIG
+  if (!finalSystemPrompt.includes('段落结构') && !finalSystemPrompt.includes('换行')) {
+    finalSystemPrompt += '\n保留原文的段落结构和换行。';
+  }
 
   // 检测供应商和模型能力
   const provider = detectProvider(apiBaseUrl);
@@ -550,13 +555,26 @@ function injectBuiltInTranslate(text, targetLang) {
         }
 
         // 5. 如果 create() 成功，直接翻译
+        // 内置翻译 API 会吞掉输入中的所有换行，无法保留原文段落结构。
+        // 改为逐行翻译：按 \n 切分，非空行逐行 translate()，空行原样保留，最后拼回。
         if (translator) {
-          console.log('[Built-in AI] Translator created, translating...');
-          var result = await withTimeout(
-            translator.translate(text),
-            TIMEOUTS.TRANSLATOR_EXECUTE,
-            '翻译执行超时（' + (TIMEOUTS.TRANSLATOR_EXECUTE / 1000) + '秒）'
-          );
+          console.log('[Built-in AI] Translator created, translating line by line...');
+          var lines = text.split('\n');
+          var translatedLines = [];
+          for (var i = 0; i < lines.length; i++) {
+            var line = lines[i];
+            if (line.trim() === '') {
+              translatedLines.push(line);
+              continue;
+            }
+            var lineResult = await withTimeout(
+              translator.translate(line),
+              TIMEOUTS.TRANSLATOR_EXECUTE,
+              '翻译执行超时（' + (TIMEOUTS.TRANSLATOR_EXECUTE / 1000) + '秒）'
+            );
+            translatedLines.push(lineResult);
+          }
+          var result = translatedLines.join('\n');
 
           if (!result || result.trim() === '') {
             return { error: '翻译结果为空，请重试' };

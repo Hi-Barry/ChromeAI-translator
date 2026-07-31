@@ -9,6 +9,7 @@ const dom = {
   customModelGroup: document.getElementById('customModelGroup'),
   targetLanguage: document.getElementById('targetLanguage'),
   systemPrompt: document.getElementById('systemPrompt'),
+  historyLimit: document.getElementById('historyLimit'),
   disableThinking: document.getElementById('disableThinking'),
   // 图片翻译模型
   imageApiKey: document.getElementById('imageApiKey'),
@@ -297,6 +298,7 @@ async function loadSettings() {
     dom.customModel.value = config.customModel || '';
     dom.targetLanguage.value = config.targetLanguage || DEFAULT_CONFIG.targetLanguage;
     dom.systemPrompt.value = config.systemPrompt || DEFAULT_CONFIG.systemPrompt;
+    dom.historyLimit.value = config.historyLimit !== undefined ? config.historyLimit : DEFAULT_CONFIG.historyLimit;
     dom.disableThinking.checked = config.disableThinking !== undefined ? config.disableThinking : DEFAULT_CONFIG.disableThinking;
 
     // 图片翻译模型
@@ -370,6 +372,7 @@ async function saveSettings() {
     popupBorderWidth: safeParseInt(dom.popupBorderWidth.value, DEFAULT_CONFIG.popupBorderWidth),
     showPageTranslateFab: dom.showPageTranslateFab.checked,
     autoInterceptPdf: dom.autoInterceptPdf.checked,
+    historyLimit: safeParseInt(dom.historyLimit.value, DEFAULT_CONFIG.historyLimit),
   };
 
   if (translationMode === TRANSLATION_MODE.REMOTE && !config.apiKey) {

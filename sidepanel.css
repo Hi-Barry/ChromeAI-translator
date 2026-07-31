@@ -202,6 +202,13 @@ body {
   flex: 1;
   padding-top: 12px;
 }
+.sp-history-date {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin: 8px 4px 2px;
+}
+.sp-history-date:first-child { margin-top: 0; }
 .sp-history-item {
   background: var(--surface);
   border: 1px solid var(--border);

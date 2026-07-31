@@ -26,6 +26,7 @@ var dom = {
 var MODE_MAP = { local: '\u672C\u5730AI', remote: '\u8FDC\u7A0BAPI' };
 var _resultText = '';
 var _resultMode = '';
+var _historyLimit = 300;
 
 // ==================== 视图切换 ====================
 function showView(name) {
@@ -43,7 +44,7 @@ function getHistory() {
 
 function saveHistory(h) {
   try {
-    if (h.length > 50) h = h.slice(-50);
+    if (h.length > _historyLimit) h = h.slice(-_historyLimit);
     localStorage.setItem('sidepanel_history', JSON.stringify(h));
   } catch (e) { console.warn('[SidePanel] \u4FDD\u5B58\u5386\u53F2\u5931\u8D25:', e); }
 }
@@ -54,6 +55,20 @@ function addHistory(src, tgt, mode) {
   saveHistory(h);
 }
 
+function formatDateHeader(d) {
+  if (isNaN(d.getTime())) d = new Date();
+  var now = new Date();
+  var today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  var day = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  var diffDays = Math.round((today - day) / 86400000);
+  if (diffDays === 0) return '\u4ECA\u5929';
+  if (diffDays === 1) return '\u6628\u5929';
+  if (d.getFullYear() === now.getFullYear()) {
+    return (d.getMonth() + 1) + '\u6708' + d.getDate() + '\u65E5';
+  }
+  return d.getFullYear() + '\u5E74' + (d.getMonth() + 1) + '\u6708' + d.getDate() + '\u65E5';
+}
+
 function renderHistory() {
   var h = getHistory();
   if (h.length === 0) {
@@ -61,9 +76,15 @@ function renderHistory() {
     return;
   }
   var html = '';
+  var lastHeader = null;
   for (var i = h.length - 1; i >= 0; i--) {
     var item = h[i];
     var d = new Date(item.time);
+    var header = formatDateHeader(d);
+    if (header !== lastHeader) {
+      html += '<div class="sp-history-date">' + header + '</div>';
+      lastHeader = header;
+    }
     var ts = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
     html += '<div class="sp-history-item" data-idx="' + i + '">' +
       '<div class="sp-history-source">' + esc(item.source) + '</div>' +
@@ -202,6 +223,22 @@ function handleKeydown(e) {
 // ==================== 初始化 ====================
 function init() {
   try { updateModeBadge(); } catch (e) { console.error('[SidePanel]', e); }
+
+  // 读取历史上限配置（默认 300）
+  try {
+    if (typeof window.loadConfig === 'function') {
+      window.loadConfig().then(function (config) {
+        _historyLimit = config.historyLimit || 300;
+      }).catch(function () {});
+    }
+  } catch (e) { console.error('[SidePanel]', e); }
+
+  // 设置页修改后即时同步上限
+  chrome.storage.onChanged.addListener(function (changes, area) {
+    if (area === 'sync' && changes.historyLimit) {
+      _historyLimit = changes.historyLimit.newValue || 300;
+    }
+  });
 
   showView('main');
   dom.resultArea.hidden = true;

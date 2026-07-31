@@ -33,8 +33,10 @@ const DEFAULT_CONFIG = {
   model: 'gpt-4o-mini',
   customModel: '',
   targetLanguage: 'zh-CN',
-  systemPrompt: '你是一个专业的翻译助手。请将用户提供的文本翻译成目标语言，只返回翻译结果，不要添加解释或其他内容。',
+  systemPrompt: '你是一个专业的翻译助手。请将用户提供的文本翻译成目标语言，只返回翻译结果，保留原文的段落结构和换行，不要添加解释或其他内容。',
   disableThinking: true,
+  // 侧边栏翻译历史上限（条）
+  historyLimit: 300,
 
   // ==================== 图片翻译模型配置（独立双模型）====================
   // 用于扫描件 PDF / 图片内容的 OCR + 翻译，调用多模态 LLM
