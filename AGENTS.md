@@ -242,15 +242,18 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 
 | 文件 | 行数 | 核心职责 |
 |------|------|----------|
-| `config.js` | ~260 | 唯一配置枢纽：默认值、语言映射、错误消息、超时、工具函数 |
+| `config.js` | ~250 | 唯一配置枢纽：默认值、语言映射、错误消息、工具函数（超时已迁出） |
 | `manifest.json` | 90 | MV3 清单：权限、content_scripts、background、快捷键、side_panel |
-| `background.js` | ~1250 | Service Worker：翻译路由/执行/流式、PDF 拦截、右键菜单、侧边栏 |
-| `content.js` | ~1040 | Content Script：文本选择弹窗、CSS 适配、拖动/缩放（缓存用共享模块） |
-| `page-translate.js` | ~800 | 区块翻译引擎：Picker Mode、FAB（缓存用共享模块） |
+| `background.js` | ~1000 | Service Worker：翻译路由/执行、PDF 拦截、右键菜单、侧边栏 |
+| `content.js` | ~1030 | Content Script：文本选择弹窗、CSS 适配、拖动/缩放（缓存经缓存上下文模块） |
+| `page-translate.js` | ~770 | 区块翻译引擎：Picker Mode、FAB（缓存经缓存上下文模块） |
 | `image-translate.js` | ~640 | 截图 OCR 翻译：PDF canvas/ captureVisibleTab/ 页面元素三种截图 |
 | `text-split.js` | ~90 | 共享纯逻辑：句子切分（中英文标点 + 缩写豁免）与 2000 字符阈值 |
 | `sse-parser.js` | ~70 | 共享纯逻辑：SSE 流解析（data:/[DONE]/结尾 flush） |
+| `http-request.js` | ~170 | HTTP 深模块：错误归一/超时/重试/SSE 流式读取单点实现，fetch 可注入（request seam），错误类型化 http/network/timeout/parse |
+| `cache-context.js` | ~110 | 缓存上下文模块：getCache/setCache/withCache，语言/模式经 storage 订阅单点维护（cache store seam） |
 | `translation-cache.js` | ~150 | 共享缓存模块：键 `text|targetLanguage|mode`，LRU 100 + IndexedDB v2 |
+| `builtin-ai-core.js` | ~140 | 本地 AI 纯核：TIMEOUTS/withTimeout/detectSourceLanguage/formatDiagnosticError，注入时 toString 展开（源码单份） |
 | `message-utils.js` | ~70 | 共享消息协议：`handleTabMessage` 广播核对 / `isExtensionPage` |
 | `sidepanel.js` | ~280 | 侧边栏：双视图切换、翻译调用、localStorage 历史（上限可配，按天分组） |
 | `sidepanel.html` | 57 | 侧边栏 UI：主视图（输入+结果）+ 历史视图 |
@@ -308,7 +311,9 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 ### 已知反模式与陷阱
 
 1. **MV3 禁止 ES 模块** — `export`/`import` 会直接崩溃。用 `window.*` 全局 + `importScripts()`。
-2. **`injectBuiltInTranslate` 自包含约束** — 不能引用任何外部变量或 Chrome API。
+2. **`injectBuiltInTranslate` 自包含约束** — 核函数（诊断/语言检测/超时）在 builtin-ai-core.js 单份定义，注入时 `.toString()` 展开嵌入，壳内只能引用同脚本声明的函数，不能引用任何外部变量或 Chrome API。
+3. **HTTP 请求统一走 `request()` 深模块** — 禁止在 background.js 直接写 fetch/AbortController/重试循环/`startsWith('HTTP')` 嗅探；错误已类型化（RequestError.type: http/network/timeout/parse），message 向后兼容。
+4. **缓存读写必须经缓存上下文模块** — 语言/模式键维度由模块订阅维护，不要在调用方自持状态机（会造成读写键分叉）。
 3. **PDF viewer 不支持选区/全文翻译** — PDF.js 将内容渲染为 canvas，DOM 不可选。
 4. **`getEffectiveMode()` 不验证 API Key 有效性** — 仅检查空字符串，过期 key 不会触发降级。
 5. **`splitSentences` 中文切分依赖 `text-split.js` 共享模块** — 英文缩写（Mr./U.S.）有豁免表，中文句末标点直接切；阈值 `SPLIT_THRESHOLD=2000` 内整段单请求。

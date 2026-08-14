@@ -111,6 +111,7 @@ async function request(url, headers, body, opts) {
   var lastError = null;
   for (var attempt = 0; attempt <= retries; attempt++) {
     if (attempt > 0) {
+      console.log('[AI Translator] Retry attempt ' + attempt + '/' + retries + ', waiting ' + (attempt * retryDelay) + 'ms...');
       await new Promise(function (resolve) { setTimeout(resolve, attempt * retryDelay); });
     }
 

@@ -28,89 +28,10 @@ function isValidUrl(urlString) {
 }
 
 /**
- * 使用流式请求翻译（适用于思考模型开启思考模式时，避免超时）
- * 解析 SSE (Server-Sent Events) 格式，只提取 content，忽略 reasoning_content
- */
-async function translateWithStreaming(url, headers, requestBody, maxTimeout = 120000) {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), maxTimeout);
-
-  try {
-    const streamingBody = { ...requestBody, stream: true };
-
-    console.log('[AI Translator] Streaming request:', {
-      url,
-      model: requestBody.model
-    });
-
-    const response = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(streamingBody),
-      signal: controller.signal
-    });
-
-    if (!response.ok) {
-      clearTimeout(timeoutId);
-      let errorMessage = `HTTP ${response.status}: ${response.statusText}`;
-      try {
-        const errorData = await response.json();
-        if (errorData.error) {
-          errorMessage = errorData.error.message || errorData.error.code || JSON.stringify(errorData.error);
-        } else if (errorData.message) {
-          errorMessage = errorData.message;
-        }
-      } catch (e) {
-        // 无法解析错误响应体，使用默认消息
-      }
-      throw new Error(errorMessage);
-    }
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    const chunks = [];
-    let streamDone = false;
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      chunks.push(value);
-      // 提前检测 [DONE]：服务器可能用 keep-alive 行保持连接，必须停止读取
-      // （[DONE] 恰逢 chunk 边界被切断的罕见场景由 parseSSEContent 兜底，只是少一次提前取消）
-      if (decoder.decode(value, { stream: true }).includes('data: [DONE]')) {
-        streamDone = true;
-        break;
-      }
-    }
-
-    // 主动取消读取（若服务器未正常关闭流）
-    if (streamDone) {
-      try { await reader.cancel(); } catch (e) { /* ignore */ }
-    }
-
-    // 统一解析：data: 行累积 content、忽略 reasoning_content、结尾 flush 防多字节字符截断
-    const content = parseSSEContent(chunks);
-
-    clearTimeout(timeoutId);
-
-    if (!content || content.trim() === '') {
-      throw new Error('翻译结果为空');
-    }
-
-    return content.trim();
-  } catch (error) {
-    clearTimeout(timeoutId);
-    if (error.name === 'AbortError') {
-      throw new Error(getFriendlyErrorMessage(error));
-    }
-    throw error;
-  }
-}
-
-/**
  * 调用远程 LLM API 进行翻译
  * 兼容 OpenAI API 格式及 SiliconFlow 等第三方服务
+ * 请求执行/重试/超时/SSE 流式读取/错误归一全部由 HTTP 深模块（request）负责，
+ * 本函数只做参数校验、请求组装与响应提取。
  */
 async function translateWithAPI(text, config) {
   const { apiKey, apiBaseUrl, model, customModel, targetLanguage, systemPrompt, disableThinking } = config;
@@ -183,120 +104,41 @@ async function translateWithAPI(text, config) {
     'Authorization': `Bearer ${apiKey}`
   };
 
-  // 思考模型开启思考模式时，使用流式请求避免超时
-  if (needsStreaming) {
-    // 流式路径加重试（与非流式路径对齐）：思考模型遇到瞬时网络抖动直接失败体验最差
-    const STREAM_MAX_RETRIES = 2;
-    let streamLastErr = null;
-    for (let attempt = 0; attempt <= STREAM_MAX_RETRIES; attempt++) {
-      if (attempt > 0) {
-        const delay = attempt * 1000;
-        console.log(`[AI Translator] Streaming retry attempt ${attempt}/${STREAM_MAX_RETRIES}, waiting ${delay}ms...`);
-        await new Promise(resolve => setTimeout(resolve, delay));
-      }
-      try {
-        return await translateWithStreaming(url, headers, requestBody);
-      } catch (error) {
-        streamLastErr = error;
-        // HTTP 错误（4xx/5xx）不重试，与非流式路径一致
-        if (error.message && error.message.startsWith('HTTP')) {
-          throw new Error(getFriendlyErrorMessage(error));
-        }
-        console.error(`[AI Translator] Streaming error (attempt ${attempt + 1}/${STREAM_MAX_RETRIES + 1}):`, error.message);
-      }
-    }
-    throw new Error(getFriendlyErrorMessage(streamLastErr));
-  }
+  console.log('[AI Translator] Request:', {
+    url,
+    model: actualModel,
+    textLength: text.length,
+    streaming: needsStreaming
+  });
 
-  // ==================== 非流式请求路径 ====================
-  const maxRetries = 2;
-  let lastError = null;
-  const timeout = isThinkingModel ? 60000 : 30000;
+  // 请求执行、重试、超时、SSE 流式读取、错误归一全部由 HTTP 深模块负责
+  const opts = needsStreaming
+    ? { stream: true, timeout: 120000, retries: 2 } // 思考模型：大段 reasoning_content 易超时
+    : { timeout: isThinkingModel ? 60000 : 30000, retries: 2 };
 
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    if (attempt > 0) {
-      const delay = attempt * 1000;
-      console.log(`[AI Translator] Retry attempt ${attempt}/${maxRetries}, waiting ${delay}ms...`);
-      await new Promise(resolve => setTimeout(resolve, delay));
-    }
+  let translation;
+  try {
+    const { content: data } = await request(url, headers, requestBody, opts);
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeout);
-
-    try {
-      console.log('[AI Translator] Request:', {
-        url,
-        model: actualModel,
-        textLength: text.length,
-        attempt: attempt + 1,
-        streaming: false
-      });
-
-      const response = await fetch(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(requestBody),
-        signal: controller.signal
-      });
-
-      clearTimeout(timeoutId);
-
-      const responseText = await response.text();
-      console.log('[AI Translator] Raw response:', responseText.substring(0, 200));
-
-      if (!response.ok) {
-        let errorMessage = `HTTP ${response.status}: ${response.statusText}`;
-        try {
-          const errorData = JSON.parse(responseText);
-          if (errorData.error) {
-            errorMessage = errorData.error.message || errorData.error.code || JSON.stringify(errorData.error);
-          } else if (errorData.message) {
-            errorMessage = errorData.message;
-          }
-        } catch (e) {
-          if (responseText) {
-            errorMessage = responseText.substring(0, 200);
-          }
-        }
-        throw new Error(errorMessage);
-      }
-
-      let data;
-      try {
-        data = JSON.parse(responseText);
-      } catch (e) {
-        throw new Error('无法解析API响应: ' + responseText.substring(0, 100));
-      }
-      
+    if (needsStreaming) {
+      // 流式：深模块已解析 SSE（忽略 reasoning_content，[DONE] 提前停止）
+      translation = data;
+    } else {
       if (!data.choices || !data.choices[0] || !data.choices[0].message) {
         console.error('[AI Translator] Invalid response structure:', data);
         throw new Error('API响应格式无效');
       }
-
-      const translation = data.choices[0].message.content;
-      if (!translation || translation.trim() === '') {
-        throw new Error('翻译结果为空');
-      }
-
-      return translation.trim();
-    } catch (error) {
-      clearTimeout(timeoutId);
-
-      if (error.name === 'AbortError') {
-        throw new Error(getFriendlyErrorMessage(error));
-      }
-
-      if (error.message.startsWith('HTTP')) {
-        throw new Error(getFriendlyErrorMessage(error));
-      }
-
-      lastError = error;
-      console.error(`[AI Translator] Network error (attempt ${attempt + 1}/${maxRetries + 1}):`, error.message);
+      translation = data.choices[0].message.content;
     }
-  }
 
-  console.error('[AI Translator] All retries failed:', lastError);
-  throw new Error(getFriendlyErrorMessage(lastError));
+    if (!translation || translation.trim() === '') {
+      throw new Error('翻译结果为空');
+    }
+
+    return translation.trim();
+  } catch (error) {
+    throw new Error(getFriendlyErrorMessage(error));
+  }
 }
 
 // ==================== Chrome 内置离线 AI 翻译 ====================
@@ -604,63 +446,20 @@ async function translateWithImageAPI(imageBase64, config) {
     thinking: { type: 'disabled' }
   };
 
-  // 检测供应商，对 Qwen 系列额外支持 enable_thinking（DashScope 原生参数）
-  const provider = detectProvider(imageApiBaseUrl);
-  if (provider === 'openai-compatible') {
-    // 检查是否为 DashScope（阿里云通义千问）
-    if (imageApiBaseUrl.toLowerCase().includes('dashscope')) {
-      // DashScope 已通过上面的 enable_thinking:false 覆盖
-    }
-  }
+  // enable_thinking:false 已覆盖 Qwen/DashScope/Kimi/DeepSeek/通用 thinking 参数，
+  // 无需再按供应商分支处理（原 openai-compatible/dashscope 分支为空操作，已清理）
 
   console.log('[AI Translator] Image translation request:', {
     url,
     model: actualModel,
-    provider,
     imageBase64Length: imageBase64.length,
     targetLanguage,
     thinkingDisabled: true
   });
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 60000); // 图片翻译给 60s 超时
-
+  // 请求执行、60s 超时、错误归一由 HTTP 深模块负责（图片翻译不重试）
   try {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(requestBody),
-      signal: controller.signal
-    });
-
-    clearTimeout(timeoutId);
-
-    const responseText = await response.text();
-    console.log('[AI Translator] Image translation raw response:', responseText.substring(0, 500));
-
-    if (!response.ok) {
-      let errorMessage = `HTTP ${response.status}: ${response.statusText}`;
-      try {
-        const errorData = JSON.parse(responseText);
-        if (errorData.error) {
-          errorMessage = errorData.error.message || errorData.error.code || JSON.stringify(errorData.error);
-        } else if (errorData.message) {
-          errorMessage = errorData.message;
-        }
-      } catch (e) {
-        if (responseText) {
-          errorMessage = responseText.substring(0, 200);
-        }
-      }
-      throw new Error(errorMessage);
-    }
-
-    let data;
-    try {
-      data = JSON.parse(responseText);
-    } catch (e) {
-      throw new Error('无法解析图片翻译 API 响应: ' + responseText.substring(0, 100));
-    }
+    const { content: data } = await request(url, headers, requestBody, { timeout: 60000 });
 
     if (!data.choices || !data.choices[0] || !data.choices[0].message) {
       console.error('[AI Translator] Invalid image response structure:', data);
@@ -674,8 +473,7 @@ async function translateWithImageAPI(imageBase64, config) {
 
     return translation.trim();
   } catch (error) {
-    clearTimeout(timeoutId);
-    if (error.name === 'AbortError') {
+    if (error.name === 'RequestError' && error.type === 'timeout') {
       throw new Error(getFriendlyErrorMessage(error));
     }
     throw error;
