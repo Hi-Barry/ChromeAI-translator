@@ -1,0 +1,172 @@
+/**
+ * 远程 LLM 请求组装模块 — URL/headers/请求体的唯一拼装点
+ *
+ * interface:
+ *   - buildTextRequest(config, text) → { url, headers, body, isThinkingModel, needsStreaming }
+ *     config 为文本翻译配置（含 apiKey/apiBaseUrl/model/customModel/targetLanguage/systemPrompt/disableThinking）
+ *     校验失败抛与既有一致的错误文案（密钥/模型未设置等；URL 格式校验保留在调用方）
+ *   - buildImageRequest(config, imageBase64) → { url, headers, body }
+ *     config 为图片翻译配置（imageApiKey/imageApiBaseUrl/imageModel/imageCustomModel/imageSystemPrompt/targetLanguage）
+ *
+ * 执行（重试/超时/流式读取）不在此模块——由 HTTP 深模块（request）负责。
+ * 双模式加载：浏览器 top-level var 全局，node require（module.exports）。
+ * 依赖 config.js 的 detectProvider / modelSupportsThinking（浏览器全局 / node require）。
+ */
+
+var RemoteAssembly = (function () {
+  var configModule = null;
+  if (typeof module !== 'undefined' && module.exports) {
+    configModule = require('./config.js');
+  } else {
+    configModule = globalThis;
+  }
+
+  function detectProvider(url) { return configModule.detectProvider(url); }
+  function modelSupportsThinking(name) { return configModule.modelSupportsThinking(name); }
+
+  /**
+   * 文本翻译请求组装
+   * 校验顺序与文案与既有实现一致（密钥 → 模型 → 目标语言提示词 → 思考参数）
+   */
+  function buildTextRequest(config, text) {
+    var apiKey = config.apiKey;
+    var apiBaseUrl = config.apiBaseUrl;
+    var model = config.model;
+    var customModel = config.customModel;
+    var targetLanguage = config.targetLanguage;
+    var systemPrompt = config.systemPrompt;
+    var disableThinking = config.disableThinking;
+
+    if (!apiKey) {
+      throw new Error('API密钥未设置，请在扩展设置中配置');
+    }
+
+    // 处理自定义模型：如果 model 是 'custom'，使用 customModel 的值
+    var actualModel = model === 'custom' ? customModel : model;
+    if (!actualModel) {
+      throw new Error('模型未设置，请选择模型或输入自定义模型ID');
+    }
+
+    // 构建系统提示词
+    var finalSystemPrompt = systemPrompt.includes('目标语言') || systemPrompt.includes('target language')
+      ? systemPrompt
+      : systemPrompt + '\n目标语言：' + targetLanguage;
+
+    // 强制保留段落结构：老用户 storage 里可能存着旧默认提示词，不能只靠改 DEFAULT_CONFIG
+    if (!finalSystemPrompt.includes('段落结构') && !finalSystemPrompt.includes('换行')) {
+      finalSystemPrompt += '\n保留原文的段落结构和换行。';
+    }
+
+    // 检测供应商和模型能力
+    var provider = detectProvider(apiBaseUrl);
+    var isThinkingModel = modelSupportsThinking(actualModel);
+    // 思考模型且未关闭思考模式时，模型会输出大量 reasoning_content，容易超时，需用流式请求
+    var needsStreaming = isThinkingModel && !disableThinking;
+
+    // 构建请求体（最简格式，兼容各种供应商）
+    var requestBody = {
+      model: actualModel,
+      messages: [
+        { role: 'system', content: finalSystemPrompt },
+        { role: 'user', content: text }
+      ]
+    };
+
+    // 根据供应商和模型能力添加思考模式参数
+    if (isThinkingModel) {
+      if (disableThinking) {
+        // OpenAI 兼容端点（/chat/completions）的通用字段
+        // Anthropic 的 OpenAI 兼容层也接受此字段；原生 /v1/messages 的 thinking 字段
+        // 不适用于本扩展（我们始终走 OpenAI 兼容路径），故不再尝试
+        requestBody.enable_thinking = false;
+      } else if (provider === 'siliconflow') {
+        // SiliconFlow 需要显式开启思考模式才会输出 reasoning_content
+        requestBody.enable_thinking = true;
+      }
+    }
+
+    return {
+      url: apiBaseUrl + '/chat/completions',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + apiKey
+      },
+      body: requestBody,
+      isThinkingModel: isThinkingModel,
+      needsStreaming: needsStreaming
+    };
+  }
+
+  /**
+   * 图片翻译请求组装（OpenAI Vision 格式）
+   * 校验顺序与文案与既有实现一致（密钥 → 模型 → 提示词）
+   */
+  function buildImageRequest(config, imageBase64) {
+    var imageApiKey = config.imageApiKey;
+    var imageApiBaseUrl = config.imageApiBaseUrl;
+    var imageModel = config.imageModel;
+    var imageCustomModel = config.imageCustomModel;
+    var imageSystemPrompt = config.imageSystemPrompt;
+    var targetLanguage = config.targetLanguage;
+
+    if (!imageApiKey) {
+      throw new Error('图片翻译 API 密钥未设置，请在扩展设置中配置');
+    }
+
+    // 处理自定义模型
+    var actualModel = imageModel === 'custom' ? imageCustomModel : imageModel;
+    if (!actualModel) {
+      throw new Error('图片翻译模型未设置，请选择模型或输入自定义模型 ID');
+    }
+
+    // 构建系统提示词
+    var finalSystemPrompt = imageSystemPrompt.includes('目标语言') || imageSystemPrompt.includes('target language')
+      ? imageSystemPrompt
+      : imageSystemPrompt + '\n目标语言：' + targetLanguage;
+
+    // OpenAI Vision 格式：messages 中 content 为数组，含 text + image_url
+    var requestBody = {
+      model: actualModel,
+      messages: [
+        {
+          role: 'system',
+          content: finalSystemPrompt
+        },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: '请识别图片中的文字并翻译。' },
+            { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + imageBase64 } }
+          ]
+        }
+      ],
+      max_tokens: 2000,
+      // 关闭思考模式：图片翻译不需要推理过程，关闭可大幅加速响应
+      // 兼容多供应商参数名：
+      //   - Qwen/DashScope: enable_thinking
+      //   - Kimi/Moonshot: enable_thinking (兼容)
+      //   - DeepSeek: enable_thinking
+      //   - 通用: thinking
+      enable_thinking: false,
+      thinking: { type: 'disabled' }
+    };
+
+    return {
+      url: imageApiBaseUrl + '/chat/completions',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + imageApiKey
+      },
+      body: requestBody
+    };
+  }
+
+  return {
+    buildTextRequest: buildTextRequest,
+    buildImageRequest: buildImageRequest
+  };
+})();
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { RemoteAssembly: RemoteAssembly };
+}

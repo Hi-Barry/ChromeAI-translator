@@ -26,8 +26,8 @@ var fabMenuHideTimer = null;
 
   // 翻译缓存：缓存上下文模块（键 = text|targetLanguage|mode）
   // 语言/模式由模块内部订阅 storage 统一维护，读写同源，调用方不接触键维度
-  var blockCache = CacheContext.create(chrome.storage);
-  blockCache.bind(chrome.storage);
+  var blockCache = CacheContext.create();
+  blockCache.bind(chrome.storage.sync);
 
   // ==================== DOM 工具 ====================
 

@@ -54,8 +54,8 @@ if (window.translatorContentScriptLoaded) {
     return getEffectiveMode(userConfig) || TRANSLATION_MODE.LOCAL;
   }
 
-  var popupCache = CacheContext.create(chrome.storage);
-  popupCache.bind(chrome.storage);
+  var popupCache = CacheContext.create();
+  popupCache.bind(chrome.storage.sync);
 
   // ==================== 弹窗尺寸管理 ====================
   // 弹窗宽度 & 字体大小统一使用 chrome.storage.sync 持久化

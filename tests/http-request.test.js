@@ -9,29 +9,44 @@ function encode(str) {
   return new TextEncoder().encode(str);
 }
 
-/** 构造最小 Response 形状（兼容 fetch 的 ok/status/statusText/json/text/body.getReader） */
+/** 构造最小 Response 形状（兼容 fetch 的 ok/status/statusText/json/text/body.getReader）
+ *  - body 为字符串时单 chunk 返回；为 Uint8Array[] 时按序分批返回（测试跨 chunk 场景）
+ *  - 模拟真实 fetch 的 bodyUsed 语义：text() 后 getReader() 抛 TypeError
+ */
 function mockResponse({ status = 200, statusText = 'OK', body = '', jsonBody } = {}) {
-  const reader = (function () {
-    let called = false;
-    return {
-      read: async function () {
-        if (called) return { done: true, value: undefined };
-        called = true;
-        return { done: false, value: encode(body) };
-      },
-      cancel: async function () {}
-    };
-  })();
+  const chunks = Array.isArray(body) ? body : [encode(body)];
+  let bodyUsed = false;
+  let readIndex = 0;
+  const reader = {
+    read: async function () {
+      if (bodyUsed) throw new TypeError('Already read');
+      if (readIndex >= chunks.length) return { done: true, value: undefined };
+      return { done: false, value: chunks[readIndex++] };
+    },
+    cancel: async function () {}
+  };
   return {
     ok: status >= 200 && status < 300,
     status,
     statusText,
     json: async function () {
-      return jsonBody !== undefined ? jsonBody : JSON.parse(body);
+      if (bodyUsed) throw new TypeError('Already read');
+      return jsonBody !== undefined ? jsonBody : JSON.parse(readerBodyToString());
     },
-    text: async function () { return body; },
+    text: async function () {
+      if (bodyUsed) throw new TypeError('Already read');
+      bodyUsed = true;
+      let s = '';
+      for (let i = 0; i < chunks.length; i++) s += new TextDecoder().decode(chunks[i]);
+      return s;
+    },
     body: { getReader: function () { return reader; } }
   };
+  function readerBodyToString() {
+    let s = '';
+    for (let i = 0; i < chunks.length; i++) s += new TextDecoder().decode(chunks[i]);
+    return s;
+  }
 }
 
 function fetchWith(handler) {
@@ -181,6 +196,47 @@ test('流式：无 [DONE] 也能读到末尾（flush 兜底）', async () => {
   const fetch = fetchWith(() => mockResponse({ body }));
   const result = await request('u', {}, {}, { stream: true, fetch });
   assert.equal(result.content, '完整');
+});
+
+test('流式：[DONE] 跨 chunk 边界被切断时仍提前停止（尾部缓冲检测）', async () => {
+  // chunk1 尾部含 'data: [DO'（被切断），chunk2 补 'NE]\n\n'
+  const full = STREAM_BODY;
+  const cut = full.indexOf('data: [DONE]');
+  const part1 = full.substring(0, cut);
+  const part2 = full.substring(cut);
+  const fetch = fetchWith(() => mockResponse({ body: [encode(part1), encode(part2)] }));
+  const result = await request('u', {}, {}, { stream: true, fetch });
+  assert.equal(result.content, '你好');
+});
+
+test('流式：body 已被消费（text 先行）时 getReader 抛错 → 归为 network 错误（不静默挂死）', async () => {
+  const response = mockResponse({ body: STREAM_BODY });
+  await response.text(); // 模拟调用方先消费 body
+  const fetch = fetchWith(() => response);
+  await assert.rejects(
+    request('u', {}, {}, { stream: true, fetch }),
+    (err) => err.type === 'network'
+  );
+});
+
+test('重试超时保护：第 1 次网络错误后，第 2 次尝试的超时仍生效', async () => {
+  let attempt = 0;
+  const fetch = fetchWith((i, url, init) => {
+    attempt++;
+    if (attempt === 1) throw new TypeError('Failed to fetch');
+    return new Promise((resolve, reject) => {
+      init.signal.addEventListener('abort', () => {
+        const e = new Error('The operation was aborted.');
+        e.name = 'AbortError';
+        reject(e);
+      });
+    });
+  });
+  await assert.rejects(
+    request('u', {}, {}, { timeout: 10, retries: 2, retryDelay: 0, fetch }),
+    (err) => err.type === 'timeout'
+  );
+  assert.equal(attempt, 2);
 });
 
 test('流式：非 2xx 同样归一为 http 错误', async () => {

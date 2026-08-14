@@ -251,3 +251,22 @@ if (typeof window !== 'undefined') {
   window.getEffectiveMode = getEffectiveMode;
   window.loadConfig = loadConfig;
 }
+
+// node 侧（共享纯逻辑模块测试）：remote-assembly.js 等 require 本模块时使用。
+// 注意：loadConfig 依赖 chrome.storage，node 侧不可调用（导出仅供检测类纯函数使用）。
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    TRANSLATION_MODE: TRANSLATION_MODE,
+    BUILTIN_AI_LANG_MAP: BUILTIN_AI_LANG_MAP,
+    DEFAULT_CONFIG: DEFAULT_CONFIG,
+    IMAGE_MODEL_OPTIONS: IMAGE_MODEL_OPTIONS,
+    THINKING_MODEL_PATTERNS: THINKING_MODEL_PATTERNS,
+    ERROR_MESSAGES: ERROR_MESSAGES,
+    BUILTIN_AI_ERRORS: BUILTIN_AI_ERRORS,
+    getFriendlyErrorMessage: getFriendlyErrorMessage,
+    modelSupportsThinking: modelSupportsThinking,
+    detectProvider: detectProvider,
+    mapToBuiltInAILanguage: mapToBuiltInAILanguage,
+    getEffectiveMode: getEffectiveMode
+  };
+}

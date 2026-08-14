@@ -46,7 +46,7 @@ manifest.json
  ├── 共享纯逻辑模块（双模式加载：浏览器全局 + node:test；改动后跑 `node --test`）
  │    ├── text-split.js — 句子切分与 2000 字符阈值（区块翻译切分策略）
  │    ├── sse-parser.js — SSE 流解析（background importScripts 使用）
- │    ├── translation-cache.js — 翻译缓存（键 text|targetLanguage|mode，LRU+IndexedDB v2）
+ │    ├── translation-cache.js — 翻译缓存（键 targetLanguage|mode|text，LRU+IndexedDB v2）
  │    └── message-utils.js — 消息协议（handleTabMessage 广播核对 / isExtensionPage）
  │
  ├── content.js (注入所有页) — 文本选择弹窗翻译
@@ -249,10 +249,11 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | `page-translate.js` | ~770 | 区块翻译引擎：Picker Mode、FAB（缓存经缓存上下文模块） |
 | `image-translate.js` | ~640 | 截图 OCR 翻译：PDF canvas/ captureVisibleTab/ 页面元素三种截图 |
 | `text-split.js` | ~90 | 共享纯逻辑：句子切分（中英文标点 + 缩写豁免）与 2000 字符阈值 |
+| `remote-assembly.js` | ~160 | 远程 LLM 组装模块：buildTextRequest/buildImageRequest（URL/headers/prompt/思考参数，校验文案与既有一致） |
 | `sse-parser.js` | ~70 | 共享纯逻辑：SSE 流解析（data:/[DONE]/结尾 flush） |
 | `http-request.js` | ~170 | HTTP 深模块：错误归一/超时/重试/SSE 流式读取单点实现，fetch 可注入（request seam），错误类型化 http/network/timeout/parse |
 | `cache-context.js` | ~110 | 缓存上下文模块：getCache/setCache/withCache，语言/模式经 storage 订阅单点维护（cache store seam） |
-| `translation-cache.js` | ~150 | 共享缓存模块：键 `text|targetLanguage|mode`，LRU 100 + IndexedDB v2 |
+| `translation-cache.js` | ~150 | 共享缓存模块：键 `targetLanguage|mode|text`，LRU 100 + IndexedDB v2 |
 | `builtin-ai-core.js` | ~140 | 本地 AI 纯核：TIMEOUTS/withTimeout/detectSourceLanguage/formatDiagnosticError，注入时 toString 展开（源码单份） |
 | `message-utils.js` | ~70 | 共享消息协议：`handleTabMessage` 广播核对 / `isExtensionPage` |
 | `sidepanel.js` | ~280 | 侧边栏：双视图切换、翻译调用、localStorage 历史（上限可配，按天分组） |
@@ -275,7 +276,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 
 **chrome.storage.sync**：文本翻译 `translationMode`, `apiKey`, `apiBaseUrl`, `model`, `customModel`, `targetLanguage`, `systemPrompt`, `disableThinking`；图片翻译 `imageApiKey`, `imageApiBaseUrl`, `imageModel`, `imageCustomModel`, `imageSystemPrompt`；UI 偏好 `fontSize`, `popupWidth`, `popupHeight`, `popupBorderColor`, `popupBorderWidth`；功能开关 `showPageTranslateFab`, `autoInterceptPdf`；历史 `historyLimit`
 **chrome.storage.local**：弹窗位置 `popupPos`（拖动持久化，无需跨设备同步，避开 sync 配额）
-**IndexedDB**：共享翻译缓存库 `ChromeAITranslateCache`（v2，键 `cacheKey` = `text|targetLanguage|mode`）
+**IndexedDB**：共享翻译缓存库 `ChromeAITranslateCache`（v2，键 `cacheKey` = `targetLanguage|mode|text`）
 
 `loadConfig()` 从 storage.sync 加载并合并 `DEFAULT_CONFIG`。`getEffectiveMode()` 在 REMOTE 无 API Key 时自动降级 LOCAL。
 

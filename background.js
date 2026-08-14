@@ -9,6 +9,7 @@
 // 用 chrome.runtime.getURL 获取绝对路径，避免相对路径在某些情况下加载失败
 importScripts(
   chrome.runtime.getURL('config.js'),
+  chrome.runtime.getURL('remote-assembly.js'),
   chrome.runtime.getURL('sse-parser.js'),
   chrome.runtime.getURL('http-request.js'),
   chrome.runtime.getURL('builtin-ai-core.js'),
@@ -34,93 +35,30 @@ function isValidUrl(urlString) {
  * 本函数只做参数校验、请求组装与响应提取。
  */
 async function translateWithAPI(text, config) {
-  const { apiKey, apiBaseUrl, model, customModel, targetLanguage, systemPrompt, disableThinking } = config;
-
-  if (!apiKey) {
-    throw new Error('API密钥未设置，请在扩展设置中配置');
-  }
-
-  // 验证apiBaseUrl格式
-  if (!isValidUrl(apiBaseUrl)) {
+  if (!isValidUrl(config.apiBaseUrl)) {
     throw new Error('API Base URL 格式无效');
   }
 
-  // 处理自定义模型：如果 model 是 'custom'，使用 customModel 的值
-  const actualModel = model === 'custom' ? customModel : model;
-  
-  if (!actualModel) {
-    throw new Error('模型未设置，请选择模型或输入自定义模型ID');
-  }
-
-  // 构建系统提示词
-  let finalSystemPrompt = systemPrompt.includes('目标语言') || systemPrompt.includes('target language')
-    ? systemPrompt
-    : `${systemPrompt}\n目标语言：${targetLanguage}`;
-
-  // 强制保留段落结构：老用户 storage 里可能存着旧默认提示词，不能只靠改 DEFAULT_CONFIG
-  if (!finalSystemPrompt.includes('段落结构') && !finalSystemPrompt.includes('换行')) {
-    finalSystemPrompt += '\n保留原文的段落结构和换行。';
-  }
-
-  // 检测供应商和模型能力
-  const provider = detectProvider(apiBaseUrl);
-  const isThinkingModel = modelSupportsThinking(actualModel);
-  // 思考模型且未关闭思考模式时，模型会输出大量 reasoning_content，容易超时，需用流式请求
-  const needsStreaming = isThinkingModel && !disableThinking;
-
-  // 构建请求体（最简格式，兼容各种供应商）
-  const requestBody = {
-    model: actualModel,
-    messages: [
-      {
-        role: 'system',
-        content: finalSystemPrompt
-      },
-      {
-        role: 'user',
-        content: text
-      }
-    ]
-  };
-
-  // 根据供应商和模型能力添加思考模式参数
-  if (isThinkingModel) {
-    if (disableThinking) {
-      // OpenAI 兼容端点（/chat/completions）的通用字段
-      // Anthropic 的 OpenAI 兼容层也接受此字段；原生 /v1/messages 的 thinking 字段
-      // 不适用于本扩展（我们始终走 OpenAI 兼容路径），故不再尝试
-      requestBody.enable_thinking = false;
-      console.log(`[AI Translator] Thinking mode disabled for ${actualModel} (provider: ${provider})`);
-    } else if (provider === 'siliconflow') {
-      // SiliconFlow 需要显式开启思考模式才会输出 reasoning_content
-      requestBody.enable_thinking = true;
-      console.log(`[AI Translator] Thinking mode enabled for ${actualModel} (streaming)`);
-    }
-  }
-
-  const url = `${apiBaseUrl}/chat/completions`;
-  const headers = {
-    'Content-Type': 'application/json',
-    'Authorization': `Bearer ${apiKey}`
-  };
+  // 密钥/模型校验与 URL/headers/请求体/思考参数拼装由组装模块负责（node --test 可测）
+  const assembled = RemoteAssembly.buildTextRequest(config, text);
 
   console.log('[AI Translator] Request:', {
-    url,
-    model: actualModel,
+    url: assembled.url,
+    model: assembled.body.model,
     textLength: text.length,
-    streaming: needsStreaming
+    streaming: assembled.needsStreaming
   });
 
   // 请求执行、重试、超时、SSE 流式读取、错误归一全部由 HTTP 深模块负责
-  const opts = needsStreaming
+  const opts = assembled.needsStreaming
     ? { stream: true, timeout: 120000, retries: 2 } // 思考模型：大段 reasoning_content 易超时
-    : { timeout: isThinkingModel ? 60000 : 30000, retries: 2 };
+    : { timeout: assembled.isThinkingModel ? 60000 : 30000, retries: 2 };
 
   let translation;
   try {
-    const { content: data } = await request(url, headers, requestBody, opts);
+    const { content: data } = await request(assembled.url, assembled.headers, assembled.body, opts);
 
-    if (needsStreaming) {
+    if (assembled.needsStreaming) {
       // 流式：深模块已解析 SSE（忽略 reasoning_content，[DONE] 提前停止）
       translation = data;
     } else {
@@ -392,74 +330,24 @@ function builtInTranslateMain(text, targetLang) {
  * @returns {Promise<string>} 翻译后的文本
  */
 async function translateWithImageAPI(imageBase64, config) {
-  const { imageApiKey, imageApiBaseUrl, imageModel, imageCustomModel, targetLanguage, imageSystemPrompt } = config;
-
-  if (!imageApiKey) {
-    throw new Error('图片翻译 API 密钥未设置，请在扩展设置中配置');
-  }
-
-  if (!isValidUrl(imageApiBaseUrl)) {
+  if (!isValidUrl(config.imageApiBaseUrl)) {
     throw new Error('图片翻译 API Base URL 格式无效');
   }
 
-  // 处理自定义模型
-  const actualModel = imageModel === 'custom' ? imageCustomModel : imageModel;
-  if (!actualModel) {
-    throw new Error('图片翻译模型未设置，请选择模型或输入自定义模型 ID');
-  }
-
-  // 构建系统提示词
-  const finalSystemPrompt = imageSystemPrompt.includes('目标语言') || imageSystemPrompt.includes('target language')
-    ? imageSystemPrompt
-    : `${imageSystemPrompt}\n目标语言：${targetLanguage}`;
-
-  const url = `${imageApiBaseUrl}/chat/completions`;
-  const headers = {
-    'Content-Type': 'application/json',
-    'Authorization': `Bearer ${imageApiKey}`
-  };
-
-  // OpenAI Vision 格式：messages 中 content 为数组，含 text + image_url
-  const requestBody = {
-    model: actualModel,
-    messages: [
-      {
-        role: 'system',
-        content: finalSystemPrompt
-      },
-      {
-        role: 'user',
-        content: [
-          { type: 'text', text: '请识别图片中的文字并翻译。' },
-          { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBase64}` } }
-        ]
-      }
-    ],
-    max_tokens: 2000,
-    // 关闭思考模式：图片翻译不需要推理过程，关闭可大幅加速响应
-    // 兼容多供应商参数名：
-    //   - Qwen/DashScope: enable_thinking
-    //   - Kimi/Moonshot: enable_thinking (兼容)
-    //   - DeepSeek: enable_thinking
-    //   - 通用: thinking
-    enable_thinking: false,
-    thinking: { type: 'disabled' }
-  };
-
-  // enable_thinking:false 已覆盖 Qwen/DashScope/Kimi/DeepSeek/通用 thinking 参数，
-  // 无需再按供应商分支处理（原 openai-compatible/dashscope 分支为空操作，已清理）
+  // 密钥/模型校验与 URL/headers/请求体（Vision 格式 + 关闭思考模式）拼装由组装模块负责
+  const assembled = RemoteAssembly.buildImageRequest(config, imageBase64);
 
   console.log('[AI Translator] Image translation request:', {
-    url,
-    model: actualModel,
+    url: assembled.url,
+    model: assembled.body.model,
     imageBase64Length: imageBase64.length,
-    targetLanguage,
+    targetLanguage: config.targetLanguage,
     thinkingDisabled: true
   });
 
   // 请求执行、60s 超时、错误归一由 HTTP 深模块负责（图片翻译不重试）
   try {
-    const { content: data } = await request(url, headers, requestBody, { timeout: 60000 });
+    const { content: data } = await request(assembled.url, assembled.headers, assembled.body, { timeout: 60000 });
 
     if (!data.choices || !data.choices[0] || !data.choices[0].message) {
       console.error('[AI Translator] Invalid image response structure:', data);

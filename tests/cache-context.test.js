@@ -17,7 +17,7 @@ function fakeStorage(initial) {
 
 function setup(initial) {
   const storage = fakeStorage(initial);
-  const ctx = CacheContext.create(storage);
+  const ctx = CacheContext.create();
   ctx.bind(storage);
   return { storage, ctx };
 }

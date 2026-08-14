@@ -75,13 +75,16 @@ async function readStream(response) {
   var decoder = new TextDecoder();
   var chunks = [];
   var streamDone = false;
+  // 累积尾部解码文本检测 [DONE]：[DONE] 恰逢 chunk 边界被切断时逐 chunk 检测会漏，
+  // 尾部 32 字节缓冲覆盖最长 'data: [DONE]\n\n'（14 字节）；漏检兜底由 parseSSEContent 完成
+  var tail = '';
 
   while (true) {
     var result = await reader.read();
     if (result.done) break;
     chunks.push(result.value);
-    // [DONE] 恰逢 chunk 边界被切断的罕见场景由 parseSSEContent 的结尾 flush 兜底
-    if (decoder.decode(result.value, { stream: true }).includes('data: [DONE]')) {
+    tail = (tail + decoder.decode(result.value, { stream: true })).slice(-32);
+    if (tail.includes('data: [DONE]')) {
       streamDone = true;
       break;
     }
@@ -105,15 +108,16 @@ async function request(url, headers, body, opts) {
     throw RequestError('当前环境不支持 fetch', { type: 'network' });
   }
 
-  var controller = new AbortController();
-  var timeoutId = setTimeout(function () { controller.abort(); }, timeout);
-
   var lastError = null;
   for (var attempt = 0; attempt <= retries; attempt++) {
     if (attempt > 0) {
       console.log('[AI Translator] Retry attempt ' + attempt + '/' + retries + ', waiting ' + (attempt * retryDelay) + 'ms...');
       await new Promise(function (resolve) { setTimeout(resolve, attempt * retryDelay); });
     }
+
+    // 每次尝试新建 AbortController：网络错误重试后仍需超时保护
+    var controller = new AbortController();
+    var timeoutId = setTimeout(function () { controller.abort(); }, timeout);
 
     try {
       var response = await fetchImpl(url, {
@@ -123,19 +127,22 @@ async function request(url, headers, body, opts) {
         signal: controller.signal
       });
 
-      var responseText = await response.text();
-
       if (!response.ok) {
+        // 读错误体解析（仅在错误时消费 body，不触碰流式路径）
+        var errText = await response.text();
         clearTimeout(timeoutId);
-        throw parseHttpError(response.status, response.statusText, responseText);
+        throw parseHttpError(response.status, response.statusText, errText);
       }
 
       if (opts.stream) {
+        // 流式：直接读 body（text() 会消费 body 使 getReader 失效），
         // 超时覆盖整个流式读取期间：abort 后 reader.read() 抛 AbortError → 归一为 timeout 错误
         var streamResult = await readStream(response);
         clearTimeout(timeoutId);
         return streamResult;
       }
+
+      var responseText = await response.text();
 
       var data;
       try {

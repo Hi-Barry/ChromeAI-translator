@@ -1,9 +1,9 @@
 /**
  * 缓存上下文模块 — 翻译缓存的唯一读写出口（cache store seam）
  *
- * interface: CacheContext.create(storage) → { bind, getCache, setCache, withCache }
- *   - storage：chrome.storage 形状（get 返回 Promise、onChanged.addListener），测试注入 fake — cache store seam
- *   - bind(storage)：读取初始「目标语言/翻译模式」并订阅 onChanged，内部状态单点维护
+ * interface: CacheContext.create() → { bind, getCache, setCache, withCache }
+ *   - bind(storageArea)：读取初始「目标语言/翻译模式」并订阅 onChanged（chrome.storage 的
+ *     区域对象：sync/local，有 get 方法与 onChanged；浏览器传 chrome.storage.sync，测试注入 fake）
  *   - getCache(text)：内存 LRU 快查（键 = text|targetLanguage|mode，与 set 同源，无读写分叉）
  *   - setCache(text, value)：写入 LRU + IndexedDB（fire-and-forget）
  *   - withCache(text, fetchFn)：LRU → IndexedDB → fetchFn → 回填，查询顺序单点实现
@@ -12,7 +12,7 @@
  * 模式——降级是执行细节，读写键永远同源，消除配置/响应分叉导致的缓存碎片化。
  *
  * 双模式加载：浏览器 top-level var 全局，node require（module.exports）。
- * 无 top-level chrome/DOM 依赖（chrome.storage 由调用方经 create 注入）。
+ * 无 top-level chrome/DOM 依赖（chrome.storage 由调用方经 bind 注入）。
  */
 
 var CacheContext = (function () {
@@ -24,7 +24,7 @@ var CacheContext = (function () {
     TranslationCache = globalThis.TranslationCache;
   }
 
-  function create(storage) {
+  function create() {
     var targetLanguage = '';
     var mode = '';
 
