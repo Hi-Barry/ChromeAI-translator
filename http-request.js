@@ -9,12 +9,19 @@
  *     - method：HTTP 方法（默认 'POST'；GET 时 body 忽略）
  *     - timeout：超时毫秒（默认 30000）
  *     - retries：网络错误重试次数（默认 0，第 N 次重试等待 N * retryDelay）
- *     - retryDelay：重试退避基数毫秒（默认 1000）
+ *     - rateLimitRetries：429 限流重试次数（默认 2，与网络重试独立计数）
+ *     - retryDelay：重试退避基数毫秒（默认 1000；429 无 Retry-After 时按次数递增）
  *     - stream：SSE 流式模式（默认 false）
  *     - fetch：可注入的 fetch 实现（默认 globalThis.fetch）— request seam 的测试适配器
  *   - 返回：
  *     - 非流式：{ content }，content 为解析后的 JSON 响应体
  *     - 流式：{ content }，content 为 SSE 累积文本（忽略 reasoning_content，[DONE] 提前停止）
+ *
+ * 重试语义：
+ *   - 网络错误按 retries 重试
+ *   - 429（限流）按 rateLimitRetries 重试：间隔优先取响应 Retry-After 头（秒），
+ *     无头时按次数 * retryDelay 递增；两次等待均加 ±20% 抖动，防并发批量请求
+ *     同步重试再次打满限流
  *
  * 错误类型化（name = 'RequestError'，message 向后兼容可直接展示）：
  *   - type 'http'：响应非 2xx（status 含状态码，message 提取自错误体或回落 statusText）
@@ -96,81 +103,122 @@ async function readStream(response) {
 
   return { content: parseSSEContent(chunks) };
 }
-
-async function request(url, headers, body, opts) {
-  opts = opts || {};
-  var timeout = opts.timeout || 30000;
-  var retries = opts.retries || 0;
-  var retryDelay = opts.retryDelay !== undefined ? opts.retryDelay : 1000;
-  var fetchImpl = opts.fetch || defaultFetch();
-
-  if (!fetchImpl) {
-    throw RequestError('当前环境不支持 fetch', { type: 'network' });
-  }
-
-  var lastError = null;
-  for (var attempt = 0; attempt <= retries; attempt++) {
-    if (attempt > 0) {
-      console.log('[AI Translator] Retry attempt ' + attempt + '/' + retries + ', waiting ' + (attempt * retryDelay) + 'ms...');
-      await new Promise(function (resolve) { setTimeout(resolve, attempt * retryDelay); });
-    }
-
-    // 每次尝试新建 AbortController：网络错误重试后仍需超时保护
-    var controller = new AbortController();
-    var timeoutId = setTimeout(function () { controller.abort(); }, timeout);
-
+  // 解析 429 响应的 Retry-After 头（秒），用于限流重试等待；无头返回 0
+  function parseRetryAfterMs(response) {
     try {
-      var response = await fetchImpl(url, {
-        method: opts.method || 'POST',
-        headers: headers,
-        body: JSON.stringify(body),
-        signal: controller.signal
-      });
-
-      if (!response.ok) {
-        // 读错误体解析（仅在错误时消费 body，不触碰流式路径）
-        var errText = await response.text();
-        clearTimeout(timeoutId);
-        throw parseHttpError(response.status, response.statusText, errText);
-      }
-
-      if (opts.stream) {
-        // 流式：直接读 body（text() 会消费 body 使 getReader 失效），
-        // 超时覆盖整个流式读取期间：abort 后 reader.read() 抛 AbortError → 归一为 timeout 错误
-        var streamResult = await readStream(response);
-        clearTimeout(timeoutId);
-        return streamResult;
-      }
-
-      var responseText = await response.text();
-
-      var data;
-      try {
-        data = JSON.parse(responseText);
-      } catch (e) {
-        clearTimeout(timeoutId);
-        throw RequestError('无法解析API响应: ' + responseText.substring(0, 100), { type: 'parse' });
-      }
-
-      clearTimeout(timeoutId);
-      return { content: data };
-    } catch (error) {
-      clearTimeout(timeoutId);
-
-      if (error.name === 'AbortError') {
-        throw RequestError('请求超时（' + timeout + 'ms）', { type: 'timeout' });
-      }
-      if (error.name === 'RequestError') {
-        throw error; // http / parse：结构化错误直接抛，不重试
-      }
-
-      lastError = error;
-      // 仅网络类错误重试（重试前不抛，由循环决定是否再试）
-    }
+      var value = response.headers && response.headers.get('retry-after');
+      if (!value) return 0;
+      var seconds = parseInt(value, 10);
+      if (!isNaN(seconds) && seconds >= 0) return seconds * 1000;
+    } catch (e) { /* 无 headers 或不可读：回落退避计算 */ }
+    return 0;
   }
 
-  throw RequestError(lastError ? lastError.message : '网络请求失败', { type: 'network', cause: lastError });
-}
+  /** ±20% 抖动：防并发批量请求同步重试再次打满限流 */
+  function jitter(delayMs) {
+    return Math.max(0, Math.round(delayMs * (0.8 + Math.random() * 0.4)));
+  }
+
+  async function request(url, headers, body, opts) {
+    opts = opts || {};
+    var timeout = opts.timeout || 30000;
+    var retries = opts.retries || 0;
+    var retryDelay = opts.retryDelay !== undefined ? opts.retryDelay : 1000;
+    var rateLimitRetries = opts.rateLimitRetries !== undefined ? opts.rateLimitRetries : 2;
+    var fetchImpl = opts.fetch || defaultFetch();
+
+    if (!fetchImpl) {
+      throw RequestError('当前环境不支持 fetch', { type: 'network' });
+    }
+
+    // 网络错误与 429 限流各自独立计数（429 是服务器明确要求稍后的确定性信号）
+    var networkUsed = 0;
+    var rateUsed = 0;
+    var lastRetry = null; // 'rate' | 'network'：决定下次退避基准
+    var rateDelayMs = 0;  // 最近 429 响应的 Retry-After（毫秒）
+    var lastError = null;
+
+    for (var attempt = 0; ; attempt++) {
+      if (attempt > 0) {
+        var baseDelay = lastRetry === 'rate'
+          ? (rateDelayMs > 0 ? rateDelayMs : rateUsed * retryDelay)
+          : attempt * retryDelay;
+        var delay = jitter(baseDelay);
+        console.log('[AI Translator] Retry attempt ' + attempt + ', waiting ' + delay + 'ms...');
+        await new Promise(function (resolve) { setTimeout(resolve, delay); });
+      }
+
+      // 每次尝试新建 AbortController：重试后仍需超时保护
+      var controller = new AbortController();
+      var timeoutId = setTimeout(function () { controller.abort(); }, timeout);
+
+      try {
+        var response = await fetchImpl(url, {
+          method: opts.method || 'POST',
+          headers: headers,
+          body: JSON.stringify(body),
+          signal: controller.signal
+        });
+
+        if (!response.ok) {
+          if (response.status === 429) {
+            rateDelayMs = parseRetryAfterMs(response);
+          }
+          // 读错误体解析（仅在错误时消费 body，不触碰流式路径）
+          var errText = await response.text();
+          clearTimeout(timeoutId);
+          throw parseHttpError(response.status, response.statusText, errText);
+        }
+
+        if (opts.stream) {
+          // 流式：直接读 body（text() 会消费 body 使 getReader 失效），
+          // 超时覆盖整个流式读取期间：abort 后 reader.read() 抛 AbortError → 归一为 timeout 错误
+          var streamResult = await readStream(response);
+          clearTimeout(timeoutId);
+          return streamResult;
+        }
+
+        var responseText = await response.text();
+
+        var data;
+        try {
+          data = JSON.parse(responseText);
+        } catch (e) {
+          clearTimeout(timeoutId);
+          throw RequestError('无法解析API响应: ' + responseText.substring(0, 100), { type: 'parse' });
+        }
+
+        clearTimeout(timeoutId);
+        return { content: data };
+      } catch (error) {
+        clearTimeout(timeoutId);
+
+        if (error.name === 'AbortError') {
+          throw RequestError('请求超时（' + timeout + 'ms）', { type: 'timeout' });
+        }
+
+        if (error.name === 'RequestError') {
+          // 429 限流：按 rateLimitRetries 独立重试；其他 http/parse 错误不重试
+          if (error.type === 'http' && error.status === 429 && rateUsed < rateLimitRetries) {
+            rateUsed++;
+            lastRetry = 'rate';
+            continue;
+          }
+          throw error;
+        }
+
+        // 网络错误：按 retries 重试
+        if (networkUsed < retries) {
+          networkUsed++;
+          lastRetry = 'network';
+          lastError = error;
+          continue;
+        }
+
+        throw RequestError(lastError ? lastError.message : '网络请求失败', { type: 'network', cause: lastError });
+      }
+    }
+  }
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { request: request, RequestError: RequestError };

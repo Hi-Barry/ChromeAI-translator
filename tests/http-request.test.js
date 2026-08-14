@@ -9,11 +9,11 @@ function encode(str) {
   return new TextEncoder().encode(str);
 }
 
-/** 构造最小 Response 形状（兼容 fetch 的 ok/status/statusText/json/text/body.getReader）
+/** 构造最小 Response 形状（兼容 fetch 的 ok/status/statusText/json/text/body.getReader/headers.get）
  *  - body 为字符串时单 chunk 返回；为 Uint8Array[] 时按序分批返回（测试跨 chunk 场景）
  *  - 模拟真实 fetch 的 bodyUsed 语义：text() 后 getReader() 抛 TypeError
  */
-function mockResponse({ status = 200, statusText = 'OK', body = '', jsonBody } = {}) {
+function mockResponse({ status = 200, statusText = 'OK', body = '', jsonBody, headers = {} } = {}) {
   const chunks = Array.isArray(body) ? body : [encode(body)];
   let bodyUsed = false;
   let readIndex = 0;
@@ -29,6 +29,7 @@ function mockResponse({ status = 200, statusText = 'OK', body = '', jsonBody } =
     ok: status >= 200 && status < 300,
     status,
     statusText,
+    headers: { get: (name) => (name in headers ? headers[name] : null) },
     json: async function () {
       if (bodyUsed) throw new TypeError('Already read');
       return jsonBody !== undefined ? jsonBody : JSON.parse(readerBodyToString());
@@ -137,13 +138,82 @@ test('4xx 不重试：只请求一次', async () => {
   let attempt = 0;
   const fetch = fetchWith(() => {
     attempt++;
-    return mockResponse({ status: 429, statusText: 'Too Many Requests' });
+    return mockResponse({ status: 400, statusText: 'Bad Request' });
   });
   await assert.rejects(
     request('u', {}, {}, { retries: 2, retryDelay: 0, fetch }),
     (err) => err.type === 'http'
   );
   assert.equal(attempt, 1);
+});
+
+// ==================== 429 限流重试 ====================
+
+test('429 + Retry-After 头：重试后成功', async () => {
+  let attempt = 0;
+  const fetch = fetchWith((i) => {
+    attempt++;
+    if (attempt === 1) {
+      return mockResponse({ status: 429, statusText: 'Too Many Requests', headers: { 'retry-after': '0' } });
+    }
+    return mockResponse({ body: JSON.stringify({ choices: [{ message: { content: '成功' } }] }) });
+  });
+  const result = await request('u', {}, {}, { retryDelay: 0, fetch });
+  assert.equal(result.content.choices[0].message.content, '成功');
+  assert.equal(attempt, 2);
+});
+
+test('429 无 Retry-After 头：指数退避重试（默认 2 次）后成功', async () => {
+  let attempt = 0;
+  const fetch = fetchWith((i) => {
+    attempt++;
+    if (attempt <= 2) {
+      return mockResponse({ status: 429, statusText: 'Too Many Requests' });
+    }
+    return mockResponse({ body: JSON.stringify({ choices: [{ message: { content: '成功' } }] }) });
+  });
+  const result = await request('u', {}, {}, { retryDelay: 0, fetch });
+  assert.equal(result.content.choices[0].message.content, '成功');
+  assert.equal(attempt, 3);
+});
+
+test('429 重试用尽：抛 http 429 错误', async () => {
+  let attempt = 0;
+  const fetch = fetchWith(() => {
+    attempt++;
+    return mockResponse({ status: 429, statusText: 'Too Many Requests' });
+  });
+  await assert.rejects(
+    request('u', {}, {}, { rateLimitRetries: 1, retryDelay: 0, fetch }),
+    (err) => err.type === 'http' && err.status === 429
+  );
+  assert.equal(attempt, 2);
+});
+
+test('rateLimitRetries: 0 时 429 不重试', async () => {
+  let attempt = 0;
+  const fetch = fetchWith(() => {
+    attempt++;
+    return mockResponse({ status: 429, statusText: 'Too Many Requests' });
+  });
+  await assert.rejects(
+    request('u', {}, {}, { rateLimitRetries: 0, fetch }),
+    (err) => err.type === 'http' && err.status === 429
+  );
+  assert.equal(attempt, 1);
+});
+
+test('429 与网络错误混合：各自按独立计数重试', async () => {
+  let attempt = 0;
+  const fetch = fetchWith((i) => {
+    attempt++;
+    if (attempt === 1) throw new TypeError('Failed to fetch');
+    if (attempt === 2) return mockResponse({ status: 429, statusText: 'Too Many Requests' });
+    return mockResponse({ body: JSON.stringify({ ok: true }) });
+  });
+  const result = await request('u', {}, {}, { retries: 1, retryDelay: 0, fetch });
+  assert.equal(result.content.ok, true);
+  assert.equal(attempt, 3);
 });
 
 test('超时：AbortError 归一为 timeout 错误，不重试', async () => {
