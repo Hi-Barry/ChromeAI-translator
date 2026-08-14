@@ -460,7 +460,8 @@ var fabMenuHideTimer = null;
         el.removeAttribute('data-ai-orig-mb-pri');
       }
     }
-    TranslationCache.clear();
+    // 注意：不调用 TranslationCache.clear()——还原只做 DOM 还原，
+    // 缓存保留使「还原后再次翻译」能秒出（清缓存是 options 页按钮的专属语义）
     console.log(LOG_PREFIX, 'Reverted all translations');
   }
 
@@ -767,7 +768,9 @@ var fabMenuHideTimer = null;
     }
     if (request.action === 'clear-page-translate-cache') {
       return MessageUtils.handleTabMessage(request, sender, sendResponse, function (sendResponse) {
+        // options 页「清除页面翻译缓存」按钮：DOM 还原 + 清空整个共享翻译缓存
         revertAll();
+        TranslationCache.clear();
         sendResponse({ success: true });
       });
     }
