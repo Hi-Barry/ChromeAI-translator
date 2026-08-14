@@ -117,15 +117,8 @@ const ERROR_MESSAGES = {
 // Chrome 内置 AI 翻译（TranslateKit）相关配置
 // 语言包管理页面
 const ON_DEVICE_TRANSLATION_INTERNALS = 'chrome://on-device-translation-internals/';
-
-// 超时配置（毫秒）
-const BUILTIN_AI_TIMEOUTS = {
-  DETECTOR_CREATE: 5000,      // LanguageDetector 初始化超时
-  DETECTOR_DETECT: 3000,      // 语言检测超时
-  TRANSLATOR_CREATE: 30000,   // Translator 初始化超时（首次需加载模型到内存，可能 20-30 秒）
-  TRANSLATOR_EXECUTE: 30000,  // 翻译执行超时
-  AVAILABILITY_CHECK: 5000    // availability 检查超时
-};
+// 超时配置已收敛到 builtin-ai-core.js 的 BuiltInAICore.TIMEOUTS（唯一出处，
+// 注入 MAIN world 时序列化展开；此处不再维护副本避免漂移）
 
 // Chrome 内置 AI 翻译相关错误消息
 const BUILTIN_AI_ERRORS = {
@@ -246,7 +239,6 @@ if (typeof window !== 'undefined') {
   window.TRANSLATION_MODE = TRANSLATION_MODE;
   window.BUILTIN_AI_LANG_MAP = BUILTIN_AI_LANG_MAP;
   window.ON_DEVICE_TRANSLATION_INTERNALS = ON_DEVICE_TRANSLATION_INTERNALS;
-  window.BUILTIN_AI_TIMEOUTS = BUILTIN_AI_TIMEOUTS;
   window.DEFAULT_CONFIG = DEFAULT_CONFIG;
   window.IMAGE_MODEL_OPTIONS = IMAGE_MODEL_OPTIONS;
   window.THINKING_MODEL_PATTERNS = THINKING_MODEL_PATTERNS;

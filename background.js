@@ -11,6 +11,7 @@ importScripts(
   chrome.runtime.getURL('config.js'),
   chrome.runtime.getURL('sse-parser.js'),
   chrome.runtime.getURL('http-request.js'),
+  chrome.runtime.getURL('builtin-ai-core.js'),
   chrome.runtime.getURL('message-utils.js')
 );
 
@@ -333,8 +334,7 @@ async function translateWithBuiltInAI(text, targetLanguage, tabId) {
       {
         target: { tabId },
         world: 'MAIN', // 必须在页面主世界中执行，才能访问 window.Translator
-        func: injectBuiltInTranslate,
-        args: [text, targetLang]
+        code: buildBuiltInInjection(text, targetLang)
       },
       (results) => {
         // 优先检查 chrome.runtime.lastError（注入失败：tab 不存在、被 chrome:// 拒绝等）
@@ -369,29 +369,39 @@ async function translateWithBuiltInAI(text, targetLanguage, tabId) {
 }
 
 /**
- * 注入到页面主世界执行的翻译函数
+ * 构建注入 MAIN world 的完整脚本字符串
  * 
- * 重要：此函数会被序列化后注入到页面中执行，必须完全自包含，
- * 不能引用任何外部变量、闭包或扩展 API。
+ * 重要：注入体必须完全自包含（MAIN world 无扩展上下文）。
+ * 核函数（withTimeout / detectSourceLanguage / formatDiagnosticError）与超时常量
+ * 来自 builtin-ai-core.js 共享模块（node 可测的同一份源码），注入时 .toString()
+ * 展开嵌入——源码单份、注入体自包含，消除串内重复常量。
+ */
+function buildBuiltInInjection(text, targetLang) {
+  return [
+    'var TIMEOUTS = ' + JSON.stringify(BuiltInAICore.TIMEOUTS) + ';',
+    BuiltInAICore.withTimeout.toString(),
+    BuiltInAICore.detectSourceLanguage.toString(),
+    BuiltInAICore.formatDiagnosticError.toString(),
+    '(' + builtInTranslateMain.toString() + ')(' + JSON.stringify(text) + ', ' + JSON.stringify(targetLang) + ');'
+  ].join('\n');
+}
+
+/**
+ * 注入到页面主世界执行的翻译主流程（toString 序列化后嵌入注入脚本）
  * 
  * 支持两种 API 命名空间：
  *   - window.Translator（Chrome 138+ 正式 API）
  *   - window.ai.translator（Chrome 131-137 实验阶段）
  * 
+ * 注意：此函数体内的代码会被序列化注入，只能引用同脚本内声明的函数
+ * （getTranslatorAPI / getDetectorAPI）与核函数（withTimeout / detectSourceLanguage /
+ * formatDiagnosticError，由 buildBuiltInInjection 在脚本顶部展开）。
+ * 
  * @param {string} text - 要翻译的文本
  * @param {string} targetLang - BCP 47 目标语言码（如 'zh', 'en'）
  * @returns {{translation?: string, error?: string}}
  */
-function injectBuiltInTranslate(text, targetLang) {
-  // 内置超时常量（自包含，不依赖 config.js 的导出）
-  var TIMEOUTS = {
-    DETECTOR_CREATE: 5000,       // LanguageDetector 初始化超时
-    DETECTOR_DETECT: 3000,       // 语言检测超时
-    TRANSLATOR_CREATE: 30000,    // Translator 初始化超时
-    TRANSLATOR_EXECUTE: 30000,   // 翻译执行超时
-    AVAILABILITY_CHECK: 5000     // availability 检查超时
-  };
-
+function builtInTranslateMain(text, targetLang) {
   // 获取 Translator API（兼容新旧命名空间）
   function getTranslatorAPI() {
     if (typeof window.Translator !== 'undefined' && typeof window.Translator.create === 'function') {
@@ -414,94 +424,6 @@ function injectBuiltInTranslate(text, targetLang) {
     return null;
   }
 
-  // 带超时的 Promise 包装
-  function withTimeout(promise, ms, errorMessage) {
-    return Promise.race([
-      promise,
-      new Promise(function (_, reject) {
-        setTimeout(function () { reject(new Error(errorMessage)); }, ms);
-      })
-    ]);
-  }
-
-  /**
-   * 检测源语言。优先用 LanguageDetector，失败回退 'en'。
-   * 'en' 兜底原因：用户翻译场景中英文最常见，且 en→X 是支持最全的语言对。
-   * @returns {Promise<{sourceLang: string, detected: boolean, error?: string}>}
-   */
-  async function detectSourceLanguage() {
-    var DetectorAPI = getDetectorAPI();
-    if (!DetectorAPI) {
-      // 旧版 Chrome 无 LanguageDetector，回退 'en'
-      return { sourceLang: 'en', detected: false };
-    }
-    try {
-      var detector = await withTimeout(
-        DetectorAPI.create(),
-        TIMEOUTS.DETECTOR_CREATE,
-        '语言检测器初始化超时'
-      );
-      var results = await withTimeout(
-        detector.detect(text),
-        TIMEOUTS.DETECTOR_DETECT,
-        '语言检测超时'
-      );
-      // results 是 [{detectedLanguage, confidence}] 数组，取置信度最高项
-      if (results && results.length > 0 && results[0].detectedLanguage) {
-        return { sourceLang: results[0].detectedLanguage, detected: true };
-      }
-      return { sourceLang: 'en', detected: false };
-    } catch (e) {
-      console.warn('[Built-in AI] Language detection failed, fallback to en:', e.message);
-      return { sourceLang: 'en', detected: false, error: e.message };
-    }
-  }
-
-  /**
-   * 格式化错误信息为人类可读的诊断报告
-   * @param {Error} err - create() 抛出的原始错误
-   * @param {string} diagnosis - availability 返回的诊断值
-   * @param {string} sourceLang - 检测到的源语言
-   * @returns {string} 格式化的错误消息
-   */
-  function formatDiagnosticError(err, diagnosis, sourceLang) {
-    var errName = err.name || 'Error';
-    var errMsg = err.message || '未知错误';
-
-    var parts = [];
-    parts.push('离线翻译失败');
-    parts.push('');
-    parts.push('【技术诊断】');
-    parts.push('  API 状态 (availability): ' + diagnosis);
-    parts.push('  源语言: ' + sourceLang + ' → 目标语言: ' + targetLang);
-    parts.push('  错误类型: ' + errName);
-    parts.push('  错误详情: ' + errMsg);
-
-    // 常见错误类型给出针对性建议
-    if (errName === 'NotAllowedError' || errMsg.indexOf('user activation') !== -1 || errMsg.indexOf('gesture') !== -1) {
-      parts.push('');
-      parts.push('【可能原因】需要用户交互授权');
-      parts.push('  请先点击页面任意位置，再选中文本进行翻译。');
-    } else if (errName === 'NotReadableError') {
-      parts.push('');
-      parts.push('【可能原因】模型文件正在下载或已损坏');
-      parts.push('  请访问 chrome://on-device-translation-internals/ 重新安装语言包。');
-    } else if (diagnosis === 'readily' || diagnosis === 'available') {
-      parts.push('');
-      parts.push('【注意】语言包显示已安装（availability=' + diagnosis + '），但初始化失败。');
-      parts.push('  这通常是因为：');
-      parts.push('  1) 模型正在加载到内存中（首次使用需 20-30 秒）');
-      parts.push('  2) 需要在页面上有用户交互操作');
-      parts.push('  请稍等片刻后重试，或访问 chrome://on-device-translation-internals/ 检查。');
-    } else if (diagnosis === 'check_failed') {
-      parts.push('');
-      parts.push('【可能原因】无法检查语言包状态，API 可能未初始化完成');
-      parts.push('  请确保已开启 chrome://flags/#translation-api 并重启浏览器。');
-    }
-
-    return parts.join('\n');
-  }
-
   return (function () {
     return (async function () {
       try {
@@ -514,7 +436,7 @@ function injectBuiltInTranslate(text, targetLang) {
         }
 
         // 2. 检测源语言（用 LanguageDetector，失败回退 'en'）
-        var detectResult = await detectSourceLanguage();
+        var detectResult = await detectSourceLanguage(text, getDetectorAPI());
         var sourceLang = detectResult.sourceLang;
         console.log('[Built-in AI] Source language: ' + sourceLang +
           (detectResult.detected ? ' (detected)' : ' (fallback)') +
@@ -607,7 +529,7 @@ function injectBuiltInTranslate(text, targetLang) {
 
         // readily / available / unknown / check_failed → 输出完整诊断报告
         return {
-          error: formatDiagnosticError(createErr, diagnosis, sourceLang)
+          error: formatDiagnosticError(createErr, diagnosis, sourceLang, targetLang)
         };
       } catch (error) {
         console.error('[Built-in AI] Translation error:', error);
