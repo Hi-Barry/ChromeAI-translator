@@ -18,11 +18,11 @@ var fabMenuHideTimer = null;
   var LOG_PREFIX = '[AI Translator][Page]';
   var MIN_TEXT_LENGTH = 2;
   // 可翻译块候选标签
-  var PICKABLE_TAGS = ['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TD', 'TH', 'BLOCKQUOTE', 'PRE', 'DIV'];
+  var PICKABLE_TAGS = ['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TD', 'TH', 'BLOCKQUOTE', 'PRE', 'DIV', 'SUMMARY'];
   // 用于 querySelectorAll 查找所有可翻译块
   var PICKABLE_SELECTOR = PICKABLE_TAGS.join(', ').toLowerCase();
-  // 排除：交互元素内部不选
-  var INTERACTIVE_SELECTOR = 'button, a[href], [role="button"], [role="tab"], summary, select, input, textarea';
+  // 排除：交互元素内部不选（summary 是折叠标题承载文本，参与翻译，不排除）
+  var INTERACTIVE_SELECTOR = 'button, a[href], [role="button"], [role="tab"], select, input, textarea';
 
   // 翻译缓存：缓存上下文模块（键 = text|targetLanguage|mode）
   // 语言/模式由模块内部订阅 storage 统一维护，读写同源，调用方不接触键维度
@@ -306,7 +306,8 @@ var fabMenuHideTimer = null;
           !node.hasAttribute('data-ai-translated') &&
           !isCodeBlock(node) &&
           node.textContent.trim().length >= MIN_TEXT_LENGTH &&
-          !node.closest('details:not([open])')) {
+          // 折叠 details 内仅 summary（折叠标题）可见可翻译，其余内容跳过
+          (!node.closest('details:not([open])') || node.closest('summary'))) {
         return node;
       }
       node = node.parentElement;
@@ -358,7 +359,9 @@ var fabMenuHideTimer = null;
       if (el.hasAttribute('data-ai-translated')) continue;
       if (el.closest('.ai-translation')) continue;
       if (el.closest(INTERACTIVE_SELECTOR)) continue;
-      if (el.closest('details:not([open])')) continue;
+      // 折叠 details 内仅 summary（折叠标题）可见可翻译，其余内容（faq-body 等）跳过；
+      // 展开后（open 属性）整棵子树正常收集
+      if (el.closest('details:not([open])') && !el.closest('summary')) continue;
       if (isCodeBlock(el)) continue;
       // 跳过非叶子（含有子可翻译块）
       if (el.querySelector(PICKABLE_SELECTOR)) continue;
