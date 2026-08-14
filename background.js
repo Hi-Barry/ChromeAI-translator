@@ -10,6 +10,7 @@
 importScripts(
   chrome.runtime.getURL('config.js'),
   chrome.runtime.getURL('sse-parser.js'),
+  chrome.runtime.getURL('http-request.js'),
   chrome.runtime.getURL('message-utils.js')
 );
 
@@ -763,6 +764,7 @@ async function translateWithImageAPI(imageBase64, config) {
 
 /**
  * 测试 API 连接（仅适用于远程 LLM 模式）
+ * 薄适配：参数校验 + 调用 HTTP 深模块，错误归一/超时由深模块负责
  */
 async function testConnection(config) {
   const { apiKey, apiBaseUrl } = config;
@@ -776,28 +778,14 @@ async function testConnection(config) {
   }
   
   const url = `${apiBaseUrl}/models`;
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 10000);
   
   try {
-    const response = await fetch(url, {
+    await request(url, { 'Authorization': `Bearer ${apiKey}` }, undefined, {
       method: 'GET',
-      headers: {
-        'Authorization': `Bearer ${apiKey}`
-      },
-      signal: controller.signal
+      timeout: 10000
     });
-    
-    clearTimeout(timeoutId);
-    
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({ error: { message: response.statusText } }));
-      throw new Error(error.error?.message || `HTTP ${response.status}`);
-    }
-    
     return { success: true, message: '连接成功' };
   } catch (error) {
-    clearTimeout(timeoutId);
     throw new Error(getFriendlyErrorMessage(error));
   }
 }
