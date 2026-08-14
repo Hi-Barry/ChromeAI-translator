@@ -102,10 +102,39 @@ var fabMenuHideTimer = null;
   // ==================== 单块翻译 ====================
 
   /**
+   * 构建可翻译文本：遍历块内子树，<code> 元素的内容用占位符（[[c0]]）替换
+   * ——混合内容块（如 <td>正文 <code>--fix</code> 更多正文</td>）整体翻译时，
+   * 代码片段保持原样不翻译；占位符在译文渲染前经 CodeFragments.restore 还原。
+   * 返回 { text, fragments }：text 为可翻译文本，fragments 为按序收集的 code 内容。
+   */
+  function buildTranslatableText(el) {
+    var fragments = [];
+    var text = '';
+    (function walk(node) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        text += node.nodeValue;
+        return;
+      }
+      if (node.tagName === 'CODE') {
+        fragments.push(node.textContent);
+        text += CodeFragments.placeholder(fragments.length - 1);
+        return;
+      }
+      for (var i = 0; i < node.childNodes.length; i++) {
+        walk(node.childNodes[i]);
+      }
+    })(el);
+    return { text: text.trim(), fragments: fragments };
+  }
+
+  /**
    * 翻译单个区块：内存 LRU → IndexedDB → API，命中即插入，否则翻译后插入并写缓存
+   * 混合内容块中的 <code> 内容以占位符形式翻译，渲染前还原为原样
    */
   async function translateSingleBlock(blockEl) {
-    var text = blockEl.textContent.trim();
+    // <code> 内容占位（保持原样不翻译）；缓存键/值均为占位符形态，还原只发生在渲染
+    var built = buildTranslatableText(blockEl);
+    var text = built.text;
     if (text.length < MIN_TEXT_LENGTH) return;
     // 代码块不翻译
     if (isCodeBlock(blockEl)) return;
@@ -121,6 +150,8 @@ var fabMenuHideTimer = null;
       var translation = await blockCache.withCache(text, function () {
         return translateWithSplitting(text);
       });
+      // 还原 <code> 占位符为原始内容
+      translation = CodeFragments.restore(translation, built.fragments);
       // insertTranslation 会把 data-ai-translated 从 'pending' 改成 'true'
       insertTranslation(blockEl, translation);
     } catch (err) {

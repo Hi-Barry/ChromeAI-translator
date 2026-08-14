@@ -256,6 +256,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | `page-translate.js` | ~770 | 区块翻译引擎：Picker Mode、FAB（缓存经缓存上下文模块） |
 | `image-translate.js` | ~640 | 截图 OCR 翻译：PDF canvas/ captureVisibleTab/ 页面元素三种截图 |
 | `text-split.js` | ~90 | 共享纯逻辑：句子切分（中英文标点 + 缩写豁免）与 2000 字符阈值 |
+| `code-fragments.js` | ~50 | 内联 `<code>` 占位符模块：翻译前占位、译文还原，混合块中代码片段保持原样 |
 | `remote-assembly.js` | ~160 | 远程 LLM 组装模块：buildTextRequest/buildImageRequest（URL/headers/prompt/思考参数，校验文案与既有一致） |
 | `sse-parser.js` | ~70 | 共享纯逻辑：SSE 流解析（data:/[DONE]/结尾 flush） |
 | `http-request.js` | ~170 | HTTP 深模块：错误归一/超时/重试/SSE 流式读取单点实现，fetch 可注入（request seam），错误类型化 http/network/timeout/parse |

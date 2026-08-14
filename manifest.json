@@ -46,6 +46,7 @@
       ],
       "js": [
         "cache-context.js",
+        "code-fragments.js",
         "page-translate.js",
         "image-translate.js"
       ],
