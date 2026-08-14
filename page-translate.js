@@ -365,6 +365,43 @@ var fabMenuHideTimer = null;
     }
   }
 
+  // ==================== 整页翻译 ====================
+
+  var pageAllTranslating = false;
+
+  /**
+   * 整页翻译：收集 document.body 下所有叶子文本块并批量翻译（并发 5）
+   * - 复用 collectLeafTextBlocks 的全部过滤（不可见/交互元素/代码块/折叠/过短/已翻译）
+   * - 就地替换原文（translateSingleBlock → insertTranslation）
+   * - 幂等：翻译进行中忽略重复触发
+   * - 结束时汇总失败块数量（429 限流重试由 HTTP 深模块负责）
+   */
+  async function translateAllPage() {
+    if (pageAllTranslating) return;
+    var blocks = collectLeafTextBlocks(document.body);
+    if (blocks.length === 0) {
+      showToast('没有可翻译的文本', 'info');
+      return;
+    }
+    pageAllTranslating = true;
+    showToast('正在翻译整页（' + blocks.length + ' 个文本块）...', 'info');
+    var failed = 0;
+    var CONCURRENCY = 5;
+    for (var i = 0; i < blocks.length; i += CONCURRENCY) {
+      var batch = blocks.slice(i, i + CONCURRENCY);
+      await Promise.allSettled(batch.map(function (b) {
+        return translateSingleBlock(b).catch(function (err) {
+          failed++;
+          console.warn(LOG_PREFIX, 'Block translation failed:', err);
+        });
+      }));
+    }
+    pageAllTranslating = false;
+    if (failed > 0) {
+      showToast(failed + ' 个文本块翻译失败，可再次触发翻译重试', 'warn');
+    }
+  }
+
   function onPickerClick(e) {
     if (!pickerActive) return;
     // 忽略 FAB 自身产生的 click（FAB 点击→mouseup→enterPickerMode→浏览器补发 click）
@@ -497,6 +534,22 @@ var fabMenuHideTimer = null;
     var fabRect = fab.getBoundingClientRect();
     var menu = document.createElement('div');
     menu.className = 'ai-fab-menu';
+
+    // 整页翻译（PDF viewer 中 canvas 渲染无 DOM 文本，不显示）
+    var isPdfViewer = location.protocol === 'chrome-extension:' &&
+                      location.pathname.toLowerCase().indexOf('pdf-viewer.html') !== -1;
+    if (!isPdfViewer) {
+      var allItem = document.createElement('div');
+      allItem.className = 'ai-fab-menu-item';
+      allItem.innerHTML = '<span class="ai-fab-menu-icon">📄</span><span>翻译整页</span>';
+      allItem.addEventListener('click', function (e) {
+        e.stopPropagation();
+        cancelFabMenuHide();
+        menu.remove();
+        translateAllPage();
+      });
+      menu.appendChild(allItem);
+    }
 
     // 两个选项
     var textItem = document.createElement('div');
@@ -690,6 +743,25 @@ var fabMenuHideTimer = null;
       // 统一消息协议：扩展页广播核对（_targetTabId）/ 普通页直投由共享模块处理
       return MessageUtils.handleTabMessage(request, sender, sendResponse, function (sendResponse) {
         enterPickerMode();
+        sendResponse({ success: true });
+      });
+    }
+    if (request.action === 'trigger-page-translate-all') {
+      // PDF viewer canvas 无 DOM 文本，整页翻译不可用（右键入口在 PDF 中点击时同样拒绝）
+      var isPdfViewer = location.protocol === 'chrome-extension:' &&
+                        location.pathname.toLowerCase().indexOf('pdf-viewer.html') !== -1;
+      return MessageUtils.handleTabMessage(request, sender, sendResponse, function (sendResponse) {
+        if (isPdfViewer) {
+          sendResponse({ success: false, error: 'PDF 查看器不支持整页翻译' });
+          return;
+        }
+        translateAllPage();
+        sendResponse({ success: true });
+      });
+    }
+    if (request.action === 'revert-page-translate') {
+      return MessageUtils.handleTabMessage(request, sender, sendResponse, function (sendResponse) {
+        revertAll();
         sendResponse({ success: true });
       });
     }

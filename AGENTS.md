@@ -89,6 +89,8 @@ manifest.json
 | `update-watermark-menu` | pdf-viewer → background | 同步「去水印」右键菜单标题 |
 | `trigger-translation` | background → content | 选中文本翻译 |
 | `trigger-page-translate` | background → page-translate | 进入选区翻译模式 |
+| `trigger-page-translate-all` | background → page-translate | 整页翻译（收集 body 全部叶子文本块批量翻译；PDF viewer 拒绝） |
+| `revert-page-translate` | background → page-translate | 移除页面全部翻译块（还原原文） |
 | `trigger-image-translate` | background → image-translate | 进入图片选区模式 |
 | `toggle-watermark` | background → pdf-viewer | 切换 PDF 去水印 |
 | `clear-page-translate-cache` | options → page-translate | 清除 FAB 缓存 |
@@ -365,11 +367,13 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | 远程 API（思考模型流式） | 120s |
 | 图片翻译 API | 60s |
 
-### 右键菜单 (5 项)
+### 右键菜单 (7 项)
 
 | ID | 菜单标题 | 行为 |
 |----|---------|------|
 | `translate-page` | 🌐 选区翻译 | → `trigger-page-translate` |
+| `translate-page-all` | 📄 翻译整页 | → `trigger-page-translate-all`（PDF viewer 中点击静默忽略） |
+| `revert-page-translate` | ↩️ 还原整页翻译 | → `revert-page-translate`（移除页面全部翻译块） |
 | `translate-selection` | 📝 翻译选中内容 | → `trigger-translation` |
 | `translate-image` | 🖼️ 图片选区翻译 | → `trigger-image-translate` |
 | `open-pdf-translator` | 📄 用 PDF 翻译器打开 | `openPdfViewer(url)` |

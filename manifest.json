@@ -90,6 +90,9 @@
         "default": "Alt+Shift+I"
       },
       "description": "进入图片选区翻译"
+    },
+    "translate-all-page": {
+      "description": "翻译整页（默认不绑定快捷键，可在 chrome://extensions/shortcuts 手动设置）"
     }
   }
 }

@@ -497,6 +497,18 @@ function createContextMenus() {
       title: '🌐 选区翻译',
       contexts: ['page']
     });
+    // 整页翻译：收集页面全部文本块批量翻译（PDF viewer 无 DOM 文本，由接收方拒绝）
+    chrome.contextMenus.create({
+      id: 'translate-page-all',
+      title: '📄 翻译整页',
+      contexts: ['page']
+    });
+    // 还原整页翻译：移除页面上全部翻译块（含区块翻译产生的）
+    chrome.contextMenus.create({
+      id: 'revert-page-translate',
+      title: '↩️ 还原整页翻译',
+      contexts: ['page']
+    });
     // 翻译选中内容：选中文本后右键直接翻译，弹出翻译弹窗
     chrome.contextMenus.create({
       id: 'translate-selection',
@@ -546,6 +558,20 @@ chrome.contextMenus.onClicked.addListener(function (info, tab) {
   if (info.menuItemId === 'translate-page' && tab && tab.id) {
     sendTabTrigger(tab, { action: 'trigger-page-translate' }).catch(function (e) {
       console.warn('[AI Translator] Failed to send trigger-page-translate:', e);
+    });
+  }
+  if (info.menuItemId === 'translate-page-all' && tab && tab.id) {
+    // PDF viewer 的 canvas 渲染无 DOM 文本，整页翻译不可用——点击静默忽略（等价隐藏入口）
+    if (tab.url && tab.url.includes('pdf-viewer.html')) return;
+    sendTabTrigger(tab, { action: 'trigger-page-translate-all' }).catch(function (e) {
+      console.warn('[AI Translator] Failed to send trigger-page-translate-all:', e);
+    });
+  }
+  if (info.menuItemId === 'revert-page-translate' && tab && tab.id) {
+    // 还原同样只对普通页生效
+    if (tab.url && tab.url.includes('pdf-viewer.html')) return;
+    sendTabTrigger(tab, { action: 'revert-page-translate' }).catch(function (e) {
+      console.warn('[AI Translator] Failed to send revert-page-translate:', e);
     });
   }
   if (info.menuItemId === 'translate-selection' && tab && tab.id) {
@@ -702,6 +728,11 @@ chrome.commands.onCommand.addListener(async (command) => {
     if (command === 'toggle-translation') {
       // 进入选区翻译模式（与右键菜单「选区翻译」一致）
       sendTabTrigger(tab, { action: 'trigger-page-translate' }).catch(function () {
+        // 页面可能没有加载 page-translate.js，静默失败
+      });
+    } else if (command === 'translate-all-page') {
+      // 整页翻译（与右键菜单「翻译整页」一致）
+      sendTabTrigger(tab, { action: 'trigger-page-translate-all' }).catch(function () {
         // 页面可能没有加载 page-translate.js，静默失败
       });
     } else if (command === 'toggle-image-translate') {
