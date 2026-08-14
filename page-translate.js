@@ -172,6 +172,11 @@ var fabMenuHideTimer = null;
     } else if (tag === 'TD' || tag === 'TH') {
       // 表格单元格内只能放块级子元素
       wrapper = document.createElement('div');
+    } else if (tag === 'SUMMARY') {
+      // details 折叠时只渲染第一个 summary 子元素——兄弟插入的译文会被折叠隐藏，
+      // 必须追加到 summary 内部（summary 内不能嵌套 summary，用 span + display:block 分行）
+      wrapper = document.createElement('span');
+      wrapper.style.display = 'block';
     } else {
       // 用与原文相同的标签（p→p, h1→h1, blockquote→blockquote 等）
       // 作为兄弟元素插入时结构合法，且继承页面天然的段落间距
@@ -183,12 +188,15 @@ var fabMenuHideTimer = null;
     wrapper.setAttribute('data-ai-is-translation', 'true');
     blockEl.setAttribute('data-ai-translated', 'true');
 
-    // 压缩原文 margin-bottom 使译文紧贴原文；取消时恢复
-    var origMarginBottom = blockEl.style.getPropertyValue('margin-bottom');
-    var origMarginPriority = blockEl.style.getPropertyPriority('margin-bottom');
-    blockEl.style.setProperty('margin-bottom', '4px', 'important');
-    blockEl.setAttribute('data-ai-orig-mb', origMarginBottom);
-    blockEl.setAttribute('data-ai-orig-mb-pri', origMarginPriority);
+    // 兄弟插入才需要压缩原文 margin-bottom 使译文紧贴原文；取消时恢复
+    // （summary 为块内追加，无此需求）
+    if (tag !== 'SUMMARY') {
+      var origMarginBottom = blockEl.style.getPropertyValue('margin-bottom');
+      var origMarginPriority = blockEl.style.getPropertyPriority('margin-bottom');
+      blockEl.style.setProperty('margin-bottom', '4px', 'important');
+      blockEl.setAttribute('data-ai-orig-mb', origMarginBottom);
+      blockEl.setAttribute('data-ai-orig-mb-pri', origMarginPriority);
+    }
 
     // 取消按钮
     var cancelBtn = document.createElement('span');
@@ -222,7 +230,9 @@ var fabMenuHideTimer = null;
     wrapper.style.letterSpacing = orig.letterSpacing;
     wrapper.style.wordSpacing = orig.wordSpacing;
 
-    if (tag === 'TD' || tag === 'TH') {
+    if (tag === 'TD' || tag === 'TH' || tag === 'SUMMARY') {
+      // 块内追加：表格单元格（只能放块级子元素）与折叠 details 的 summary
+      // （译文必须位于第一个 summary 内部才能在折叠时可见）
       blockEl.appendChild(wrapper);
     } else if (tag === 'LI') {
       blockEl.parentNode.insertBefore(wrapper, blockEl.nextSibling);
