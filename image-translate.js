@@ -353,6 +353,7 @@
     var bestCanvas = null;
     var bestIntersectArea = 0;
     var bestCanvasRect = null;
+    var bestIntersect = null;
 
     for (var i = 0; i < canvases.length; i++) {
       var canvas = canvases[i];
@@ -408,8 +409,6 @@
     ctx.drawImage(bestCanvas, srcX, srcY, srcW, srcH, 0, 0, srcW, srcH);
     return out;
   }
-
-  var bestIntersect = null; // 临时存储，captureFromPdfCanvas 内赋值
 
   /**
    * 从页面普通 canvas/img 元素截取选区
@@ -618,33 +617,11 @@
   chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
     console.log(LOG_PREFIX, 'onMessage received:', request.action, '_targetTabId:', request._targetTabId);
     if (request.action === 'trigger-image-translate') {
-      // 扩展页面广播路径：核对目标 tab
-      if (request._targetTabId !== undefined) {
-        // content script 里 getCurrent() 返回 undefined，会自动跳过该分支
-        try {
-          chrome.tabs.getCurrent(function (tab) {
-            console.log(LOG_PREFIX, 'getCurrent tab:', tab ? tab.id : 'none', 'expected:', request._targetTabId);
-            if (!tab || tab.id !== request._targetTabId) {
-              console.log(LOG_PREFIX, 'Tab mismatch, skipping');
-              sendResponse({ success: false, skipped: true });
-              return;
-            }
-            console.log(LOG_PREFIX, 'Tab matched, entering image picker mode');
-            enterImagePickerMode();
-            sendResponse({ success: true });
-          });
-        } catch (e) {
-          // 当前上下文无 tabs.getCurrent（极少见），直接放行
-          console.log(LOG_PREFIX, 'getCurrent unavailable, entering directly:', e.message);
-          enterImagePickerMode();
-          sendResponse({ success: true });
-        }
-        return true; // 异步响应
-      }
-      console.log(LOG_PREFIX, 'No _targetTabId (content script path), entering image picker mode');
-      enterImagePickerMode();
-      sendResponse({ success: true });
-      return true;
+      // 统一消息协议：扩展页广播核对（_targetTabId）/ 普通页直投由共享模块处理
+      return MessageUtils.handleTabMessage(request, sender, sendResponse, function (sendResponse) {
+        enterImagePickerMode();
+        sendResponse({ success: true });
+      });
     }
     return false;
   });

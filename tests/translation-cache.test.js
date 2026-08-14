@@ -1,0 +1,67 @@
+/**
+ * T5a - 翻译缓存模块测试
+ * 只测模块界面外部行为：键构造（语言维度）、LRU 逐出、清空语义
+ * （node 环境无 indexedDB，持久化路径自动降级，由手工验证覆盖）
+ */
+const { test } = require('node:test');
+const assert = require('node:assert');
+const { TranslationCache } = require('../translation-cache.js');
+
+test('键包含 targetLanguage 维度', () => {
+  const k1 = TranslationCache.cacheKey('hello', 'zh-CN', 'remote');
+  const k2 = TranslationCache.cacheKey('hello', 'en', 'remote');
+  assert.notStrictEqual(k1, k2);
+  assert.strictEqual(k1, 'zh-CN|remote|hello');
+});
+
+test('键包含 mode 维度', () => {
+  const k1 = TranslationCache.cacheKey('hello', 'zh-CN', 'local');
+  const k2 = TranslationCache.cacheKey('hello', 'zh-CN', 'remote');
+  assert.notStrictEqual(k1, k2);
+});
+
+test('不同语言不互相命中', () => {
+  TranslationCache.clear();
+  TranslationCache.set('hello', 'zh-CN', 'remote', '你好');
+  assert.strictEqual(TranslationCache.get('hello', 'zh-CN', 'remote'), '你好');
+  assert.strictEqual(TranslationCache.get('hello', 'en', 'remote'), undefined);
+});
+
+test('set 后可 get，重复 set 更新值', () => {
+  TranslationCache.clear();
+  TranslationCache.set('a', 'zh-CN', 'remote', '1');
+  TranslationCache.set('a', 'zh-CN', 'remote', '2');
+  assert.strictEqual(TranslationCache.get('a', 'zh-CN', 'remote'), '2');
+});
+
+test('LRU 逐出最旧键（含访问提升）', () => {
+  TranslationCache.clear();
+  // 填满缓存
+  for (let i = 0; i < TranslationCache.MAX_SIZE; i++) {
+    TranslationCache.set('t' + i, 'zh-CN', 'remote', 'v' + i);
+  }
+  // 访问 t0 提升为最近使用
+  assert.strictEqual(TranslationCache.get('t0', 'zh-CN', 'remote'), 'v0');
+  // 再插入一条 → 应逐出 t1（最久未使用），t0 保留
+  TranslationCache.set('new', 'zh-CN', 'remote', 'vnew');
+  assert.strictEqual(TranslationCache.get('t0', 'zh-CN', 'remote'), 'v0');
+  assert.strictEqual(TranslationCache.get('t1', 'zh-CN', 'remote'), undefined);
+  assert.strictEqual(TranslationCache.get('new', 'zh-CN', 'remote'), 'vnew');
+});
+
+test('clear 清空内存缓存', () => {
+  TranslationCache.set('x', 'zh-CN', 'remote', 'y');
+  TranslationCache.clear();
+  assert.strictEqual(TranslationCache.get('x', 'zh-CN', 'remote'), undefined);
+});
+
+test('未命中返回 undefined', () => {
+  TranslationCache.clear();
+  assert.strictEqual(TranslationCache.get('nope', 'zh-CN', 'remote'), undefined);
+});
+
+test('getPersisted 在无 indexedDB 环境降级为 undefined', async () => {
+  TranslationCache.clear();
+  const r = await TranslationCache.getPersisted('anything', 'zh-CN', 'remote');
+  assert.strictEqual(r, undefined);
+});

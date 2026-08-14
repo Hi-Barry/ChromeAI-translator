@@ -258,11 +258,27 @@ function init() {
     showView('main');
   });
 
+  var clearHistoryTimer = null;
   dom.btnClearHistory.addEventListener('click', function () {
-    if (confirm('\u786E\u5B9A\u6E05\u7A7A\u5168\u90E8\u7FFB\u8BD1\u5386\u53F2\u5417\uFF1F')) {
+    // 侧边栏中 window.confirm() 会被 Chrome 静默拦截，改用两次点击确认
+    if (dom.btnClearHistory.dataset.armed) {
+      if (clearHistoryTimer !== null) {
+        clearTimeout(clearHistoryTimer);
+        clearHistoryTimer = null;
+      }
+      delete dom.btnClearHistory.dataset.armed;
+      dom.btnClearHistory.textContent = '\u6E05\u7A7A';
       localStorage.removeItem('sidepanel_history');
       renderHistory();
+      return;
     }
+    dom.btnClearHistory.dataset.armed = '1';
+    dom.btnClearHistory.textContent = '\u518D\u70B9\u4E00\u6B21\u786E\u8BA4\u6E05\u7A7A';
+    clearHistoryTimer = setTimeout(function () {
+      delete dom.btnClearHistory.dataset.armed;
+      dom.btnClearHistory.textContent = '\u6E05\u7A7A';
+      clearHistoryTimer = null;
+    }, 3000);
   });
 
   dom.inputText.addEventListener('keydown', handleKeydown);

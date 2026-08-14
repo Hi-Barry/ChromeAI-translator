@@ -24,75 +24,10 @@ var fabMenuHideTimer = null;
   // 排除：交互元素内部不选
   var INTERACTIVE_SELECTOR = 'button, a[href], [role="button"], [role="tab"], summary, select, input, textarea';
 
-  // 翻译结果缓存：{原文文本 → 译文文本}
-  var translationCache = new Map();
-
-  // ==================== IndexedDB 持久化缓存 ====================
-
-  var DB_NAME = 'ChromeAITranslateCache';
-  var DB_VERSION = 1;
-  var STORE_NAME = 'translations';
-  var _db = null;
-
-  function openDB() {
-    if (_db) return Promise.resolve(_db);
-    return new Promise(function (resolve, reject) {
-      var request = indexedDB.open(DB_NAME, DB_VERSION);
-      request.onupgradeneeded = function (e) {
-        var db = e.target.result;
-        if (!db.objectStoreNames.contains(STORE_NAME)) {
-          db.createObjectStore(STORE_NAME, { keyPath: 'sourceText' });
-        }
-      };
-      request.onsuccess = function (e) {
-        _db = e.target.result;
-        resolve(_db);
-      };
-      request.onerror = function (e) {
-        console.warn(LOG_PREFIX, 'IndexedDB open failed:', e.target.error);
-        resolve(null);
-      };
-    });
-  }
-
-  function dbGet(sourceText) {
-    return openDB().then(function (db) {
-      if (!db) return undefined;
-      return new Promise(function (resolve) {
-        var tx = db.transaction(STORE_NAME, 'readonly');
-        var store = tx.objectStore(STORE_NAME);
-        var req = store.get(sourceText);
-        req.onsuccess = function () {
-          resolve(req.result ? req.result.translatedText : undefined);
-        };
-        req.onerror = function () {
-          resolve(undefined);
-        };
-      });
-    });
-  }
-
-  function dbSet(sourceText, translatedText) {
-    openDB().then(function (db) {
-      if (!db) return;
-      var tx = db.transaction(STORE_NAME, 'readwrite');
-      var store = tx.objectStore(STORE_NAME);
-      store.put({ sourceText: sourceText, translatedText: translatedText, createdAt: Date.now() });
-    }).catch(function (err) {
-      console.warn(LOG_PREFIX, 'IndexedDB write failed:', err);
-    });
-  }
-
-  function dbClear() {
-    openDB().then(function (db) {
-      if (!db) return;
-      var tx = db.transaction(STORE_NAME, 'readwrite');
-      var store = tx.objectStore(STORE_NAME);
-      store.clear();
-    }).catch(function (err) {
-      console.warn(LOG_PREFIX, 'IndexedDB clear failed:', err);
-    });
-  }
+  // 翻译缓存：共享模块（键 = text|targetLanguage|mode，内存 LRU + IndexedDB 持久化）
+  // 语言/模式维度实时从配置同步，避免换语言后命中旧译文
+  var currentTargetLang = '';
+  var currentMode = TRANSLATION_MODE.REMOTE;
 
   // ==================== DOM 工具 ====================
 
@@ -145,28 +80,12 @@ var fabMenuHideTimer = null;
     });
   }
 
-  function splitSentences(text) {
-    // 保留句末标点和其后空白，避免后续 join 时丢失句间空格
-    // 匹配 [.!?] 加至少一个空白字符（用于切分，但保留原空白）
-    var re = /[.!?](?=\s+[A-Z0-9"'])/g;
-    var chunks = [];
-    var prev = 0;
-    var match;
-    while ((match = re.exec(text)) !== null) {
-      // 切片包含到标点为止（不含标点后的空白），后续 join 时用空格补回
-      chunks.push(text.slice(prev, match.index + 1).trim());
-      // 跳过标点后的空白
-      var after = text.slice(match.index + 1);
-      var leadingWsMatch = after.match(/^\s+/);
-      prev = match.index + 1 + (leadingWsMatch ? leadingWsMatch[0].length : 0);
-    }
-    var remaining = text.slice(prev).trim();
-    if (remaining) chunks.push(remaining);
-    return chunks.filter(Boolean);
-  }
-
   async function translateWithSplitting(text) {
     text = text.replace(/\s+/g, ' ').trim();
+    // 仅超长文本按句切分：短文本整段单请求（避免逐句请求放大延迟与费用，中英文行为一致）
+    if (!needsSplitting(text)) {
+      return await translateSingle(text);
+    }
     var chunks = splitSentences(text);
     if (chunks.length === 1) {
       return await translateSingle(text);
@@ -183,7 +102,7 @@ var fabMenuHideTimer = null;
   // ==================== 单块翻译 ====================
 
   /**
-   * 翻译单个区块：Map → IndexedDB → API，命中即插入，否则翻译后插入并写缓存
+   * 翻译单个区块：内存 LRU → IndexedDB → API，命中即插入，否则翻译后插入并写缓存
    */
   async function translateSingleBlock(blockEl) {
     var text = blockEl.textContent.trim();
@@ -198,25 +117,24 @@ var fabMenuHideTimer = null;
     blockEl.setAttribute('data-ai-translated', 'pending');
 
     try {
-      // 1. Map 缓存
-      var cached = translationCache.get(text);
+      // 1. 内存 LRU（共享模块，键含目标语言与模式）
+      var cached = TranslationCache.get(text, currentTargetLang, currentMode);
       if (cached !== undefined) {
         insertTranslation(blockEl, cached);
         return;
       }
-      // 2. IndexedDB 缓存
-      var dbCached = await dbGet(text);
+      // 2. IndexedDB 持久化缓存
+      var dbCached = await TranslationCache.getPersisted(text, currentTargetLang, currentMode);
       if (dbCached !== undefined) {
-        translationCache.set(text, dbCached);
+        TranslationCache.set(text, currentTargetLang, currentMode, dbCached);
         insertTranslation(blockEl, dbCached);
         return;
       }
       // 3. API 翻译
       var translation = await translateWithSplitting(text);
-      translationCache.set(text, translation);
+      TranslationCache.set(text, currentTargetLang, currentMode, translation);
       // insertTranslation 会把 data-ai-translated 从 'pending' 改成 'true'
       insertTranslation(blockEl, translation);
-      dbSet(text, translation);
     } catch (err) {
       // 翻译失败：清除 pending 标记，允许下次重试
       blockEl.removeAttribute('data-ai-translated');
@@ -517,8 +435,7 @@ var fabMenuHideTimer = null;
         el.removeAttribute('data-ai-orig-mb-pri');
       }
     }
-    translationCache.clear();
-    dbClear();
+    TranslationCache.clear();
     console.log(LOG_PREFIX, 'Reverted all translations');
   }
 
@@ -782,31 +699,17 @@ var fabMenuHideTimer = null;
 
   chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
     if (request.action === 'trigger-page-translate') {
-      // 扩展页面（PDF viewer）走 chrome.runtime.sendMessage 广播，带 _targetTabId；
-      // 核对避免多个 viewer 页同时进入选区模式
-      if (request._targetTabId !== undefined) {
-        try {
-          chrome.tabs.getCurrent(function (tab) {
-            if (!tab || tab.id !== request._targetTabId) {
-              sendResponse({ success: false, skipped: true });
-              return;
-            }
-            enterPickerMode();
-            sendResponse({ success: true });
-          });
-          return true; // 异步响应
-        } catch (e) {
-          // 极少见：当前上下文无 tabs.getCurrent，直接放行
-        }
-      }
-      enterPickerMode();
-      sendResponse({ success: true });
-      return true;
+      // 统一消息协议：扩展页广播核对（_targetTabId）/ 普通页直投由共享模块处理
+      return MessageUtils.handleTabMessage(request, sender, sendResponse, function (sendResponse) {
+        enterPickerMode();
+        sendResponse({ success: true });
+      });
     }
     if (request.action === 'clear-page-translate-cache') {
-      revertAll();
-      sendResponse({ success: true });
-      return true;
+      return MessageUtils.handleTabMessage(request, sender, sendResponse, function (sendResponse) {
+        revertAll();
+        sendResponse({ success: true });
+      });
     }
     return false;
   });
@@ -831,6 +734,10 @@ var fabMenuHideTimer = null;
     }
 
     window.loadConfig().then(function (config) {
+      // 同步缓存键维度：目标语言与生效模式（换语言后不再命中旧译文）
+      currentTargetLang = config.targetLanguage || DEFAULT_CONFIG.targetLanguage;
+      currentMode = getEffectiveMode(config);
+
       if (config.showPageTranslateFab || isPdfViewer) {
         // PDF viewer 中延迟创建 FAB，等 PDF.js 完全渲染
         // （PDF.js 可能动态修改 DOM，延迟可避免 FAB 被覆盖）
@@ -850,6 +757,19 @@ var fabMenuHideTimer = null;
       console.error(LOG_PREFIX, 'Init failed:', err);
     });
   }
+
+  // 设置变更实时同步缓存键维度（目标语言 / 模式 / API Key 降级）
+  chrome.storage.onChanged.addListener(function (changes, area) {
+    if (area !== 'sync') return;
+    if (changes.targetLanguage) {
+      currentTargetLang = changes.targetLanguage.newValue || DEFAULT_CONFIG.targetLanguage;
+    }
+    if (changes.translationMode || changes.apiKey) {
+      chrome.storage.sync.get({ translationMode: DEFAULT_CONFIG.translationMode, apiKey: '' }, function (c) {
+        currentMode = getEffectiveMode(c);
+      });
+    }
+  });
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);

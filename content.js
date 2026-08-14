@@ -38,12 +38,12 @@ if (window.translatorContentScriptLoaded) {
     popupBorderColor: DEFAULT_CONFIG.popupBorderColor,
     popupBorderWidth: DEFAULT_CONFIG.popupBorderWidth,
     translationMode: DEFAULT_CONFIG.translationMode,
-    apiKey: DEFAULT_CONFIG.apiKey
+    apiKey: DEFAULT_CONFIG.apiKey,
+    targetLanguage: DEFAULT_CONFIG.targetLanguage
   };
 
-  // ==================== LRU 缓存实现 ====================
-  const MAX_CACHE_SIZE = 100;
-  const translationCache = new Map();
+  // ==================== 翻译缓存（共享模块） ====================
+  // 键 = text|targetLanguage|mode（语言维度防止换语言后命中旧译文）
 
   /**
    * 实时计算当前生效的翻译模式
@@ -54,32 +54,12 @@ if (window.translatorContentScriptLoaded) {
     return getEffectiveMode(userConfig) || TRANSLATION_MODE.LOCAL;
   }
 
-  /**
-   * 生成包含翻译模式的缓存键，避免本地/远程翻译结果互相污染
-   */
-  function getCacheKey(text, mode) {
-    // 显式传入的 mode 优先（来自刚完成的请求），否则实时计算
-    const m = mode || currentEffectiveMode();
-    return `${text}|${m}`;
+  function setCache(text, mode, value) {
+    TranslationCache.set(text, userConfig.targetLanguage, mode, value);
   }
 
-  function setCache(key, value) {
-    // key 可以是 string（完整缓存键）或 { text, mode } 对象
-    const cacheKey = typeof key === 'string' ? key : getCacheKey(key.text, key.mode);
-    if (translationCache.has(cacheKey)) {
-      translationCache.delete(cacheKey);
-    }
-    if (translationCache.size >= MAX_CACHE_SIZE) {
-      const firstKey = translationCache.keys().next().value;
-      translationCache.delete(firstKey);
-    }
-    translationCache.set(cacheKey, value);
-  }
-
-  function getCache(key) {
-    // key 可以是 string（完整缓存键）或 { text, mode } 对象
-    const cacheKey = typeof key === 'string' ? key : getCacheKey(key.text, key.mode);
-    return translationCache.get(cacheKey);
+  function getCache(text, mode) {
+    return TranslationCache.get(text, userConfig.targetLanguage, mode || currentEffectiveMode());
   }
 
   // ==================== 弹窗尺寸管理 ====================
@@ -103,19 +83,23 @@ if (window.translatorContentScriptLoaded) {
         popupHeight: DEFAULT_CONFIG.popupHeight,
         popupBorderColor: DEFAULT_CONFIG.popupBorderColor,
         popupBorderWidth: DEFAULT_CONFIG.popupBorderWidth,
-        popupPos: DEFAULT_CONFIG.popupPos,
         translationMode: DEFAULT_CONFIG.translationMode,
-        apiKey: DEFAULT_CONFIG.apiKey
+        apiKey: DEFAULT_CONFIG.apiKey,
+        targetLanguage: DEFAULT_CONFIG.targetLanguage
       });
+      // 弹窗位置存 storage.local（拖动持久化，无需跨设备同步）
+      const local = await chrome.storage.local.get({ popupPos: null });
       userConfig.fontSize = Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, result.fontSize));
       userConfig.popupWidth = Math.max(MIN_POPUP_WIDTH, Math.min(MAX_POPUP_WIDTH, result.popupWidth));
       userConfig.popupHeight = result.popupHeight || 0;
       userConfig.popupBorderColor = result.popupBorderColor || DEFAULT_CONFIG.popupBorderColor;
       userConfig.popupBorderWidth = result.popupBorderWidth || DEFAULT_CONFIG.popupBorderWidth;
-      userConfig.popupPos = result.popupPos || null;
+      userConfig.popupPos = local.popupPos || null;
       // 同步翻译模式相关字段，使 currentEffectiveMode() 实时反映用户设置
       userConfig.translationMode = result.translationMode || DEFAULT_CONFIG.translationMode;
       userConfig.apiKey = result.apiKey || '';
+      // 目标语言：缓存键维度，换语言后避免命中旧译文
+      userConfig.targetLanguage = result.targetLanguage || DEFAULT_CONFIG.targetLanguage;
       applyPopupStyles();
     } catch (e) {
       console.error('[AI Translator] Failed to load UI config:', e);
@@ -158,18 +142,21 @@ if (window.translatorContentScriptLoaded) {
       if (changes.popupBorderWidth) {
         userConfig.popupBorderWidth = changes.popupBorderWidth.newValue;
       }
-      if (changes.popupPos) {
-        userConfig.popupPos = changes.popupPos.newValue || null;
-      }
-      // 同步翻译模式相关字段，确保 currentEffectiveMode() 实时反映设置变更
-      // 避免缓存键使用过期 mode 导致显示错误译文
       if (changes.translationMode) {
         userConfig.translationMode = changes.translationMode.newValue || DEFAULT_CONFIG.translationMode;
       }
       if (changes.apiKey) {
         userConfig.apiKey = changes.apiKey.newValue || '';
       }
+      if (changes.targetLanguage) {
+        // 目标语言变更后缓存键随之变化，避免命中旧语言译文
+        userConfig.targetLanguage = changes.targetLanguage.newValue || DEFAULT_CONFIG.targetLanguage;
+      }
       applyPopupStyles();
+    }
+    // 弹窗位置在 local 区域（拖动持久化）
+    if (area === 'local' && changes.popupPos) {
+      userConfig.popupPos = changes.popupPos.newValue || null;
     }
   });
 
@@ -278,6 +265,21 @@ if (window.translatorContentScriptLoaded) {
     }
   }
 
+  // 宽高写入 sync 的防抖：多次 mouseup 合并为一次写入，避免拖拽场景触发配额
+  let sizePersistTimer = null;
+  function scheduleSizePersist(width, height) {
+    if (sizePersistTimer !== null) {
+      clearTimeout(sizePersistTimer);
+    }
+    sizePersistTimer = setTimeout(() => {
+      sizePersistTimer = null;
+      chrome.storage.sync.set({
+        popupWidth: Math.max(MIN_POPUP_WIDTH, Math.min(MAX_POPUP_WIDTH, width)),
+        popupHeight: height
+      });
+    }, 1500);
+  }
+
   function handlePopupMouseUp(e) {
     if (!popupDragState) return;
     const popup = document.getElementById('ai-translator-popup');
@@ -289,11 +291,15 @@ if (window.translatorContentScriptLoaded) {
       const rect = popup.getBoundingClientRect();
       const w = Math.round(rect.width);
       const h = Math.round(rect.height);
-      chrome.storage.sync.set({
-        popupPos: { x: Math.round(rect.left), y: Math.round(rect.top) },
-        popupWidth: Math.max(MIN_POPUP_WIDTH, Math.min(MAX_POPUP_WIDTH, w)),
-        popupHeight: mode === 'resize' ? Math.max(MIN_POPUP_HEIGHT, Math.min(MAX_POPUP_HEIGHT, h)) : userConfig.popupHeight
+      // 位置存 storage.local：无需跨设备同步，且避开 sync 写入配额（拖拽频率最高的键）
+      chrome.storage.local.set({
+        popupPos: { x: Math.round(rect.left), y: Math.round(rect.top) }
       });
+      // 宽高保留 sync（跨设备同步 UI 偏好），防抖合并写入
+      scheduleSizePersist(
+        Math.max(MIN_POPUP_WIDTH, Math.min(MAX_POPUP_WIDTH, w)),
+        mode === 'resize' ? Math.max(MIN_POPUP_HEIGHT, Math.min(MAX_POPUP_HEIGHT, h)) : userConfig.popupHeight
+      );
     }
   }
 
@@ -390,7 +396,7 @@ if (window.translatorContentScriptLoaded) {
     createTranslatorPopup(text);
     requestTranslation(text)
       .then(({ translation, mode }) => {
-        setCache({ text, mode }, translation);
+        setCache(text, mode, translation);
         updateTranslationResult(translation);
       })
       .catch(error => {
@@ -419,7 +425,7 @@ if (window.translatorContentScriptLoaded) {
         createTranslatorPopup(text);
         requestTranslation(text)
           .then(({ translation, mode }) => {
-            setCache({ text, mode }, translation);
+            setCache(text, mode, translation);
             updateTranslationResult(translation);
           })
           .catch(error => {
@@ -456,7 +462,7 @@ if (window.translatorContentScriptLoaded) {
     // 发起新翻译
     requestTranslation(text)
       .then(({ translation, mode }) => {
-        setCache({ text, mode }, translation);
+        setCache(text, mode, translation);
         updateTranslationResult(translation);
       })
       .catch(error => {
@@ -731,7 +737,7 @@ if (window.translatorContentScriptLoaded) {
       throw new Error(response ? response.error : '翻译请求无响应，请重试');
     }
 
-    // 更新本地 userConfig 的 mode/apiKey，使后续 getCacheKey 实时反映真实生效模式
+    // 更新本地 userConfig 的 mode/apiKey，使后续缓存键实时反映真实生效模式
     if (response.mode) {
       if (response.mode === TRANSLATION_MODE.LOCAL) {
         userConfig.translationMode = TRANSLATION_MODE.LOCAL;
@@ -857,7 +863,7 @@ if (window.translatorContentScriptLoaded) {
       createTranslatorPopup(text);
       requestTranslation(text)
         .then(({ translation, mode }) => {
-          setCache({ text, mode }, translation);
+          setCache(text, mode, translation);
           updateTranslationResult(translation);
           sendResponse({ success: true, translation, mode });
         })
@@ -873,25 +879,10 @@ if (window.translatorContentScriptLoaded) {
 
   chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request.action === 'trigger-translation') {
-      // 扩展页面（PDF viewer）通过 chrome.runtime.sendMessage 广播投递，
-      // 带 _targetTabId；这里用 chrome.tabs.getCurrent() 核对，避免多个 viewer
-      // 页同时弹窗。普通网页走 chrome.tabs.sendMessage，无 _targetTabId，直接执行。
-      if (request._targetTabId !== undefined) {
-        try {
-          chrome.tabs.getCurrent((tab) => {
-            if (!tab || tab.id !== request._targetTabId) {
-              sendResponse({ success: false, skipped: true });
-              return;
-            }
-            handleTriggerTranslation(sendResponse);
-          });
-          return true; // 异步响应
-        } catch (e) {
-          // 极少见：当前上下文无 tabs.getCurrent，直接放行
-        }
-      }
-      handleTriggerTranslation(sendResponse);
-      return true; // keep channel open for async response
+      // 统一消息协议：扩展页广播核对（_targetTabId）/ 普通页直投由共享模块处理
+      return MessageUtils.handleTabMessage(request, sender, sendResponse, function (sendResponse) {
+        handleTriggerTranslation(sendResponse);
+      });
     }
     return false;
   });
@@ -926,7 +917,7 @@ if (window.translatorContentScriptLoaded) {
     } else if (translation) {
       updateTranslationResult(translation);
       if (mode) {
-        setCache({ text: label, mode }, translation);
+        setCache(label, mode, translation);
       }
     }
   });
@@ -1000,7 +991,7 @@ if (window.translatorContentScriptLoaded) {
     if (translation) {
       updateTranslationResult(translation);
       if (mode) {
-        setCache({ text: label, mode }, translation);
+        setCache(label, mode, translation);
       }
     }
   };

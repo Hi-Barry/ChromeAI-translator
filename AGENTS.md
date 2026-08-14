@@ -43,14 +43,20 @@ manifest.json
  │    ├── options.html 用 <script> 加载
  │    └── sidepanel.html 用 <script> 加载
  │
+ ├── 共享纯逻辑模块（双模式加载：浏览器全局 + node:test；改动后跑 `node --test`）
+ │    ├── text-split.js — 句子切分与 2000 字符阈值（区块翻译切分策略）
+ │    ├── sse-parser.js — SSE 流解析（background importScripts 使用）
+ │    ├── translation-cache.js — 翻译缓存（键 text|targetLanguage|mode，LRU+IndexedDB v2）
+ │    └── message-utils.js — 消息协议（handleTabMessage 广播核对 / isExtensionPage）
+ │
  ├── content.js (注入所有页) — 文本选择弹窗翻译
  │    ├── chrome.runtime.onMessage('trigger-translation')
  │    ├── window.__aiTranslatorShow* — 供 image-translate.js 调弹窗
- │    └── LRU Map 缓存 (max 100)
+ │    └── 共享 TranslationCache（max 100）
  │
  ├── page-translate.js (注入所有页) — 区块选区翻译 (FAB+Picker)
  │    ├── chrome.runtime.sendMessage → background 翻译请求
- │    └── Map + IndexedDB 两级缓存
+ │    └── 共享 TranslationCache 两级缓存
  │
  ├── image-translate.js (注入所有页) — 截图 OCR 翻译
  │    ├── chrome.runtime.sendMessage({action:'translate-image'|'capture-tab'})
@@ -135,6 +141,9 @@ manifest.json
 # 需开启两个 chrome://flags:
 #   chrome://flags/#translation-api
 #   chrome://flags/#optimization-guide-on-device-model
+
+# 纯逻辑模块测试（Node 内置 runner，零 npm 依赖）:
+node --test
 
 # 发布（触发 GitHub Actions CRX 打包）:
 git tag v<version>
@@ -236,18 +245,22 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | `config.js` | ~260 | 唯一配置枢纽：默认值、语言映射、错误消息、超时、工具函数 |
 | `manifest.json` | 90 | MV3 清单：权限、content_scripts、background、快捷键、side_panel |
 | `background.js` | ~1250 | Service Worker：翻译路由/执行/流式、PDF 拦截、右键菜单、侧边栏 |
-| `content.js` | ~1040 | Content Script：文本选择弹窗、LRU 缓存、CSS 适配、拖动/缩放 |
-| `page-translate.js` | ~860 | 区块翻译引擎：Picker Mode、FAB、Map+IndexedDB 缓存 |
-| `image-translate.js` | ~660 | 截图 OCR 翻译：PDF canvas/ captureVisibleTab/ 页面元素三种截图 |
-| `sidepanel.js` | ~240 | 侧边栏：双视图切换、翻译调用、localStorage 历史（50 条） |
+| `content.js` | ~1040 | Content Script：文本选择弹窗、CSS 适配、拖动/缩放（缓存用共享模块） |
+| `page-translate.js` | ~800 | 区块翻译引擎：Picker Mode、FAB（缓存用共享模块） |
+| `image-translate.js` | ~640 | 截图 OCR 翻译：PDF canvas/ captureVisibleTab/ 页面元素三种截图 |
+| `text-split.js` | ~90 | 共享纯逻辑：句子切分（中英文标点 + 缩写豁免）与 2000 字符阈值 |
+| `sse-parser.js` | ~70 | 共享纯逻辑：SSE 流解析（data:/[DONE]/结尾 flush） |
+| `translation-cache.js` | ~150 | 共享缓存模块：键 `text|targetLanguage|mode`，LRU 100 + IndexedDB v2 |
+| `message-utils.js` | ~70 | 共享消息协议：`handleTabMessage` 广播核对 / `isExtensionPage` |
+| `sidepanel.js` | ~280 | 侧边栏：双视图切换、翻译调用、localStorage 历史（上限可配，按天分组） |
 | `sidepanel.html` | 57 | 侧边栏 UI：主视图（输入+结果）+ 历史视图 |
-| `sidepanel.css` | ~250 | 侧边栏样式（`sp-*` 前缀，CSS 变量体系） |
+| `sidepanel.css` | ~260 | 侧边栏样式（`sp-*` 前缀，CSS 变量体系） |
 | `options.js` | ~510 | 设置页：配置 CRUD、语言包检测、API 测试、UI 绑定 |
-| `options.html` | ~320 | 设置页 HTML：两列卡片布局，5 个配置分区 |
+| `options.html` | ~330 | 设置页 HTML：两列卡片布局，5 个配置分区 |
 | `options.css` | ~930 | 设置页样式：极简风格，CSS 变量体系 |
 | `translator-popup.css` | ~300 | 弹窗样式：极简圆角、Flex、8 边/角 resize handle |
 | `page-translate.css` | ~230 | 区块翻译样式：FAB、高亮框、翻译块 |
-| `pdf-viewer.html` | ~1230 | PDF.js 完整 Viewer UI（修改自官方 viewer.html） |
+| `pdf-viewer.html` | ~1235 | PDF.js 完整 Viewer UI（修改自官方 viewer.html） |
 | `pdf-viewer-init.js` | ~210 | 初始化：拦截 `?file=`、配置 Worker/路径、加载 PDF、权限检查、去水印 |
 | `pdf-polyfill.js` | 17 | `Math.sumPrecise` polyfill（Kahan 求和） |
 | `README.md` | 84 | 英文版 README |
@@ -255,13 +268,11 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | `vendor/pdfjs/build/pdf.mjs` | ~28K | PDF.js 核心库 v6.1.200 |
 | `vendor/pdfjs/web/viewer.mjs` | ~19K | PDF.js Viewer 应用 UI |
 
-### 配置存储键清单 (chrome.storage.sync)
+### 配置存储键清单
 
-文本翻译：`translationMode`, `apiKey`, `apiBaseUrl`, `model`, `customModel`, `targetLanguage`, `systemPrompt`, `disableThinking`
-图片翻译：`imageApiKey`, `imageApiBaseUrl`, `imageModel`, `imageCustomModel`, `imageSystemPrompt`
-UI 偏好：`fontSize`, `popupWidth`, `popupHeight`, `popupBorderColor`, `popupBorderWidth`
-功能开关：`showPageTranslateFab`, `autoInterceptPdf`
-位置持久化：`fabPos`, `popupPos`
+**chrome.storage.sync**：文本翻译 `translationMode`, `apiKey`, `apiBaseUrl`, `model`, `customModel`, `targetLanguage`, `systemPrompt`, `disableThinking`；图片翻译 `imageApiKey`, `imageApiBaseUrl`, `imageModel`, `imageCustomModel`, `imageSystemPrompt`；UI 偏好 `fontSize`, `popupWidth`, `popupHeight`, `popupBorderColor`, `popupBorderWidth`；功能开关 `showPageTranslateFab`, `autoInterceptPdf`；历史 `historyLimit`
+**chrome.storage.local**：弹窗位置 `popupPos`（拖动持久化，无需跨设备同步，避开 sync 配额）
+**IndexedDB**：共享翻译缓存库 `ChromeAITranslateCache`（v2，键 `cacheKey` = `text|targetLanguage|mode`）
 
 `loadConfig()` 从 storage.sync 加载并合并 `DEFAULT_CONFIG`。`getEffectiveMode()` 在 REMOTE 无 API Key 时自动降级 LOCAL。
 
@@ -284,14 +295,14 @@ UI 偏好：`fontSize`, `popupWidth`, `popupHeight`, `popupBorderColor`, `popupB
 
 ## 测试与 QA
 
-- **无测试框架**。项目中没有任何测试文件。
+- **测试设施**：`node --test` 覆盖纯逻辑共享模块（`tests/` 目录，零 npm 依赖）。浏览器侧行为（Chrome API、IndexedDB、PDF viewer）仍手工验证。
 - **验证方式**：手动加载解压扩展至 `chrome://extensions`，在实际页面中测试。
 - **已知边界条件**（新增功能时必检）：
   - PDF viewer 中所有 UI 元素必须挂 `documentElement` + capture 事件 + `setProperty('z-index', ...)`。
   - `chrome.scripting.executeScript` 的函数必须自包含。
   - 新 storage 字段需要同步更新 `DEFAULT_CONFIG`、`loadUIConfig`、`chrome.storage.onChanged` 监听器。
   - 图片翻译和文本翻译使用独立的 API 配置，互不影响。
-  - `chrome.storage.sync` 有写入频率限制（1800次/小时，120次/分钟），拖拽场景每次 mouseup 都会写入。
+  - `chrome.storage.sync` 有写入频率限制（1800次/小时，120次/分钟）；弹窗位置已改存 local，宽高写入有 1.5s 防抖。
   - 侧边栏本地翻译时不能直接读活动页（`frame with ID 0 is showing error page` 已修复）— 改用 background 中转。
 
 ### 已知反模式与陷阱
@@ -300,10 +311,10 @@ UI 偏好：`fontSize`, `popupWidth`, `popupHeight`, `popupBorderColor`, `popupB
 2. **`injectBuiltInTranslate` 自包含约束** — 不能引用任何外部变量或 Chrome API。
 3. **PDF viewer 不支持选区/全文翻译** — PDF.js 将内容渲染为 canvas，DOM 不可选。
 4. **`getEffectiveMode()` 不验证 API Key 有效性** — 仅检查空字符串，过期 key 不会触发降级。
-5. **`splitSentences` 仅匹配英文句末标点** — 中文文本不会切分，整句翻译。
-6. **`_targetTabId` 广播机制** — 只在 chrome-extension:// 页面有效，新增扩展页需同样处理。
-7. **chrome.storage.sync 写入配额** — 高频拖拽可能超限。
-8. **代码中没有测试** — 手工验证，改动后务必手动测试所有翻译路径。
+5. **`splitSentences` 中文切分依赖 `text-split.js` 共享模块** — 英文缩写（Mr./U.S.）有豁免表，中文句末标点直接切；阈值 `SPLIT_THRESHOLD=2000` 内整段单请求。
+6. **`_targetTabId` 广播机制** — 接收方统一用 `MessageUtils.handleTabMessage`，新增扩展页/接收方不要再手写 `tabs.getCurrent` 核对。
+7. **chrome.storage.sync 写入配额** — 弹窗位置已存 local；宽高写入 1.5s 防抖。
+8. **纯逻辑共享模块（`text-split.js`/`sse-parser.js`/`translation-cache.js`/`message-utils.js`）双模式加载** — top-level 无 chrome/DOM 依赖；浏览器用全局 var 绑定，node 用 `module.exports`；改动后必须跑 `node --test` 且同步更新 `manifest.json` content_scripts 与 `pdf-viewer.html` 的 `<script>` 列表。
 
 ---
 
@@ -368,6 +379,22 @@ UI 偏好：`fontSize`, `popupWidth`, `popupHeight`, `popupBorderColor`, `popupB
 
 1. 选择发送方和接收方，确定普通页/扩展页通信方式
 2. `background.js` 的 `chrome.runtime.onMessage` 添加 case
-3. content script 的 `chrome.runtime.onMessage` 添加 handler
+3. content script 的 `chrome.runtime.onMessage` 添加 handler——扩展页广播核对用 `MessageUtils.handleTabMessage`，不要手写 `tabs.getCurrent`
 4. 如果新增 content script 消息接收，确保 `sendTabTrigger()` 正确处理
 5. 更新本文档的消息协议表
+
+---
+
+## Agent skills
+
+### Issue tracker
+
+规格与任务发布在 GitHub Issues（gh CLI 操作）。见 `docs/agents/issue-tracker.md`。
+
+### Triage labels
+
+五个角色标签：`needs-triage` / `needs-info` / `ready-for-agent` / `ready-for-human` / `wontfix`。见 `docs/agents/triage-labels.md`。
+
+### Domain docs
+
+single-context 布局——仓库根 `CONTEXT.md` + `docs/adr/`，缺失时静默跳过。见 `docs/agents/domain.md`。

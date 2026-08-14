@@ -430,8 +430,19 @@ async function clearFabCache() {
     let count = 0;
     for (const tab of tabs) {
       try {
-        await chrome.tabs.sendMessage(tab.id, { action: 'clear-page-translate-cache' });
-        count++;
+        // PDF viewer 等 chrome-extension:// 页面的 page-translate.js 是 <script>
+        // 加载的，收不到 tabs.sendMessage，必须走 runtime 广播 + _targetTabId
+        // （与 background.js sendTabTrigger 同一套机制）
+        if (typeof tab.url === 'string' && tab.url.startsWith('chrome-extension://')) {
+          const response = await chrome.runtime.sendMessage({
+            action: 'clear-page-translate-cache',
+            _targetTabId: tab.id
+          });
+          if (response && response.success) count++;
+        } else {
+          await chrome.tabs.sendMessage(tab.id, { action: 'clear-page-translate-cache' });
+          count++;
+        }
       } catch (e) {
         // 标签页未加载内容脚本，跳过
       }

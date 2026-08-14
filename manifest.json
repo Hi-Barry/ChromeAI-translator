@@ -29,6 +29,9 @@
       ],
       "js": [
         "config.js",
+        "text-split.js",
+        "translation-cache.js",
+        "message-utils.js",
         "content.js"
       ],
       "css": [

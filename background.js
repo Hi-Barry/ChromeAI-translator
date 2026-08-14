@@ -5,9 +5,13 @@
  *   2. OpenAI 兼容远程 API 翻译（LLM）
  */
 
-// 加载共享配置模块
+// 加载共享配置与工具模块
 // 用 chrome.runtime.getURL 获取绝对路径，避免相对路径在某些情况下加载失败
-importScripts(chrome.runtime.getURL('config.js'));
+importScripts(
+  chrome.runtime.getURL('config.js'),
+  chrome.runtime.getURL('sse-parser.js'),
+  chrome.runtime.getURL('message-utils.js')
+);
 
 /**
  * 验证URL格式
@@ -62,47 +66,29 @@ async function translateWithStreaming(url, headers, requestBody, maxTimeout = 12
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
-    let buffer = '';
-    let content = '';
+    const chunks = [];
     let streamDone = false;
 
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
 
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop(); // 保留可能不完整的最后一行
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('data: ')) continue;
-
-        const data = trimmed.substring(6);
-        if (data === '[DONE]') {
-          // 必须跳出外层 while，否则后续 keep-alive 行会让循环继续读
-          streamDone = true;
-          break;
-        }
-
-        try {
-          const json = JSON.parse(data);
-          const delta = json.choices?.[0]?.delta;
-          if (delta?.content) {
-            content += delta.content;
-          }
-          // 忽略 delta.reasoning_content（思考过程，翻译不需要）
-        } catch (e) {
-          // 跳过无法解析的 SSE 数据行
-        }
+      chunks.push(value);
+      // 提前检测 [DONE]：服务器可能用 keep-alive 行保持连接，必须停止读取
+      // （[DONE] 恰逢 chunk 边界被切断的罕见场景由 parseSSEContent 兜底，只是少一次提前取消）
+      if (decoder.decode(value, { stream: true }).includes('data: [DONE]')) {
+        streamDone = true;
+        break;
       }
-      if (streamDone) break;
     }
 
     // 主动取消读取（若服务器未正常关闭流）
     if (streamDone) {
       try { await reader.cancel(); } catch (e) { /* ignore */ }
     }
+
+    // 统一解析：data: 行累积 content、忽略 reasoning_content、结尾 flush 防多字节字符截断
+    const content = parseSSEContent(chunks);
 
     clearTimeout(timeoutId);
 
@@ -254,7 +240,7 @@ async function translateWithAPI(text, config) {
       clearTimeout(timeoutId);
 
       const responseText = await response.text();
-      console.log('[AI Translator] Raw response:', responseText);
+      console.log('[AI Translator] Raw response:', responseText.substring(0, 200));
 
       if (!response.ok) {
         let errorMessage = `HTTP ${response.status}: ${response.statusText}`;
@@ -572,6 +558,10 @@ function injectBuiltInTranslate(text, targetLang) {
               TIMEOUTS.TRANSLATOR_EXECUTE,
               '翻译执行超时（' + (TIMEOUTS.TRANSLATOR_EXECUTE / 1000) + '秒）'
             );
+            // 空值防御：translate() 异常返回 null/undefined/空串时回退原文行，避免拼出 "undefined"
+            if (lineResult == null || String(lineResult).trim() === '') {
+              lineResult = line;
+            }
             translatedLines.push(lineResult);
           }
           var result = translatedLines.join('\n');
@@ -1021,8 +1011,7 @@ function sendTabTrigger(tab, message) {
   if (!tab || !tab.id) {
     return Promise.reject(new Error('No tab'));
   }
-  const isExtPage = typeof tab.url === 'string' &&
-    tab.url.startsWith('chrome-extension://');
+  const isExtPage = MessageUtils.isExtensionPage(tab);
   console.log('[AI Translator] sendTabTrigger:', {
     action: message.action,
     tabId: tab.id,

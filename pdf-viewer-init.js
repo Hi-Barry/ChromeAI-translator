@@ -180,17 +180,13 @@
   // 监听来自 background.js 的去水印切换消息
   chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
     if (request.action === 'toggle-watermark') {
-      // 核对 _targetTabId（扩展页面走 runtime.sendMessage 广播）
-      if (request._targetTabId) {
-        chrome.tabs.getCurrent(function (tab) {
-          if (tab && tab.id === request._targetTabId) {
-            toggleWatermark();
-          }
-        });
-      } else {
+      // 统一消息协议：扩展页广播核对（_targetTabId）/ 直投由共享模块处理
+      return MessageUtils.handleTabMessage(request, sender, sendResponse, function (sendResponse) {
         toggleWatermark();
-      }
+        sendResponse({ success: true });
+      });
     }
+    return false;
   });
 
   function toggleWatermark() {
