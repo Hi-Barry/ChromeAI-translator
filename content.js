@@ -42,25 +42,20 @@ if (window.translatorContentScriptLoaded) {
     targetLanguage: DEFAULT_CONFIG.targetLanguage
   };
 
-  // ==================== 翻译缓存（共享模块） ====================
-  // 键 = text|targetLanguage|mode（语言维度防止换语言后命中旧译文）
+  // ==================== 翻译缓存（缓存上下文模块） ====================
+  // 键 = text|targetLanguage|mode；语言/模式由模块内部订阅 storage 统一维护，
+  // 读写同源，消除「读用本地态、写用响应态」的键碎片化
 
   /**
    * 实时计算当前生效的翻译模式
-   * 不能用缓存值——用户可能随时在设置页改 API Key/模式，
-   * 缓存键若用过期 mode 会读到旧译文
+   * 不能用缓存值——用户可能随时在设置页改 API Key/模式（仅弹窗模式徽章展示用）
    */
   function currentEffectiveMode() {
     return getEffectiveMode(userConfig) || TRANSLATION_MODE.LOCAL;
   }
 
-  function setCache(text, mode, value) {
-    TranslationCache.set(text, userConfig.targetLanguage, mode, value);
-  }
-
-  function getCache(text, mode) {
-    return TranslationCache.get(text, userConfig.targetLanguage, mode || currentEffectiveMode());
-  }
+  var popupCache = CacheContext.create(chrome.storage);
+  popupCache.bind(chrome.storage);
 
   // ==================== 弹窗尺寸管理 ====================
   // 弹窗宽度 & 字体大小统一使用 chrome.storage.sync 持久化
@@ -98,8 +93,6 @@ if (window.translatorContentScriptLoaded) {
       // 同步翻译模式相关字段，使 currentEffectiveMode() 实时反映用户设置
       userConfig.translationMode = result.translationMode || DEFAULT_CONFIG.translationMode;
       userConfig.apiKey = result.apiKey || '';
-      // 目标语言：缓存键维度，换语言后避免命中旧译文
-      userConfig.targetLanguage = result.targetLanguage || DEFAULT_CONFIG.targetLanguage;
       applyPopupStyles();
     } catch (e) {
       console.error('[AI Translator] Failed to load UI config:', e);
@@ -147,10 +140,6 @@ if (window.translatorContentScriptLoaded) {
       }
       if (changes.apiKey) {
         userConfig.apiKey = changes.apiKey.newValue || '';
-      }
-      if (changes.targetLanguage) {
-        // 目标语言变更后缓存键随之变化，避免命中旧语言译文
-        userConfig.targetLanguage = changes.targetLanguage.newValue || DEFAULT_CONFIG.targetLanguage;
       }
       applyPopupStyles();
     }
@@ -386,7 +375,7 @@ if (window.translatorContentScriptLoaded) {
     if (!text || text.length < 2) return;
 
     selectedText = text;
-    const cachedResult = getCache(text);
+    const cachedResult = popupCache.getCache(text);
     if (cachedResult) {
       createTranslatorPopup(text);
       updateTranslationResult(cachedResult);
@@ -396,7 +385,7 @@ if (window.translatorContentScriptLoaded) {
     createTranslatorPopup(text);
     requestTranslation(text)
       .then(({ translation, mode }) => {
-        setCache(text, mode, translation);
+        popupCache.setCache(text, translation);
         updateTranslationResult(translation);
       })
       .catch(error => {
@@ -417,7 +406,7 @@ if (window.translatorContentScriptLoaded) {
     const popup = document.getElementById('ai-translator-popup');
     if (!popup) {
       // 弹窗不存在（异常情况），降级为正常创建
-      const cached = getCache(text);
+      const cached = popupCache.getCache(text);
       if (cached) {
         createTranslatorPopup(text);
         updateTranslationResult(cached);
@@ -425,7 +414,7 @@ if (window.translatorContentScriptLoaded) {
         createTranslatorPopup(text);
         requestTranslation(text)
           .then(({ translation, mode }) => {
-            setCache(text, mode, translation);
+            popupCache.setCache(text, translation);
             updateTranslationResult(translation);
           })
           .catch(error => {
@@ -449,7 +438,7 @@ if (window.translatorContentScriptLoaded) {
     }, 8000);
 
     // 检查缓存
-    const cachedResult = getCache(text);
+    const cachedResult = popupCache.getCache(text);
     if (cachedResult) {
       if (loadingTimer !== null) {
         clearTimeout(loadingTimer);
@@ -462,7 +451,7 @@ if (window.translatorContentScriptLoaded) {
     // 发起新翻译
     requestTranslation(text)
       .then(({ translation, mode }) => {
-        setCache(text, mode, translation);
+        popupCache.setCache(text, translation);
         updateTranslationResult(translation);
       })
       .catch(error => {
@@ -851,7 +840,7 @@ if (window.translatorContentScriptLoaded) {
     if (text && text.length >= 2) {
       selectedText = text;
 
-      const cachedResult = getCache(text);
+      const cachedResult = popupCache.getCache(text);
       if (cachedResult) {
         console.log('[AI Translator] Cache hit (shortcut)');
         createTranslatorPopup(text);
@@ -863,7 +852,7 @@ if (window.translatorContentScriptLoaded) {
       createTranslatorPopup(text);
       requestTranslation(text)
         .then(({ translation, mode }) => {
-          setCache(text, mode, translation);
+          popupCache.setCache(text, translation);
           updateTranslationResult(translation);
           sendResponse({ success: true, translation, mode });
         })
@@ -917,7 +906,7 @@ if (window.translatorContentScriptLoaded) {
     } else if (translation) {
       updateTranslationResult(translation);
       if (mode) {
-        setCache(label, mode, translation);
+        popupCache.setCache(label, translation);
       }
     }
   });
@@ -991,7 +980,7 @@ if (window.translatorContentScriptLoaded) {
     if (translation) {
       updateTranslationResult(translation);
       if (mode) {
-        setCache(label, mode, translation);
+        popupCache.setCache(label, translation);
       }
     }
   };

@@ -31,6 +31,7 @@
         "config.js",
         "text-split.js",
         "translation-cache.js",
+        "cache-context.js",
         "message-utils.js",
         "content.js"
       ],
@@ -44,6 +45,7 @@
         "<all_urls>"
       ],
       "js": [
+        "cache-context.js",
         "page-translate.js",
         "image-translate.js"
       ],

@@ -24,10 +24,10 @@ var fabMenuHideTimer = null;
   // 排除：交互元素内部不选
   var INTERACTIVE_SELECTOR = 'button, a[href], [role="button"], [role="tab"], summary, select, input, textarea';
 
-  // 翻译缓存：共享模块（键 = text|targetLanguage|mode，内存 LRU + IndexedDB 持久化）
-  // 语言/模式维度实时从配置同步，避免换语言后命中旧译文
-  var currentTargetLang = '';
-  var currentMode = TRANSLATION_MODE.REMOTE;
+  // 翻译缓存：缓存上下文模块（键 = text|targetLanguage|mode）
+  // 语言/模式由模块内部订阅 storage 统一维护，读写同源，调用方不接触键维度
+  var blockCache = CacheContext.create(chrome.storage);
+  blockCache.bind(chrome.storage);
 
   // ==================== DOM 工具 ====================
 
@@ -117,22 +117,10 @@ var fabMenuHideTimer = null;
     blockEl.setAttribute('data-ai-translated', 'pending');
 
     try {
-      // 1. 内存 LRU（共享模块，键含目标语言与模式）
-      var cached = TranslationCache.get(text, currentTargetLang, currentMode);
-      if (cached !== undefined) {
-        insertTranslation(blockEl, cached);
-        return;
-      }
-      // 2. IndexedDB 持久化缓存
-      var dbCached = await TranslationCache.getPersisted(text, currentTargetLang, currentMode);
-      if (dbCached !== undefined) {
-        TranslationCache.set(text, currentTargetLang, currentMode, dbCached);
-        insertTranslation(blockEl, dbCached);
-        return;
-      }
-      // 3. API 翻译
-      var translation = await translateWithSplitting(text);
-      TranslationCache.set(text, currentTargetLang, currentMode, translation);
+      // 查询顺序 LRU → IndexedDB → API → 回填，由缓存上下文模块单点实现
+      var translation = await blockCache.withCache(text, function () {
+        return translateWithSplitting(text);
+      });
       // insertTranslation 会把 data-ai-translated 从 'pending' 改成 'true'
       insertTranslation(blockEl, translation);
     } catch (err) {
@@ -734,10 +722,6 @@ var fabMenuHideTimer = null;
     }
 
     window.loadConfig().then(function (config) {
-      // 同步缓存键维度：目标语言与生效模式（换语言后不再命中旧译文）
-      currentTargetLang = config.targetLanguage || DEFAULT_CONFIG.targetLanguage;
-      currentMode = getEffectiveMode(config);
-
       if (config.showPageTranslateFab || isPdfViewer) {
         // PDF viewer 中延迟创建 FAB，等 PDF.js 完全渲染
         // （PDF.js 可能动态修改 DOM，延迟可避免 FAB 被覆盖）
@@ -758,18 +742,7 @@ var fabMenuHideTimer = null;
     });
   }
 
-  // 设置变更实时同步缓存键维度（目标语言 / 模式 / API Key 降级）
-  chrome.storage.onChanged.addListener(function (changes, area) {
-    if (area !== 'sync') return;
-    if (changes.targetLanguage) {
-      currentTargetLang = changes.targetLanguage.newValue || DEFAULT_CONFIG.targetLanguage;
-    }
-    if (changes.translationMode || changes.apiKey) {
-      chrome.storage.sync.get({ translationMode: DEFAULT_CONFIG.translationMode, apiKey: '' }, function (c) {
-        currentMode = getEffectiveMode(c);
-      });
-    }
-  });
+  // 缓存键维度的目标语言/模式同步由 CacheContext 模块内部订阅（storage.onChanged）完成
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);
