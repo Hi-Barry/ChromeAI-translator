@@ -12,7 +12,6 @@ importScripts(
   chrome.runtime.getURL('remote-assembly.js'),
   chrome.runtime.getURL('sse-parser.js'),
   chrome.runtime.getURL('http-request.js'),
-  chrome.runtime.getURL('builtin-ai-core.js'),
   chrome.runtime.getURL('message-utils.js')
 );
 
@@ -110,214 +109,75 @@ async function translateWithBuiltInAI(text, targetLanguage, tabId) {
   });
 
   return new Promise((resolve, reject) => {
+    // 两段式注入（ScriptInjection 不支持 code）：
+    // 1) files 注入核模块与主流程（注册 window.__aiTranslatorBuiltIn）
+    // 2) func 携带参数调用翻译
     chrome.scripting.executeScript(
       {
         target: { tabId },
         world: 'MAIN', // 必须在页面主世界中执行，才能访问 window.Translator
-        code: buildBuiltInInjection(text, targetLang)
+        files: ['builtin-ai-core.js', 'builtin-ai-inject.js']
       },
-      (results) => {
-        // 优先检查 chrome.runtime.lastError（注入失败：tab 不存在、被 chrome:// 拒绝等）
+      (injectResults) => {
         if (chrome.runtime.lastError) {
-          console.error('[AI Translator] executeScript error:', chrome.runtime.lastError);
+          console.error('[AI Translator] executeScript inject error:', chrome.runtime.lastError);
           reject(new Error(chrome.runtime.lastError.message));
           return;
         }
+        chrome.scripting.executeScript(
+          {
+            target: { tabId },
+            world: 'MAIN',
+            func: callInjectedBuiltIn,
+            args: [text, targetLang]
+          },
+          (results) => {
+            // 优先检查 chrome.runtime.lastError（注入失败：tab 不存在、被 chrome:// 拒绝等）
+            if (chrome.runtime.lastError) {
+              console.error('[AI Translator] executeScript error:', chrome.runtime.lastError);
+              reject(new Error(chrome.runtime.lastError.message));
+              return;
+            }
 
-        // 其次检查 results 本身是否有效（防御性编程）
-        if (!results || !results.length) {
-          console.error('[AI Translator] executeScript returned no results');
-          reject(new Error('注入脚本无返回值，可能页面不允许注入'));
-          return;
-        }
+            // 其次检查 results 本身是否有效（防御性编程）
+            if (!results || !results.length) {
+              console.error('[AI Translator] executeScript returned no results');
+              reject(new Error('注入脚本无返回值，可能页面不允许注入'));
+              return;
+            }
 
-        const result = results[0].result;
-        if (result?.error) {
-          reject(new Error(result.error));
-          return;
-        }
+            const result = results[0].result;
+            if (result?.error) {
+              reject(new Error(result.error));
+              return;
+            }
 
-        if (!result?.translation) {
-          reject(new Error(BUILTIN_AI_ERRORS.EMPTY_RESULT));
-          return;
-        }
+            if (!result?.translation) {
+              reject(new Error(BUILTIN_AI_ERRORS.EMPTY_RESULT));
+              return;
+            }
 
-        resolve(result.translation);
+            resolve(result.translation);
+          }
+        );
       }
     );
   });
 }
 
 /**
- * 构建注入 MAIN world 的完整脚本字符串
- * 
- * 重要：注入体必须完全自包含（MAIN world 无扩展上下文）。
- * 核函数（withTimeout / detectSourceLanguage / formatDiagnosticError）与超时常量
- * 来自 builtin-ai-core.js 共享模块（node 可测的同一份源码），注入时 .toString()
- * 展开嵌入——源码单份、注入体自包含，消除串内重复常量。
+ * 调用 MAIN world 中由 files 注入注册的本地翻译函数（自包含：只引用 window）
+ * executeScript 的 ScriptInjection 不支持 code 字符串（Unexpected property: 'code'），
+ * 因此主流程/核逻辑经 files 注入（builtin-ai-core.js + builtin-ai-inject.js），
+ * 这里仅携带参数做函数调用。
  */
-function buildBuiltInInjection(text, targetLang) {
-  return [
-    'var TIMEOUTS = ' + JSON.stringify(BuiltInAICore.TIMEOUTS) + ';',
-    BuiltInAICore.withTimeout.toString(),
-    BuiltInAICore.detectSourceLanguage.toString(),
-    BuiltInAICore.formatDiagnosticError.toString(),
-    '(' + builtInTranslateMain.toString() + ')(' + JSON.stringify(text) + ', ' + JSON.stringify(targetLang) + ');'
-  ].join('\n');
+function callInjectedBuiltIn(text, targetLang) {
+  if (typeof window.__aiTranslatorBuiltIn !== 'function') {
+    return { error: '本地翻译注入未就绪，请重试' };
+  }
+  return window.__aiTranslatorBuiltIn(text, targetLang);
 }
 
-/**
- * 注入到页面主世界执行的翻译主流程（toString 序列化后嵌入注入脚本）
- * 
- * 支持两种 API 命名空间：
- *   - window.Translator（Chrome 138+ 正式 API）
- *   - window.ai.translator（Chrome 131-137 实验阶段）
- * 
- * 注意：此函数体内的代码会被序列化注入，只能引用同脚本内声明的函数
- * （getTranslatorAPI / getDetectorAPI）与核函数（withTimeout / detectSourceLanguage /
- * formatDiagnosticError，由 buildBuiltInInjection 在脚本顶部展开）。
- * 
- * @param {string} text - 要翻译的文本
- * @param {string} targetLang - BCP 47 目标语言码（如 'zh', 'en'）
- * @returns {{translation?: string, error?: string}}
- */
-function builtInTranslateMain(text, targetLang) {
-  // 获取 Translator API（兼容新旧命名空间）
-  function getTranslatorAPI() {
-    if (typeof window.Translator !== 'undefined' && typeof window.Translator.create === 'function') {
-      return window.Translator;
-    }
-    if (window.ai && window.ai.translator && typeof window.ai.translator.create === 'function') {
-      return window.ai.translator;
-    }
-    return null;
-  }
-
-  // 获取 LanguageDetector API（兼容新旧命名空间）
-  function getDetectorAPI() {
-    if (typeof window.LanguageDetector !== 'undefined' && typeof window.LanguageDetector.create === 'function') {
-      return window.LanguageDetector;
-    }
-    if (window.ai && window.ai.languageDetector && typeof window.ai.languageDetector.create === 'function') {
-      return window.ai.languageDetector;
-    }
-    return null;
-  }
-
-  return (function () {
-    return (async function () {
-      try {
-        // 1. 检查 API 可用性
-        var TranslatorAPI = getTranslatorAPI();
-        if (!TranslatorAPI) {
-          return {
-            error: 'Chrome 内置翻译 API 不可用。请确保：\n1) Chrome 版本 ≥ 131\n2) 已开启 chrome://flags/#translation-api\n3) 非无痕模式'
-          };
-        }
-
-        // 2. 检测源语言（用 LanguageDetector，失败回退 'en'）
-        var detectResult = await detectSourceLanguage(text, getDetectorAPI());
-        var sourceLang = detectResult.sourceLang;
-        console.log('[Built-in AI] Source language: ' + sourceLang +
-          (detectResult.detected ? ' (detected)' : ' (fallback)') +
-          (detectResult.error ? ' [detection error: ' + detectResult.error + ']' : ''));
-
-        // 3. 构建 create() 参数
-        var createOptions = {
-          sourceLanguage: sourceLang,
-          targetLanguage: targetLang
-        };
-
-        // 4. 尝试 create()，带 monitor 回调跟踪下载进度
-        var translator;
-        var createErr = null;
-        try {
-          console.log('[Built-in AI] Calling Translator.create({ sourceLanguage: "' + sourceLang + '", targetLanguage: "' + targetLang + '" })');
-          translator = await withTimeout(
-            TranslatorAPI.create(createOptions),
-            TIMEOUTS.TRANSLATOR_CREATE,
-            '翻译器初始化超时（' + (TIMEOUTS.TRANSLATOR_CREATE / 1000) + '秒）'
-          );
-        } catch (err) {
-          createErr = err;
-          console.error('[Built-in AI] Translator.create() failed:', err.name, err.message);
-        }
-
-        // 5. 如果 create() 成功，直接翻译
-        // 内置翻译 API 会吞掉输入中的所有换行，无法保留原文段落结构。
-        // 改为逐行翻译：按 \n 切分，非空行逐行 translate()，空行原样保留，最后拼回。
-        if (translator) {
-          console.log('[Built-in AI] Translator created, translating line by line...');
-          var lines = text.split('\n');
-          var translatedLines = [];
-          for (var i = 0; i < lines.length; i++) {
-            var line = lines[i];
-            if (line.trim() === '') {
-              translatedLines.push(line);
-              continue;
-            }
-            var lineResult = await withTimeout(
-              translator.translate(line),
-              TIMEOUTS.TRANSLATOR_EXECUTE,
-              '翻译执行超时（' + (TIMEOUTS.TRANSLATOR_EXECUTE / 1000) + '秒）'
-            );
-            // 空值防御：translate() 异常返回 null/undefined/空串时回退原文行，避免拼出 "undefined"
-            if (lineResult == null || String(lineResult).trim() === '') {
-              lineResult = line;
-            }
-            translatedLines.push(lineResult);
-          }
-          var result = translatedLines.join('\n');
-
-          if (!result || result.trim() === '') {
-            return { error: '翻译结果为空，请重试' };
-          }
-
-          return { translation: result.trim() };
-        }
-
-        // 6. create() 失败 → 查 availability 做诊断
-        var diagnosis = 'unknown';
-        if (TranslatorAPI.availability) {
-          try {
-            diagnosis = await withTimeout(
-              TranslatorAPI.availability({
-                sourceLanguage: sourceLang,
-                targetLanguage: targetLang
-              }),
-              TIMEOUTS.AVAILABILITY_CHECK,
-              '可用性检测超时'
-            );
-          } catch (e) {
-            diagnosis = 'check_failed';
-            console.error('[Built-in AI] availability check failed:', e.message);
-          }
-        }
-
-        // 7. 根据 diagnosis 给出精准错误
-        if (diagnosis === 'after-download' || diagnosis === 'downloadable') {
-          return {
-            error: '离线翻译语言包未安装（' + sourceLang + ' → ' + targetLang + '）。请在扩展设置页点击「安装语言包」下载。\n\n' +
-                   '或直接访问：chrome://on-device-translation-internals/'
-          };
-        }
-        if (diagnosis === 'unavailable') {
-          return {
-            error: '语言对 (' + sourceLang + ' → ' + targetLang + ') 暂不支持离线翻译'
-          };
-        }
-
-        // readily / available / unknown / check_failed → 输出完整诊断报告
-        return {
-          error: formatDiagnosticError(createErr, diagnosis, sourceLang, targetLang)
-        };
-      } catch (error) {
-        console.error('[Built-in AI] Translation error:', error);
-        return { error: '翻译失败：' + (error.message || '未知错误') };
-      }
-    })();
-  })();
-}
 
 // ==================== 图片翻译（多模态 LLM）====================
 

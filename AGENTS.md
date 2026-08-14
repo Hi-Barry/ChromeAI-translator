@@ -210,10 +210,15 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 
 ### MAIN world 注入约束
 
-`injectBuiltInTranslate()` 被 `chrome.scripting.executeScript({world:'MAIN'})` 序列化注入，必须**完全自包含**：
+本地 AI 翻译使用**两段式注入**（`ScriptInjection` 不支持 `code` 字符串）：
 
-- 不能引用外部变量或 Chrome API（除 `console`）
-- 超时常量在函数内部重新定义（重复 config.js 的值）
+1. `executeScript({ files: ['builtin-ai-core.js', 'builtin-ai-inject.js'], world: 'MAIN' })` — 核模块以 top-level var 注册全局 `BuiltInAICore`，注入脚本把主流程注册到 `window.__aiTranslatorBuiltIn`
+2. `executeScript({ func: callInjectedBuiltIn, args: [text, targetLang] })` — 自包含短函数携带参数调用
+
+约束：
+
+- 注入脚本（builtin-ai-inject.js）只能引用注入的全局 `BuiltInAICore` 与 `window`（MAIN world 可用），不能引用任何扩展 API
+- 核逻辑（诊断/语言检测/超时）单份定义于 builtin-ai-core.js（node 可测），注入文件引用同一全局
 - 兼容新旧 API 命名空间：`window.Translator` / `window.ai.translator`、`window.LanguageDetector` / `window.ai.languageDetector`
 - `Translator.create({sourceLanguage:'en'})` 在 Chrome 138+ 是**必填**参数
 
@@ -254,7 +259,8 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | `http-request.js` | ~170 | HTTP 深模块：错误归一/超时/重试/SSE 流式读取单点实现，fetch 可注入（request seam），错误类型化 http/network/timeout/parse |
 | `cache-context.js` | ~110 | 缓存上下文模块：getCache/setCache/withCache，语言/模式经 storage 订阅单点维护（cache store seam） |
 | `translation-cache.js` | ~150 | 共享缓存模块：键 `targetLanguage|mode|text`，LRU 100 + IndexedDB v2 |
-| `builtin-ai-core.js` | ~140 | 本地 AI 纯核：TIMEOUTS/withTimeout/detectSourceLanguage/formatDiagnosticError，注入时 toString 展开（源码单份） |
+| `builtin-ai-core.js` | ~140 | 本地 AI 纯核：TIMEOUTS/withTimeout/detectSourceLanguage/formatDiagnosticError，注入 MAIN world 注册全局（源码单份，node 可测） |
+| `builtin-ai-inject.js` | ~150 | 本地 AI 注入脚本：主流程 + 注册 `window.__aiTranslatorBuiltIn`（files 注入，引用全局 BuiltInAICore） |
 | `message-utils.js` | ~70 | 共享消息协议：`handleTabMessage` 广播核对 / `isExtensionPage` |
 | `sidepanel.js` | ~280 | 侧边栏：双视图切换、翻译调用、localStorage 历史（上限可配，按天分组） |
 | `sidepanel.html` | 57 | 侧边栏 UI：主视图（输入+结果）+ 历史视图 |
@@ -312,7 +318,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 ### 已知反模式与陷阱
 
 1. **MV3 禁止 ES 模块** — `export`/`import` 会直接崩溃。用 `window.*` 全局 + `importScripts()`。
-2. **`injectBuiltInTranslate` 自包含约束** — 核函数（诊断/语言检测/超时）在 builtin-ai-core.js 单份定义，注入时 `.toString()` 展开嵌入，壳内只能引用同脚本声明的函数，不能引用任何外部变量或 Chrome API。
+2. **本地 AI 两段式注入** — 核函数（诊断/语言检测/超时）在 builtin-ai-core.js 单份定义（node 可测），builtin-ai-inject.js 引用全局 `BuiltInAICore` 并注册 `window.__aiTranslatorBuiltIn`；背景层先 files 注入再 func 调用（`ScriptInjection` 不支持 `code`），改动注入机制时保持两段式。
 3. **HTTP 请求统一走 `request()` 深模块** — 禁止在 background.js 直接写 fetch/AbortController/重试循环/`startsWith('HTTP')` 嗅探；错误已类型化（RequestError.type: http/network/timeout/parse），message 向后兼容。
 4. **缓存读写必须经缓存上下文模块** — 语言/模式键维度由模块订阅维护，不要在调用方自持状态机（会造成读写键分叉）。
 3. **PDF viewer 不支持选区/全文翻译** — PDF.js 将内容渲染为 canvas，DOM 不可选。
