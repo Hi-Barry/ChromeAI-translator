@@ -57,6 +57,12 @@ var RemoteAssembly = (function () {
       finalSystemPrompt += '\n保留原文的段落结构和换行。';
     }
 
+    // 强制翻译全部内容：词表/列表原样输出是常见模型行为（如 "summary, report, ..." 照搬），
+    // 老用户 storage 的旧提示词不含此约束，必须在此处追加而非只改 DEFAULT_CONFIG
+    if (!finalSystemPrompt.includes('翻译全部文本') && !finalSystemPrompt.includes('原样')) {
+      finalSystemPrompt += '\n翻译全部文本内容，包括单词、短语和列表项，不要原样照搬（专有名词除外）。';
+    }
+
     // 检测供应商和模型能力
     var provider = detectProvider(apiBaseUrl);
     var isThinkingModel = modelSupportsThinking(actualModel);
