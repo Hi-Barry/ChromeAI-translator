@@ -18,7 +18,6 @@ var dom = {
   resultMeta: document.getElementById('resultMeta'),
   loading: document.getElementById('loadingIndicator'),
   error: document.getElementById('errorMsg'),
-  modeBadge: document.getElementById('modeBadge'),
   historyList: document.getElementById('historyList'),
   btnClearHistory: document.getElementById('btnClearHistory'),
 };
@@ -137,25 +136,6 @@ function updateMeta() {
   dom.resultMeta.textContent = _resultMode ? '\u7FFB\u8BD1\u6A21\u5F0F: ' + (MODE_MAP[_resultMode] || _resultMode) : '';
 }
 
-function updateModeBadge() {
-  try {
-    if (typeof window.loadConfig === 'function') {
-      window.loadConfig().then(function (config) {
-        var mode = (typeof window.getEffectiveMode === 'function')
-          ? window.getEffectiveMode(config)
-          : (config.translationMode || 'remote');
-        dom.modeBadge.textContent = MODE_MAP[mode] || mode;
-      }).catch(function () {
-        dom.modeBadge.textContent = '\u8FDC\u7A0B';
-      });
-    } else {
-      dom.modeBadge.textContent = '\u8FDC\u7A0B';
-    }
-  } catch (e) {
-    dom.modeBadge.textContent = '\u8FDC\u7A0B';
-  }
-}
-
 // ==================== 翻译 ====================
 function doTranslate() {
   hideError();
@@ -222,8 +202,6 @@ function handleKeydown(e) {
 
 // ==================== 初始化 ====================
 function init() {
-  try { updateModeBadge(); } catch (e) { console.error('[SidePanel]', e); }
-
   // 读取历史上限配置（默认 300）
   try {
     if (typeof window.loadConfig === 'function') {
