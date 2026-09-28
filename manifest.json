@@ -8,6 +8,9 @@
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
+  "action": {
+    "default_title": "AI翻译助手（点击打开侧边栏）"
+  },
   "permissions": [
     "storage",
     "activeTab",

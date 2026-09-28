@@ -550,8 +550,22 @@ createContextMenus();
 
 // ==================== 侧边栏 ====================
 // 点击扩展图标打开侧边栏
+// 主路径：浏览器原生行为，Chrome 系最可靠；Vivaldi 等浏览器可能不支持（静默不生效）
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(function (e) {
   console.warn('[AI Translator] 侧边栏初始化失败:', e);
+});
+
+// 兜底：openPanelOnActionClick 不生效的浏览器（如 Vivaldi）点击图标会触发 onClicked。
+// sidePanel.open() 有硬性约束——只能在用户手势的同步调用栈内调用：
+// 此处必须保持回调首行直接调用，前面绝不能 await 任何异步操作（读配置/storage 都不行），
+// 否则手势状态丢失必然报 "may only be called in response to a user gesture"；
+// 失败后延迟重试同样永远无效（手势不可恢复），因此只记录一次并给出替代入口指引。
+chrome.action.onClicked.addListener(function (tab) {
+  if (!tab || !tab.id) return;
+  chrome.sidePanel.open({ tabId: tab.id }).catch(function (e) {
+    console.warn('[AI Translator] sidePanel.open() 失败:', e.message,
+      '——替代入口：把扩展面板地址添加为浏览器侧边面板/网页面板');
+  });
 });
 
 chrome.contextMenus.onClicked.addListener(function (info, tab) {
