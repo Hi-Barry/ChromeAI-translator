@@ -1,6 +1,6 @@
 # 仓库指南
 
-> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.7.0（版本号以 `manifest.json` 为准）。
+> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.7.0（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
 
 ---
 
@@ -37,36 +37,30 @@ manifest.json
  │    ├── chrome.contextMenus / chrome.commands — 右键菜单 + 快捷键
  │    └── chrome.sidePanel.setPanelBehavior — 点击图标打开侧边栏
  │
- ├── config.js — 共享配置枢纽，通过 window.* 全局导出 + 调试日志开关 debugLog()
- │    ├── content_scripts[0] 中在 content.js 前加载（第二个入口复用同一隔离世界的全局）
+ ├── config.js — 共享配置枢纽，通过 window.* 全局导出
+ │    └── 单一 content_scripts 入口中按依赖顺序加载（见 manifest.json）
  │    ├── background.js 用 importScripts(chrome.runtime.getURL('config.js')) 加载
  │    ├── options.html 用 <script> 加载
- │    ├── sidepanel.html 用 <script> 加载
- │    └── pdf-viewer.html 用 <script> 加载
+ │    └── sidepanel.html 用 <script> 加载
  │
  ├── 共享纯逻辑模块（双模式加载：浏览器全局 + node:test；改动后跑 `node --test`）
  │    ├── text-split.js — 句子切分与 2000 字符阈值（区块翻译切分策略）
  │    ├── sse-parser.js — SSE 流解析（background importScripts 使用）
  │    ├── translation-cache.js — 翻译缓存（键 targetLanguage|mode|text，LRU+IndexedDB v2）
- │    ├── cache-context.js — 缓存上下文（getCache/setCache/withCache，语言/模式由 storage 订阅维护）
- │    ├── code-fragments.js — 内联 <code> 占位符（翻译前占位、译文还原）
- │    ├── toast.js — 页面轻提示唯一实现（Toast.show，info/warn/error 三色）
  │    └── message-utils.js — 消息协议（handleTabMessage 广播核对 / isExtensionPage）
- │    （共享模块只在 content_scripts[0] 声明一次：两个入口 matches 相同，
- │     同一隔离世界共享全局；重复声明会重复执行，translation-cache 还会重置 LRU）
  │
  ├── content.js (注入所有页) — 文本选择弹窗翻译
  │    ├── chrome.runtime.onMessage('trigger-translation')
- │    ├── window.__aiTranslatorShow* — 供 image-translate.js 直接调用弹窗
- │    └── 共享 CacheContext（LRU 100 + IndexedDB）
+ │    ├── window.__aiTranslatorShow* — 供 image-translate.js 调弹窗
+ │    └── 共享 TranslationCache（max 100）
  │
  ├── page-translate.js (注入所有页) — 区块选区翻译 (FAB+Picker)
  │    ├── chrome.runtime.sendMessage → background 翻译请求
- │    └── 共享 CacheContext 两级缓存，translateBlocks() 并发 5 批量翻译
+ │    └── 共享 TranslationCache 两级缓存
  │
  ├── image-translate.js (注入所有页) — 截图 OCR 翻译
  │    ├── chrome.runtime.sendMessage({action:'translate-image'|'capture-tab'})
- │    └── 直接调用 window.__aiTranslatorShowImage*；监听 'ai-translator:trigger-image-picker'（FAB 菜单）
+ │    └── CustomEvent('ai-translator:*') ↔ page-translate.js 通信
  │
  ├── sidepanel.html+js+css — 侧边栏翻译面板（点击扩展图标打开）
  │    ├── chrome.runtime.sendMessage({action:'translate'}) → background
@@ -77,8 +71,9 @@ manifest.json
  │    └── chrome.storage.sync CRUD
  │
  └── pdf-viewer.html+init.js — PDF.js 完整 Viewer
-      ├── 通过 <script> 直接加载 config.js / content.js / page-translate.js / image-translate.js 等（非 content_scripts）
-      └── 去水印：右键菜单 'pdf-toggle-watermark' ↔ background 'toggle-watermark'/'update-watermark-menu'
+      ├── 通过 <script> 直接加载 content.js 等（非 content_scripts）
+      ├── 去水印：右键菜单 'pdf-toggle-watermark' ↔ background 'toggle-watermark'/'update-watermark-menu'
+      └── 通过 <script> 直接加载 content.js 等（非 content_scripts）
 ```
 
 ### 消息协议
@@ -103,9 +98,7 @@ manifest.json
 **关键通信细节**：
 
 - **普通页 vs 扩展页**：`sendTabTrigger()` 检测 `tab.url.startsWith('chrome-extension://')`，普通页用 `chrome.tabs.sendMessage`，扩展页用 `chrome.runtime.sendMessage`（广播，接收方用 `chrome.tabs.getCurrent()` 核对 `_targetTabId`）。
-- **content.js ↔ image-translate.js**：直接调用 `window.__aiTranslatorShowImagePopup/Error/Loading`（同一 content script 隔离世界，无 IPC 往返；CustomEvent 兜底路径已删除）。
-- **page-translate.js → image-translate.js**：FAB 菜单通过 `window.dispatchEvent(new CustomEvent('ai-translator:trigger-image-picker'))` 触发。
-- **content_scripts 两个入口**：共享模块（config/text-split/translation-cache/cache-context/message-utils）只在入口 1 声明，入口 2 只列自己独有的文件（code-fragments/toast/page-translate/image-translate）。
+- **content.js ↔ image-translate.js**：两种机制并用 — `window.__aiTranslatorShowImagePopup/Error/Loading` 直接调用 + `CustomEvent` 事件监听。
 - **config.js 多重加载**：service worker 用 `importScripts`，options/sidepanel 用 `<script>`，content script 在 manifest 中声明。确保所有修改兼容三种上下文。
 
 ### 翻译管道
@@ -135,11 +128,13 @@ manifest.json
 
 | 路径 | 用途 |
 |------|------|
-| `./` | 源文件在根目录（~26 个根目录源文件 + `tests/`，约 5800 行，不含 vendor/），无 src/ 分层 |
+| `./` | 所有源文件在根目录，无 src/ 分层 |
 | `icons/` | PNG 图标 (16/48/128) + HTML5 Canvas 生成器 |
 | `vendor/pdfjs/` | PDF.js v6.1.200 手动 vendored（build/ + web/ + wasm/） |
 | `docs/` | README.zh-CN.md（中文版 README，英文版在根目录 README.md） |
-| `.github/workflows/` | CRX 发布工作流 |
+| `tests/` | `node --test` 纯逻辑测试与源码级守卫（无浏览器依赖） |
+| `scripts/e2e/` | 零依赖浏览器冒烟测试（真实 Chrome + CDP + 内置 mock） |
+| `.github/workflows/` | `ci.yml`（单元测试 + 冒烟测试 + 打包内容校验）、`release.yml`（CRX 发布） |
 
 ---
 
@@ -192,14 +187,13 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 
 ### 存储策略
 
-- **`chrome.storage.sync`**：用户配置（23 个键，含调试开关 `debugLog`）。`get(DEFAULT_CONFIG)` 自动合并默认值。
-- **`chrome.storage.local`**：弹窗位置 `popupPos`（拖动持久化，无需跨设备同步，避开 sync 写入配额）。
-- **`localStorage`**：仅 sidepanel.js 存翻译历史（键 `sidepanel_history`，上限取配置 `historyLimit`，默认 300 条）。
-- **实时同步**：`chrome.storage.onChanged` 监听在 content.js、options.js、sidepanel.js 中都有。
-- **内存 LRU Cache**：由 `translation-cache.js` 统一维护（100 条，键 `targetLanguage|mode|text`，本地/远程不会互相污染）。
-- **IndexedDB**：共享持久化缓存（库名 `ChromeAITranslateCache`，表 `translations`，v2）。
-- 查询路径：LRU → IndexedDB → API。写路径：API → LRU + IndexedDB（fire-and-forget）+ DOM 插入。
-- **调试日志**：`debugLog()` 默认关闭，仅当 `chrome.storage.sync` 中 `debugLog: true` 时输出；用户文本不进控制台。
+- **`chrome.storage.sync`**：所有用户配置（约 22 个键）。`get(DEFAULT_CONFIG)` 自动合并默认值。
+- **`localStorage`**：仅 sidepanel.js 存翻译历史（键 `sidepanel_history`，上限 50 条）。
+- **无 `chrome.storage.local`**。
+- **实时同步**：`chrome.storage.onChanged` 监听在 content.js 和 options.js 中都有。
+- **内存 LRU Cache**：content.js 中 `Map` (100 条)，键为 `"text|mode"` 防止本地/远程污染。
+- **IndexedDB**：page-translate.js 中持久化翻译缓存（库名 `ChromeAITranslateCache`，表 `translations`）。
+- 查询路径：Map → IndexedDB → API。写路径：API → Map + DOM 插入 + IndexedDB（fire-and-forget）。
 
 ### DOM 操作约定
 
@@ -244,58 +238,60 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 |--------|------|------|
 | Service Worker | 无持久状态，每次请求重新 `loadConfig()` | background.js |
 | Service Worker | `recentRedirects` Map（PDF 去重，5s 窗口，max 100，内存） | background.js |
-| content.js IIFE 闭包 | `selectedText`, `currentPopup`, `userConfig`, `popupCache` 等 ~15 个变量 | content.js |
-| page-translate.js IIFE 闭包 | `pickerActive`, `currentPick`, `fabDismissed`, `blockCache`, `pageAllTranslating` 等 | page-translate.js |
+| content.js IIFE 闭包 | `selectedText`, `currentPopup`, `userConfig`, `translationCache` 等 ~15 个变量 | content.js |
+| page-translate.js IIFE 闭包 | `pickerActive`, `currentPick`, `fabDismissed`, `translationCache`, `_db` 等 | page-translate.js |
 | image-translate.js IIFE 闭包 | `pickerActive`, `isDragging` 等 | image-translate.js |
 | sidepanel.js 全局 | `_resultText`, `_resultMode`, `dom` 引用 | sidepanel.js |
-| 持久化配置 | `chrome.storage.sync`（23 个键） | 全局 |
-| 弹窗位置 | `chrome.storage.local['popupPos']` | content.js |
-| sidepanel 历史 | `localStorage['sidepanel_history']`（上限 `historyLimit`，默认 300） | sidepanel.js |
+| 持久化配置 | `chrome.storage.sync`（22 个键） | 全局 |
+| sidepanel 历史 | `localStorage['sidepanel_history']`（50 条） | sidepanel.js |
 
 ---
 
 ## 重要文件速查
 
-| 文件 | 行数 | 核心职责 |
-|------|------|----------|
-| `config.js` | ~310 | 唯一配置枢纽：默认值、语言映射、错误消息、工具函数、`debugLog()` 开关 |
-| `manifest.json` | 102 | MV3 清单：权限、content_scripts（2 个入口）、background、快捷键、side_panel |
-| `background.js` | ~760 | Service Worker：翻译路由/执行、PDF 拦截、右键菜单、侧边栏 |
-| `content.js` | ~975 | Content Script：文本选择弹窗、CSS 适配、拖动/缩放（缓存经缓存上下文模块） |
-| `page-translate.js` | ~835 | 区块翻译引擎：Picker Mode、FAB 三项菜单、`translateBlocks()` 批量并发 |
-| `image-translate.js` | ~575 | 截图 OCR 翻译：PDF canvas/ captureVisibleTab/ 页面元素三种截图 |
-| `text-split.js` | ~90 | 共享纯逻辑：句子切分（中英文标点 + 缩写豁免）与 2000 字符阈值 |
-| `code-fragments.js` | ~50 | 内联 `<code>` 占位符模块：翻译前占位、译文还原，混合块中代码片段保持原样 |
-| `remote-assembly.js` | ~160 | 远程 LLM 组装模块：buildTextRequest/buildImageRequest（URL/headers/prompt/思考参数，校验文案与既有一致） |
-| `sse-parser.js` | ~70 | 共享纯逻辑：SSE 流解析（data:/[DONE]/结尾 flush） |
-| `http-request.js` | ~170 | HTTP 深模块：错误归一/超时/重试/SSE 流式读取单点实现，fetch 可注入（request seam），错误类型化 http/network/timeout/parse |
-| `cache-context.js` | ~110 | 缓存上下文模块：getCache/setCache/withCache，语言/模式经 storage 订阅单点维护（cache store seam） |
-| `translation-cache.js` | ~150 | 共享缓存模块：键 `targetLanguage|mode|text`，LRU 100 + IndexedDB v2 |
-| `builtin-ai-core.js` | ~140 | 本地 AI 纯核：TIMEOUTS/withTimeout/detectSourceLanguage/formatDiagnosticError，注入 MAIN world 注册全局（源码单份，node 可测） |
-| `builtin-ai-inject.js` | ~150 | 本地 AI 注入脚本：主流程 + 注册 `window.__aiTranslatorBuiltIn`（files 注入，引用全局 BuiltInAICore） |
-| `message-utils.js` | ~70 | 共享消息协议：`handleTabMessage` 广播核对 / `isExtensionPage` |
-| `toast.js` | 80 | 页面轻提示唯一实现：`Toast.show(message, type)`，info/warn/error 三色 |
-| `sidepanel.js` | ~280 | 侧边栏：双视图切换、翻译调用、localStorage 历史（上限可配，按天分组） |
-| `sidepanel.html` | 57 | 侧边栏 UI：主视图（输入+结果）+ 历史视图 |
-| `sidepanel.css` | ~260 | 侧边栏样式（`sp-*` 前缀，CSS 变量体系） |
-| `options.js` | ~510 | 设置页：配置 CRUD、语言包检测、API 测试、UI 绑定 |
-| `options.html` | ~330 | 设置页 HTML：两列卡片布局，5 个配置分区 |
-| `options.css` | ~930 | 设置页样式：极简风格，CSS 变量体系 |
-| `translator-popup.css` | ~300 | 弹窗样式：极简圆角、Flex、8 边/角 resize handle |
-| `page-translate.css` | ~230 | 区块翻译样式：FAB、高亮框、翻译块 |
-| `pdf-viewer.html` | ~1235 | PDF.js 完整 Viewer UI（修改自官方 viewer.html） |
-| `pdf-viewer-init.js` | ~210 | 初始化：拦截 `?file=`、配置 Worker/路径、加载 PDF、权限检查、去水印 |
-| `pdf-polyfill.js` | 17 | `Math.sumPrecise` polyfill（Kahan 求和） |
-| `README.md` | 84 | 英文版 README |
-| `docs/README.zh-CN.md` | - | 中文版 README |
-| `vendor/pdfjs/build/pdf.mjs` | ~28K | PDF.js 核心库 v6.1.200 |
-| `vendor/pdfjs/web/viewer.mjs` | ~19K | PDF.js Viewer 应用 UI |
+| 文件 | 核心职责 |
+|------|----------|
+| `config.js` | 唯一配置枢纽：默认值、语言映射、错误消息、工具函数（超时已迁出） |
+| `manifest.json` | MV3 清单：权限、content_scripts、background、快捷键、side_panel |
+| `background.js` | Service Worker：翻译路由/执行、PDF 拦截、右键菜单、侧边栏 |
+| `content.js` | Content Script：文本选择弹窗、CSS 适配、拖动/缩放（缓存经缓存上下文模块） |
+| `page-translate.js` | 区块翻译引擎：Picker Mode、FAB（缓存经缓存上下文模块） |
+| `image-translate.js` | 截图 OCR 翻译：PDF canvas/ captureVisibleTab/ 页面元素三种截图 |
+| `text-split.js` | 共享纯逻辑：句子切分（中英文标点 + 缩写豁免）与 2000 字符阈值 |
+| `code-fragments.js` | 内联 `<code>` 占位符模块：翻译前占位、译文还原，混合块中代码片段保持原样 |
+| `remote-assembly.js` | 远程 LLM 组装模块：buildTextRequest/buildImageRequest（URL/headers/prompt/思考参数，校验文案与既有一致） |
+| `sse-parser.js` | 共享纯逻辑：SSE 流解析（data:/[DONE]/结尾 flush） |
+| `http-request.js` | HTTP 深模块：错误归一/超时/重试/SSE 流式读取单点实现，fetch 可注入（request seam），错误类型化 http/network/timeout/parse |
+| `cache-context.js` | 缓存上下文模块：getCache/setCache/withCache，语言/模式经 storage 订阅单点维护（cache store seam） |
+| `translation-cache.js` | 共享缓存模块：键 `targetLanguage|mode|text`，LRU 100 + IndexedDB v2 |
+| `builtin-ai-core.js` | 本地 AI 纯核：TIMEOUTS/withTimeout/detectSourceLanguage/formatDiagnosticError，注入 MAIN world 注册全局（源码单份，node 可测） |
+| `builtin-ai-inject.js` | 本地 AI 注入脚本：主流程 + 注册 `window.__aiTranslatorBuiltIn`（files 注入，引用全局 BuiltInAICore） |
+| `request-generation.js` | 共享请求代际令牌：begin/epoch/invalidate/isCurrent（丢弃陈旧结果、还原作废在途请求） |
+| `toast.js` | 共享 toast：单份实现，info/warn/error 三色（注入页与 PDF viewer 共用） |
+| `message-utils.js` | 共享消息协议：`handleTabMessage` 广播核对 / `isExtensionPage` |
+| `sidepanel.js` | 侧边栏：双视图切换、翻译调用、localStorage 历史（上限可配，按天分组） |
+| `sidepanel.html` | 侧边栏 UI：主视图（输入+结果）+ 历史视图 |
+| `sidepanel.css` | 侧边栏样式（`sp-*` 前缀，CSS 变量体系） |
+| `options.js` | 设置页：配置 CRUD、语言包检测、API 测试、UI 绑定 |
+| `options.html` | 设置页 HTML：两列卡片布局，5 个配置分区 |
+| `options.css` | 设置页样式：极简风格，CSS 变量体系 |
+| `translator-popup.css` | 弹窗样式：极简圆角、Flex、8 边/角 resize handle |
+| `page-translate.css` | 区块翻译样式：FAB、高亮框、翻译块 |
+| `pdf-viewer.html` | PDF.js 完整 Viewer UI（修改自官方 viewer.html） |
+| `pdf-viewer-init.js` | 初始化：拦截 `?file=`、配置 Worker/路径、加载 PDF、权限检查、去水印 |
+| `pdf-polyfill.js` | `Math.sumPrecise` polyfill（Kahan 求和） |
+| `README.md` | 英文版 README |
+| `docs/README.zh-CN.md` | 中文版 README |
+| `vendor/pdfjs/build/pdf.mjs` | PDF.js 核心库 v6.1.200 |
+| `vendor/pdfjs/web/viewer.mjs` | PDF.js Viewer 应用 UI |
 
 ### 配置存储键清单
 
-**chrome.storage.sync**：文本翻译 `translationMode`, `apiKey`, `apiBaseUrl`, `model`, `customModel`, `targetLanguage`, `systemPrompt`, `disableThinking`；图片翻译 `imageApiKey`, `imageApiBaseUrl`, `imageModel`, `imageCustomModel`, `imageSystemPrompt`；UI 偏好 `fontSize`, `popupWidth`, `popupHeight`, `popupBorderColor`, `popupBorderWidth`, `fabPos`（FAB 拖动位置）；功能开关 `showPageTranslateFab`, `autoInterceptPdf`；历史 `historyLimit`（默认 300）；调试 `debugLog`（默认 false，无设置页 UI）
-**chrome.storage.local**：弹窗位置 `popupPos`（拖动持久化，无需跨设备同步，避开 sync 配额）
-**IndexedDB**：共享翻译缓存库 `ChromeAITranslateCache`（v2，缓存键 = `targetLanguage|mode|text`）
+> **权威来源**：`config.js` 的 `DEFAULT_CONFIG`（sync 默认值）与 `CACHE_STORAGE_KEY`（缓存键）。本节只解释分组意图，不复制完整键表，避免与代码漂移。
+
+- **chrome.storage.sync**：文本/图片翻译的 API 配置、UI 偏好、功能开关、`historyLimit`、`debugLog`。
+- **chrome.storage.local**：弹窗位置 `popupPos`（高频写入，避开 sync 配额）与译文缓存 `translation_cache_v1`。
+- **IndexedDB**：仅在无 `chrome.storage.local` 的环境（node 测试）作为缓存回退，不再写入被访问网站的 origin。
 
 `loadConfig()` 从 storage.sync 加载并合并 `DEFAULT_CONFIG`。`getEffectiveMode()` 在 REMOTE 无 API Key 时自动降级 LOCAL。
 
@@ -312,13 +308,15 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | **排版工具** | 无 Prettier/ESLint |
 | **PDF 库** | PDF.js v6.1.200（vendored 于 `vendor/pdfjs/`） |
 | **CI** | GitHub Actions（仅 release CRX 打包） |
-| **存储** | `chrome.storage.sync` + `chrome.storage.local` + IndexedDB + localStorage |
+| **存储** | `chrome.storage.sync` + IndexedDB + localStorage |
 
 ---
 
 ## 测试与 QA
 
-- **测试设施**：`node --test` 覆盖纯逻辑共享模块（`tests/` 目录，零 npm 依赖）。`tests/code-health.test.js` 是源码级守卫（toast 单实现 / manifest 不重复声明 / pdf-viewer 脚本顺序 / 选中文本不进控制台 / AGENTS.md 版本号与 manifest 一致）。浏览器侧行为（Chrome API、IndexedDB、PDF viewer）仍手工验证。
+> **UI/交互结论必须来自实测**：视觉、布局、动画、命中区域等判断以 `scripts/e2e/smoke.mjs`（可扩展为场景文件）或浏览器实测数据为准，不得只凭阅读 CSS 下结论——本次审计中仅凭 CSS 阅读得出的 4 条判断经实测后被证伪。
+
+- **测试设施**：`node --test` 覆盖纯逻辑共享模块（`tests/` 目录，零 npm 依赖）。浏览器侧行为（Chrome API、IndexedDB、PDF viewer）仍手工验证。
 - **验证方式**：手动加载解压扩展至 `chrome://extensions`，在实际页面中测试。
 - **已知边界条件**（新增功能时必检）：
   - PDF viewer 中所有 UI 元素必须挂 `documentElement` + capture 事件 + `setProperty('z-index', ...)`。
@@ -330,7 +328,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 
 ### 已知反模式与陷阱
 
-1. **MV3 的 content script / service worker 不能使用 ES 模块** — 它们是经典脚本，`export`/`import` 会直接崩溃；用 `window.*` 全局 + `importScripts()`。扩展页面不受此限制：`pdf-viewer.html` 里 PDF.js 的 `.mjs` 就以 `type="module"` 加载。
+1. **content script / service worker 禁止 ES 模块** — 这两个上下文里 `export`/`import` 会直接崩溃，用 `window.*` 全局 + `importScripts()`。PDF viewer 页面本身是普通网页，可以用 `type="module"`。
 2. **本地 AI 两段式注入** — 核函数（诊断/语言检测/超时）在 builtin-ai-core.js 单份定义（node 可测），builtin-ai-inject.js 引用全局 `BuiltInAICore` 并注册 `window.__aiTranslatorBuiltIn`；背景层先 files 注入再 func 调用（`ScriptInjection` 不支持 `code`），改动注入机制时保持两段式。
 3. **HTTP 请求统一走 `request()` 深模块** — 禁止在 background.js 直接写 fetch/AbortController/重试循环/`startsWith('HTTP')` 嗅探；错误已类型化（RequestError.type: http/network/timeout/parse），message 向后兼容。
 4. **缓存读写必须经缓存上下文模块** — 语言/模式键维度由模块订阅维护，不要在调用方自持状态机（会造成读写键分叉）。
@@ -339,9 +337,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 5. **`splitSentences` 中文切分依赖 `text-split.js` 共享模块** — 英文缩写（Mr./U.S.）有豁免表，中文句末标点直接切；阈值 `SPLIT_THRESHOLD=2000` 内整段单请求。
 6. **`_targetTabId` 广播机制** — 接收方统一用 `MessageUtils.handleTabMessage`，新增扩展页/接收方不要再手写 `tabs.getCurrent` 核对。
 7. **chrome.storage.sync 写入配额** — 弹窗位置已存 local；宽高写入 1.5s 防抖。
-8. **纯逻辑共享模块（`text-split.js`/`sse-parser.js`/`translation-cache.js`/`cache-context.js`/`code-fragments.js`/`toast.js`/`message-utils.js`）双模式加载** — top-level 无 chrome/DOM 依赖；浏览器用全局 var 绑定，node 用 `module.exports`；改动后必须跑 `node --test` 且同步更新 `manifest.json` content_scripts 与 `pdf-viewer.html` 的 `<script>` 列表。
-9. **共享模块只在 content_scripts 第一个入口声明** — 两个入口 `matches` 相同，同一隔离世界共享全局；重复声明会重复执行（`translation-cache.js` 重跑会重置 LRU）。入口 2 只列自己独有的文件。
-10. **用户文本不得进控制台** — 不要用 `console.log` 打印选中文本/请求体；统一用 `debugLog()`（默认关闭，`chrome.storage.sync.set({debugLog:true})` 开启）。
+8. **纯逻辑共享模块（`text-split.js`/`sse-parser.js`/`translation-cache.js`/`message-utils.js`/`toast.js`/`request-generation.js`）双模式加载** — top-level 无 chrome/DOM 依赖；浏览器用全局 var 绑定，node 用 `module.exports`；改动后必须跑 `node --test`。**新增模块时**：加入 `manifest.json` 的单一 content_scripts 入口（按依赖顺序）与 `pdf-viewer.html` 的 `<script>` 列表；这两处由 `tests/code-health.test.js` 校验，不靠人工比对两份清单。
 
 ---
 
@@ -349,18 +345,16 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 
 ### IMAGE_MODEL_OPTIONS (8 个预设，对象数组带 group 分组)
 
-唯一数据源：`options.js` 的 `renderImageModelOptions()` 据此生成设置页下拉框，`options.html` 不再手写选项。
-
 ```js
 [
-  { value: 'kimi-k2.6',                        label: 'Kimi K2.6 (Moonshot)',          group: 'Moonshot (Kimi)' },
-  { value: 'MiniMax-M3',                       label: 'MiniMax-M3',                    group: 'MiniMax' },
-  { value: 'qwen-vl-max',                      label: 'Qwen-VL-Max (DashScope)',       group: 'Qwen (通义千问)' },
-  { value: 'qwen3-vl-plus',                    label: 'Qwen3-VL-Plus (DashScope)',     group: 'Qwen (通义千问)' },
-  { value: 'Qwen/Qwen3-VL-235B-A22B-Instruct', label: 'Qwen3-VL-235B (SiliconFlow)',   group: 'SiliconFlow 中转' },
-  { value: 'Qwen/Qwen3-VL-30B-A3B-Instruct',   label: 'Qwen3-VL-30B-A3B (SiliconFlow)', group: 'SiliconFlow 中转' },
-  { value: 'moonshotai/Kimi-K2.6',             label: 'Kimi-K2.6 (SiliconFlow)',       group: 'SiliconFlow 中转' },
-  { value: 'custom',                           label: '自定义模型',                     group: '其他' }
+  { value: 'kimi-k2.6',                        label: 'Kimi K2.6 (Moonshot)',        group: 'Moonshot' },
+  { value: 'MiniMax-M3',                       label: 'MiniMax-M3',                  group: 'MiniMax' },
+  { value: 'qwen-vl-max',                      label: 'Qwen-VL-Max (DashScope)',     group: 'Qwen' },
+  { value: 'qwen3-vl-plus',                    label: 'Qwen3-VL-Plus (DashScope)',   group: 'Qwen' },
+  { value: 'Qwen/Qwen3-VL-235B-A22B-Instruct', label: 'Qwen3-VL-235B (SiliconFlow)', group: 'SiliconFlow' },
+  { value: 'Qwen/Qwen3-VL-30B-A3B-Instruct',   label: 'Qwen3-VL-30B-A3B (SiliconFlow)', group: 'SiliconFlow' },
+  { value: 'moonshotai/Kimi-K2.6',             label: 'Kimi-K2.6 (SiliconFlow)',     group: 'SiliconFlow' },
+  { value: 'custom',                           label: '自定义模型',                   group: '其他' }
 ]
 ```
 

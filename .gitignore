@@ -1,0 +1,20 @@
+# 依赖与构建产物（本仓库零依赖、无构建步骤，这里只防将来引入）
+node_modules/
+dist/
+*.zip
+
+# 测试与工具产生的临时文件
+*.log
+.e2e-profile/
+e2e-profile/
+coverage/
+
+# 浏览器冒烟测试的临时 profile（脚本自己会清理，兜底忽略）
+ext-e2e-*/
+
+# pi / 编辑器 / 操作系统噪声
+.pi-session/
+.pi-loop.json.lock
+nul
+.DS_Store
+Thumbs.db
