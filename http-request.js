@@ -211,11 +211,13 @@ async function readStream(response) {
         if (networkUsed < retries) {
           networkUsed++;
           lastRetry = 'network';
-          lastError = error;
+          if (!lastError) lastError = error;
           continue;
         }
 
-        throw RequestError(lastError ? lastError.message : '网络请求失败', { type: 'network', cause: lastError });
+        // 重试耗尽（或未重试）：保留真实原因（DNS/证书/连接拒绝…），不固定为一句笼统文案
+        var failure = error && error.message ? error.message : '网络请求失败';
+        throw RequestError(failure, { type: 'network', cause: error });
       }
     }
   }

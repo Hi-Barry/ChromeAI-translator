@@ -54,6 +54,32 @@ if (window.translatorContentScriptLoaded) {
     return getEffectiveMode(userConfig) || TRANSLATION_MODE.LOCAL;
   }
 
+  // 加载态看门狗：任何翻译都必须在有限时间内给出结果或明确错误。
+  // 预算必须大于最长请求预算（远程思考模型流式 120s + 重试余量），否则健康的长请求会被误判超时；
+  // 状态用显式标志判断，不依赖译文区文案（图片路径的加载文案与文本路径不同）。
+  var LOADING_WATCHDOG_MS = 130000;
+  var loadingWatchdogTimer = null;
+  var translationInFlight = false;
+
+  function clearLoadingWatchdog() {
+    translationInFlight = false;
+    if (loadingWatchdogTimer !== null) {
+      clearTimeout(loadingWatchdogTimer);
+      loadingWatchdogTimer = null;
+    }
+  }
+
+  function startLoadingWatchdog() {
+    clearLoadingWatchdog();
+    translationInFlight = true;
+    loadingWatchdogTimer = setTimeout(function () {
+      loadingWatchdogTimer = null;
+      if (!translationInFlight) return;
+      translationInFlight = false;
+      showTranslationError(new Error('翻译超时，请重试'));
+    }, LOADING_WATCHDOG_MS);
+  }
+
   var popupCache = CacheContext.create();
   popupCache.bind(chrome.storage.sync);
 
@@ -429,6 +455,8 @@ if (window.translatorContentScriptLoaded) {
       textEl.textContent = '正在翻译...';
     }
 
+    startLoadingWatchdog();
+
     // 重启加载超时提示
     loadingTimer = setTimeout(() => {
       const el = popup.querySelector('.translated-text');
@@ -483,6 +511,7 @@ if (window.translatorContentScriptLoaded) {
       clearTimeout(loadingTimer);
       loadingTimer = null;
     }
+    clearLoadingWatchdog();
     selectedText = '';
     isPinned = false;
     document.removeEventListener('click', handleOutsideClick);
@@ -549,6 +578,8 @@ if (window.translatorContentScriptLoaded) {
     } else {
       // 默认右上角（CSS 默认 top:12 right:12）
     }
+
+    startLoadingWatchdog();
 
     // 8 秒加载超时提示
     loadingTimer = setTimeout(() => {
@@ -742,6 +773,7 @@ if (window.translatorContentScriptLoaded) {
   }
 
   function updateTranslationResult(translation) {
+    clearLoadingWatchdog();
     // 清除加载超时定时器
     if (loadingTimer !== null) {
       clearTimeout(loadingTimer);
@@ -757,6 +789,7 @@ if (window.translatorContentScriptLoaded) {
   }
 
   function showTranslationError(error) {
+    clearLoadingWatchdog();
     // 清除加载超时定时器
     if (loadingTimer !== null) {
       clearTimeout(loadingTimer);
@@ -1000,6 +1033,8 @@ if (window.translatorContentScriptLoaded) {
     console.log('[AI Translator] __aiTranslatorShowImageLoading called');
     // 设置 loading 标志：翻译进行中，禁止点击空白关闭弹窗
     isImageTranslating = true;
+    // 图片翻译同样受看门狗保护（60s 请求预算之上）
+    startLoadingWatchdog();
     const label = '🖼️ 图片选区翻译';
     selectedText = label;
     // loading 阶段：如果已有弹窗先移除（可能是上一次翻译的残留），

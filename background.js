@@ -205,9 +205,12 @@ async function translateWithImageAPI(imageBase64, config) {
     thinkingDisabled: true
   });
 
-  // 请求执行、60s 超时、错误归一由 HTTP 深模块负责（图片翻译不重试）
+  // 请求执行、60s 超时、错误归一由 HTTP 深模块负责（图片翻译不重试：429 也不重试）
   try {
-    const { content: data } = await request(assembled.url, assembled.headers, assembled.body, { timeout: 60000 });
+    const { content: data } = await request(assembled.url, assembled.headers, assembled.body, {
+      timeout: 60000,
+      rateLimitRetries: 0
+    });
 
     if (!data.choices || !data.choices[0] || !data.choices[0].message) {
       console.error('[AI Translator] Invalid image response structure:', data);
@@ -221,10 +224,11 @@ async function translateWithImageAPI(imageBase64, config) {
 
     return translation.trim();
   } catch (error) {
-    if (error.name === 'RequestError' && error.type === 'timeout') {
-      throw new Error(getFriendlyErrorMessage(error));
-    }
-    throw error;
+    // 与文本路径一致：统一归一化，同时保留 type/status 供上层判断
+    const friendly = new Error(getFriendlyErrorMessage(error));
+    friendly.type = error && error.type;
+    friendly.status = error && error.status;
+    throw friendly;
   }
 }
 

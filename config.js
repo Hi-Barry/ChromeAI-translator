@@ -136,8 +136,20 @@ const BUILTIN_AI_ERRORS = {
 function getFriendlyErrorMessage(error) {
   if (!error || !error.message) return '未知错误';
 
-  // 检查 HTTP 状态码：用更精确的正则，避免 URL 里出现 401 等数字误匹配
-  // 形如 "HTTP 401" / "HTTP 401:" / "401:" （紧跟冒号）
+  // 1) 优先按结构化的状态码映射：RequestError 携带 status，
+  //    即使错误体是服务端英文原文（如 {"error":{"message":"Incorrect API key"}}）也能正确归一
+  if (error.status && ERROR_MESSAGES[String(error.status)]) {
+    return ERROR_MESSAGES[String(error.status)];
+  }
+
+  // 2) 按类型化错误归一（RequestError.type）：超时/网络/解析各有稳定文案
+  if (error.type === 'timeout') return ERROR_MESSAGES['abort'];
+  if (error.type === 'network' && /Failed to fetch|NetworkError|Load failed/i.test(error.message)) {
+    return ERROR_MESSAGES['ENOTFOUND'];
+  }
+
+  // 3) 回落到文案匹配：用更精确的正则，避免 URL 里出现 401 等数字误匹配
+  //    形如 "HTTP 401" / "HTTP 401:" / "401:" （紧跟冒号）
   for (const [code, msg] of Object.entries(ERROR_MESSAGES)) {
     const httpRe = new RegExp('HTTP\\s+' + code + '\\b', 'i');
     const colonRe = new RegExp('(?:^|\\s)' + code + '\\s*:', '');
@@ -147,7 +159,8 @@ function getFriendlyErrorMessage(error) {
   }
 
   // 检查网络错误（ENOTFOUND/ETIMEDOUT/ECONNREFUSED 这些 errno 形式更精确）
-  if (error.name === 'AbortError' || /\babort\b/i.test(error.message)) {
+  // 真实文案多为 "The operation was aborted"，故同时接受 abort / aborted
+  if (error.name === 'AbortError' || /abort(ed)?\b/i.test(error.message)) {
     return ERROR_MESSAGES['abort'];
   }
   if (/\bENOTFOUND\b/.test(error.message)) return ERROR_MESSAGES['ENOTFOUND'];
