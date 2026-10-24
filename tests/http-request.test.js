@@ -235,12 +235,12 @@ test('超时：AbortError 归一为 timeout 错误，不重试', async () => {
   assert.equal(attempt, 1);
 });
 
-test('解析后的请求携带 signal（AbortController）', async () => {
+test('解析后的请求携带可用的 AbortSignal', async () => {
   const fetch = fetchWith(() => mockResponse({ body: '{}' }));
   await request('u', {}, {}, { timeout: 1000, fetch });
-  assert.ok(fetch.calls[0].init.signal instanceof AbortController
-    ? false
-    : (fetch.calls[0].init.signal && fetch.calls[0].init.signal.aborted === false));
+  const signal = fetch.calls[0].init.signal;
+  assert.ok(signal instanceof AbortSignal, 'signal 必须是 AbortSignal');
+  assert.equal(signal.aborted, false, '请求进行中不应已 abort');
 });
 
 // ==================== 流式 ====================
