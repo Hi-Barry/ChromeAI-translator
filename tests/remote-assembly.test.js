@@ -141,3 +141,28 @@ test('TRANSLATION_MODE 枚举经 require 可见（双模式加载成立）', () 
   assert.equal(TRANSLATION_MODE.REMOTE, 'remote');
   assert.equal(TRANSLATION_MODE.LOCAL, 'local');
 });
+
+// ==================== 请求体 stream 字段（思考模型必须真正流式） ====================
+
+test('文本请求：思考模型且未关闭思考时，请求体包含 stream: true', () => {
+  const r = RemoteAssembly.buildTextRequest(
+    Object.assign({}, baseConfig, { model: 'deepseek-reasoner' }),
+    'Hello'
+  );
+  assert.equal(r.needsStreaming, true);
+  assert.equal(r.body.stream, true);
+});
+
+test('文本请求：思考模型但关闭思考时，不带 stream 字段', () => {
+  const r = RemoteAssembly.buildTextRequest(
+    Object.assign({}, baseConfig, { model: 'deepseek-reasoner', disableThinking: true }),
+    'Hello'
+  );
+  assert.equal(r.needsStreaming, false);
+  assert.equal(Object.prototype.hasOwnProperty.call(r.body, 'stream'), false);
+});
+
+test('文本请求：普通模型不带 stream 字段', () => {
+  const r = RemoteAssembly.buildTextRequest(baseConfig, 'Hello');
+  assert.equal(Object.prototype.hasOwnProperty.call(r.body, 'stream'), false);
+});

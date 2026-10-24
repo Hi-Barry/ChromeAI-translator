@@ -78,6 +78,11 @@ var RemoteAssembly = (function () {
       ]
     };
 
+    // 读取方式与请求参数必须一致：执行层按流式读取时，请求体必须真的要求流式
+    if (needsStreaming) {
+      requestBody.stream = true;
+    }
+
     // 根据供应商和模型能力添加思考模式参数
     if (isThinkingModel) {
       if (disableThinking) {

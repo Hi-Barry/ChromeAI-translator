@@ -55,24 +55,28 @@ async function translateWithAPI(text, config) {
 
   let translation;
   try {
-    const { content: data } = await request(assembled.url, assembled.headers, assembled.body, opts);
+    const { content: data, format } = await request(assembled.url, assembled.headers, assembled.body, opts);
 
-    if (assembled.needsStreaming) {
-      // 流式：深模块已解析 SSE（忽略 reasoning_content，[DONE] 提前停止）
+    // 流式且确实是 SSE：深模块已累积好译文文本
+    const isSseText = assembled.needsStreaming && format === 'sse';
+    if (isSseText) {
       translation = data;
     } else {
-      if (!data.choices || !data.choices[0] || !data.choices[0].message) {
+      // 非流式，或网关无视 stream:true 仍回普通 JSON：同一条提取/校验路径
+      if (!data || !data.choices || !data.choices[0] || !data.choices[0].message) {
         console.error('[AI Translator] Invalid response structure:', data);
         throw new Error('API响应格式无效');
       }
       translation = data.choices[0].message.content;
     }
 
-    if (!translation || translation.trim() === '') {
-      throw new Error('翻译结果为空');
+    if (!translation || String(translation).trim() === '') {
+      throw new Error(assembled.needsStreaming
+        ? '流式响应为空：该模型或网关可能不支持 stream'
+        : '翻译结果为空');
     }
 
-    return translation.trim();
+    return String(translation).trim();
   } catch (error) {
     throw new Error(getFriendlyErrorMessage(error));
   }
