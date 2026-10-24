@@ -75,3 +75,13 @@ test('.gitignore 覆盖本仓库的本地噪声', () => {
     assert.ok(ignore.includes(entry), `.gitignore 缺少 ${entry}`);
   });
 });
+
+test('Maestro 仓库身份已提交，生成的索引不入库', () => {
+  const identity = read('.workflow/repository.json');
+  const parsed = JSON.parse(identity);
+  assert.strictEqual(parsed.schema_version, 'repository-identity/1.0', '仓库身份 schema 不正确');
+  assert.ok(parsed.repo_id, '缺少 repo_id');
+  const ignore = read('.gitignore');
+  assert.ok(ignore.includes('.workflow/kg/'), '.gitignore 必须忽略 .workflow/kg/（生成的索引库）');
+  assert.ok(ignore.includes('.workflow/search-cache.json'), '.gitignore 必须忽略搜索缓存');
+});

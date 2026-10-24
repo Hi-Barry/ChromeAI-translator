@@ -18,3 +18,12 @@ ext-e2e-*/
 nul
 .DS_Store
 Thumbs.db
+
+# Maestro 工作区：仓库身份要提交，生成的索引/缓存不入库
+.workflow/kg/
+.workflow/search-cache.json
+.workflow/search-daemon.json
+.workflow/embedding-index.bin
+.workflow/wiki-index.json
+.workflow/*.lock
+.workflow/tmp/
