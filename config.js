@@ -3,6 +3,9 @@
  * 避免 DEFAULT_CONFIG 在多个文件中重复定义
  */
 
+// 译文缓存的扩展存储键（内容脚本写入、设置页清除，唯一来源）
+const CACHE_STORAGE_KEY = 'translation_cache_v1';
+
 // ==================== 翻译模式枚举 ====================
 const TRANSLATION_MODE = {
   LOCAL: 'local',     // Chrome 内置离线翻译 (TranslateKit，无需网络)
@@ -236,6 +239,7 @@ async function loadConfig() {
 
 // 导出配置（由于 Chrome Extension 不支持 ES Module，使用全局变量）
 if (typeof window !== 'undefined') {
+  window.CACHE_STORAGE_KEY = CACHE_STORAGE_KEY;
   window.TRANSLATION_MODE = TRANSLATION_MODE;
   window.BUILTIN_AI_LANG_MAP = BUILTIN_AI_LANG_MAP;
   window.ON_DEVICE_TRANSLATION_INTERNALS = ON_DEVICE_TRANSLATION_INTERNALS;
@@ -256,6 +260,7 @@ if (typeof window !== 'undefined') {
 // 注意：loadConfig 依赖 chrome.storage，node 侧不可调用（导出仅供检测类纯函数使用）。
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
+    CACHE_STORAGE_KEY: CACHE_STORAGE_KEY,
     TRANSLATION_MODE: TRANSLATION_MODE,
     BUILTIN_AI_LANG_MAP: BUILTIN_AI_LANG_MAP,
     DEFAULT_CONFIG: DEFAULT_CONFIG,

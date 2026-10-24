@@ -2,7 +2,9 @@
  * 翻译缓存模块 - 划词弹窗与区块翻译共享
  *
  * 键 = `${targetLanguage}|${mode}|${text}`（语言维度防止换语言后命中旧译文）
- * 实现 = 内存 LRU（上限 100，get/set 均提升最近使用）+ IndexedDB 持久化（fire-and-forget 写）
+ * 实现 = 内存 LRU（上限 100，get/set 均提升最近使用）
+ *        + 持久层：扩展存储 chrome.storage.local（跨站/跨会话共享，不落页面域）；
+ *          node 测试等无扩展存储的环境回落到 IndexedDB
  *
  * 双模式加载：
  *  - 浏览器：top-level var 绑定为全局变量，content script / pdf-viewer <script> 直接引用
@@ -48,6 +50,112 @@ var TranslationCache = (function () {
         resolve(null);
       }
     });
+  }
+
+  // ==================== 持久层后端 ====================
+  // 内容脚本里 chrome.storage.local 可用：译文绝不写进被访问网站的 origin。
+  // node 测试 / 无扩展存储环境回落到 IndexedDB（保持既有测试与降级行为）。
+  var PERSIST_LIMIT = 800;
+  var WRITE_DEBOUNCE_MS = 500;
+  var storageKey = (typeof CACHE_STORAGE_KEY === 'string' && CACHE_STORAGE_KEY) || 'translation_cache_v1';
+  var mirror = null;        // { cacheKey: value }
+  var writeTimer = null;
+  var watchedArea = null;
+
+  function extensionStorage() {
+    if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) return null;
+    return chrome.storage.local;
+  }
+
+  var legacyCleanupDone = false;
+
+  // 旧版本把译文写进被访问网站的 origin（ChromeAITranslateCache）。
+  // 迁移到扩展存储后，顺手把残留库删掉（每个页面一次，失败忽略）。
+  function cleanupLegacyDb() {
+    if (legacyCleanupDone) return;
+    legacyCleanupDone = true;
+    if (typeof indexedDB === 'undefined' || !indexedDB.deleteDatabase) return;
+    try {
+      indexedDB.deleteDatabase(DB_NAME);
+    } catch (e) {
+      /* 删除失败不影响主流程 */
+    }
+  }
+
+  function loadMirror() {
+    if (mirror) return Promise.resolve(mirror);
+    var area = extensionStorage();
+    if (!area) return Promise.resolve(null);
+    cleanupLegacyDb();
+    return area.get(storageKey).then(function (res) {
+      mirror = (res && res[storageKey]) || {};
+      return mirror;
+    }).catch(function () {
+      mirror = {};
+      return mirror;
+    });
+  }
+
+  function pruneMirror() {
+    var keys = Object.keys(mirror);
+    if (keys.length <= PERSIST_LIMIT) return;
+    // 对象键顺序即插入顺序：淘汰最旧的（超出部分）
+    var excess = keys.length - PERSIST_LIMIT;
+    for (var i = 0; i < excess; i++) delete mirror[keys[i]];
+  }
+
+  function scheduleWrite() {
+    var area = extensionStorage();
+    if (!area) return;
+    if (writeTimer !== null) clearTimeout(writeTimer);
+    writeTimer = setTimeout(function () {
+      writeTimer = null;
+      if (!mirror) return;
+      pruneMirror();
+      var payload = {};
+      payload[storageKey] = mirror;
+      // 写失败不影响翻译：缓存是加速层
+      area.set(payload).catch(function () {});
+    }, WRITE_DEBOUNCE_MS);
+  }
+
+  // 外部（如设置页“清除缓存”）删除/替换存储键时，所有标签页立即失效
+  function watchStorage() {
+    var area = extensionStorage();
+    if (!area || !chrome.storage.onChanged || watchedArea === area) return;
+    watchedArea = area;
+    chrome.storage.onChanged.addListener(function (changes, areaName) {
+      if (areaName !== 'local' || !changes || !changes[storageKey]) return;
+      var next = changes[storageKey].newValue;
+      mirror = next && typeof next === 'object' ? next : {};
+      map.clear();
+    });
+  }
+
+  function storageGet(key) {
+    return loadMirror().then(function (m) {
+      if (!m) return undefined;
+      var value = m[key];
+      return typeof value === 'string' ? value : undefined;
+    });
+  }
+
+  function storageSet(key, value) {
+    return loadMirror().then(function (m) {
+      if (!m) return;
+      delete m[key];
+      m[key] = value;
+      scheduleWrite();
+    });
+  }
+
+  function storageClear() {
+    mirror = {};
+    var area = extensionStorage();
+    if (!area) return;
+    var payload = {};
+    payload[storageKey] = {};
+    area.set(payload).catch(function () {});
   }
 
   function dbGet(key) {
@@ -111,7 +219,12 @@ var TranslationCache = (function () {
    * @returns {Promise<string|undefined>}
    */
   function getPersisted(text, targetLanguage, mode) {
-    return dbGet(cacheKey(text, targetLanguage, mode));
+    var key = cacheKey(text, targetLanguage, mode);
+    if (extensionStorage()) {
+      watchStorage();
+      return storageGet(key);
+    }
+    return dbGet(key);
   }
 
   /**
@@ -126,7 +239,12 @@ var TranslationCache = (function () {
       map.delete(map.keys().next().value);
     }
     map.set(key, value);
-    dbSet(key, value);
+    if (extensionStorage()) {
+      watchStorage();
+      storageSet(key, value);
+    } else {
+      dbSet(key, value);
+    }
   }
 
   /**
@@ -134,7 +252,12 @@ var TranslationCache = (function () {
    */
   function clear() {
     map.clear();
-    dbClear();
+    if (extensionStorage()) {
+      watchStorage();
+      storageClear();
+    } else {
+      dbClear();
+    }
   }
 
   return {
