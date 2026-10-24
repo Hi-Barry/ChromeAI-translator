@@ -27,6 +27,8 @@ var fabMenuHideTimer = null;
   // 翻译缓存：缓存上下文模块（键 = text|targetLanguage|mode）
   // 语言/模式由模块内部订阅 storage 统一维护，读写同源，调用方不接触键维度
   var blockCache = CacheContext.create();
+  // 请求代际：“还原整页”推进代际，使所有在途翻译（单块与批次）自动作废
+  var pageGeneration = RequestGeneration.create();
   blockCache.bind(chrome.storage.sync);
 
   // ==================== DOM 工具 ====================
@@ -144,19 +146,32 @@ var fabMenuHideTimer = null;
     // picker 模式点同一块，触发重复 API 调用。这里用 'pending' 占位
     if (blockEl.hasAttribute('data-ai-translated')) return;
     blockEl.setAttribute('data-ai-translated', 'pending');
+    // 并发表面：只读取当前代，不推进（否则并发的块会互相作废）
+    var token = pageGeneration.epoch();
 
     try {
-      // 查询顺序 LRU → IndexedDB → API → 回填，由缓存上下文模块单点实现
+      // 查询顺序 LRU → IndexedDB → API → 回填，由缓存上下文模块单点实现。
+      // 代际校验放在取数回调内：过期结果不进入缓存（缓存模块只在 fetchFn 成功时回填）
       var translation = await blockCache.withCache(text, function () {
-        return translateWithSplitting(text);
+        return translateWithSplitting(text).then(function (value) {
+          if (!pageGeneration.isCurrent(token)) {
+            throw new Error('STALE_TRANSLATION');
+          }
+          return value;
+        });
       });
+      if (!pageGeneration.isCurrent(token)) {
+        blockEl.removeAttribute('data-ai-translated');
+        return;
+      }
       // 还原 <code> 占位符为原始内容
       translation = CodeFragments.restore(translation, built.fragments);
       // insertTranslation 会把 data-ai-translated 从 'pending' 改成 'true'
       insertTranslation(blockEl, translation);
     } catch (err) {
-      // 翻译失败：清除 pending 标记，允许下次重试
+      // 翻译失败或已过期：清除 pending 标记，允许下次重试
       blockEl.removeAttribute('data-ai-translated');
+      if (err && err.message === 'STALE_TRANSLATION') return;
       throw err;
     }
   }
@@ -428,20 +443,25 @@ var fabMenuHideTimer = null;
       return;
     }
     pageAllTranslating = true;
+    var pageToken = pageGeneration.epoch();
     showToast('正在翻译整页（' + blocks.length + ' 个文本块）...', 'info');
     var failed = 0;
     var CONCURRENCY = 5;
-    for (var i = 0; i < blocks.length; i += CONCURRENCY) {
-      var batch = blocks.slice(i, i + CONCURRENCY);
-      await Promise.allSettled(batch.map(function (b) {
-        return translateSingleBlock(b).catch(function (err) {
-          failed++;
-          console.warn(LOG_PREFIX, 'Block translation failed:', err);
-        });
-      }));
+    try {
+      for (var i = 0; i < blocks.length; i += CONCURRENCY) {
+        if (!pageGeneration.isCurrent(pageToken)) break;
+        var batch = blocks.slice(i, i + CONCURRENCY);
+        await Promise.allSettled(batch.map(function (b) {
+          return translateSingleBlock(b).catch(function (err) {
+            failed++;
+            console.warn(LOG_PREFIX, 'Block translation failed:', err);
+          });
+        }));
+      }
+    } finally {
+      pageAllTranslating = false;
     }
-    pageAllTranslating = false;
-    if (failed > 0) {
+    if (failed > 0 && pageGeneration.isCurrent(pageToken)) {
       showToast(failed + ' 个文本块翻译失败，可再次触发翻译重试', 'warn');
     }
   }
@@ -484,6 +504,8 @@ var fabMenuHideTimer = null;
   // ==================== 还原全部 ====================
 
   function revertAll() {
+    // 推进代际：所有在途翻译（单块 + 整页批次）立即作废，不再插入译文
+    pageGeneration.invalidate();
     var translations = document.querySelectorAll('.ai-translation');
     for (var i = 0; i < translations.length; i++) {
       translations[i].remove();

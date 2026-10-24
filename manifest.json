@@ -35,6 +35,7 @@
         "text-split.js",
         "translation-cache.js",
         "cache-context.js",
+        "request-generation.js",
         "message-utils.js",
         "content.js"
       ],
@@ -49,6 +50,7 @@
       ],
       "js": [
         "cache-context.js",
+        "request-generation.js",
         "code-fragments.js",
         "page-translate.js",
         "image-translate.js"

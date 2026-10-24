@@ -47,7 +47,8 @@ manifest.json
  │    ├── text-split.js — 句子切分与 2000 字符阈值（区块翻译切分策略）
  │    ├── sse-parser.js — SSE 流解析（background importScripts 使用）
  │    ├── translation-cache.js — 翻译缓存（键 targetLanguage|mode|text，LRU+IndexedDB v2）
- │    └── message-utils.js — 消息协议（handleTabMessage 广播核对 / isExtensionPage）
+ │    ├── message-utils.js — 消息协议（handleTabMessage 广播核对 / isExtensionPage）
+ │    └── request-generation.js — 请求代际令牌（丢弃陈旧结果 / 还原作废在途请求）
  │
  ├── content.js (注入所有页) — 文本选择弹窗翻译
  │    ├── chrome.runtime.onMessage('trigger-translation')
@@ -265,6 +266,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | `builtin-ai-core.js` | ~140 | 本地 AI 纯核：TIMEOUTS/withTimeout/detectSourceLanguage/formatDiagnosticError，注入 MAIN world 注册全局（源码单份，node 可测） |
 | `builtin-ai-inject.js` | ~150 | 本地 AI 注入脚本：主流程 + 注册 `window.__aiTranslatorBuiltIn`（files 注入，引用全局 BuiltInAICore） |
 | `message-utils.js` | ~70 | 共享消息协议：`handleTabMessage` 广播核对 / `isExtensionPage` |
+| `request-generation.js` | ~50 | 共享纯逻辑：请求代际令牌（`begin`/`epoch`/`invalidate`/`isCurrent`） |
 | `sidepanel.js` | ~280 | 侧边栏：双视图切换、翻译调用、localStorage 历史（上限可配，按天分组） |
 | `sidepanel.html` | 57 | 侧边栏 UI：主视图（输入+结果）+ 历史视图 |
 | `sidepanel.css` | ~260 | 侧边栏样式（`sp-*` 前缀，CSS 变量体系） |
@@ -329,7 +331,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 5. **`splitSentences` 中文切分依赖 `text-split.js` 共享模块** — 英文缩写（Mr./U.S.）有豁免表，中文句末标点直接切；阈值 `SPLIT_THRESHOLD=2000` 内整段单请求。
 6. **`_targetTabId` 广播机制** — 接收方统一用 `MessageUtils.handleTabMessage`，新增扩展页/接收方不要再手写 `tabs.getCurrent` 核对。
 7. **chrome.storage.sync 写入配额** — 弹窗位置已存 local；宽高写入 1.5s 防抖。
-8. **纯逻辑共享模块（`text-split.js`/`sse-parser.js`/`translation-cache.js`/`message-utils.js`）双模式加载** — top-level 无 chrome/DOM 依赖；浏览器用全局 var 绑定，node 用 `module.exports`；改动后必须跑 `node --test` 且同步更新 `manifest.json` content_scripts 与 `pdf-viewer.html` 的 `<script>` 列表。
+8. **纯逻辑共享模块（`text-split.js`/`sse-parser.js`/`translation-cache.js`/`message-utils.js`/`request-generation.js`）双模式加载** — top-level 无 chrome/DOM 依赖；浏览器用全局 var 绑定，node 用 `module.exports`；改动后必须跑 `node --test` 且同步更新 `manifest.json` content_scripts 与 `pdf-viewer.html` 的 `<script>` 列表。
 
 ---
 
