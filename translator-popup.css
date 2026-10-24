@@ -97,7 +97,8 @@
 /* 加载状态 */
 .ai-translator-popup .translator-loading {
   font-size: 11px;
-  color: #667eea;
+  /* 原 #667eea 在白底仅 3.66:1，加深后 6.49:1 */
+  color: #4C51BF;
   animation: translator-pulse 1.5s ease-in-out infinite;
 }
 
@@ -366,4 +367,98 @@
 
 .ai-translator-popup .translator-header .translator-close-btn {
   right: 6px;
+}
+
+/* ==================== 深色主题 ==================== */
+/* 注入到第三方页面，故继续用 !important 守住着色（也压过 content.js 设置的
+   inline border-color / text color：用户配置的深色边框与文字在深色底上不可读）。
+   弹窗底色 #1B2330，正文 #E8EDF5（13.43:1），边框 #667C9C（3.71:1）
+   注意：不动 display:flex 与 z-index 契约。 */
+@media (prefers-color-scheme: dark) {
+  .ai-translator-popup {
+    background: #1B2330 !important;
+    border-color: #667C9C !important;
+    color: #E8EDF5 !important;
+    box-shadow: 0 2px 16px rgba(0, 0, 0, 0.55) !important;
+    /* 仅作用于本元素：让滚动条等原生 UI 跟随深色 */
+    color-scheme: dark;
+  }
+
+  .ai-translator-popup .translated-text {
+    color: #E8EDF5 !important;
+  }
+
+  .ai-translator-popup .translated-text code {
+    background: rgba(165, 180, 252, 0.16) !important;
+    color: #E8EDF5 !important;
+  }
+
+  .ai-translator-popup .translator-copy-btn,
+  .ai-translator-popup .translator-pin-btn {
+    background: rgba(255, 255, 255, 0.10) !important;
+    color: #CBD5E1 !important;
+  }
+
+  .ai-translator-popup .translator-copy-btn:hover,
+  .ai-translator-popup .translator-pin-btn:hover {
+    background: rgba(255, 255, 255, 0.18) !important;
+  }
+
+  .ai-translator-popup .translator-copy-btn.copied {
+    background: #16321F !important;
+    color: #BBF7D0 !important;
+  }
+
+  .ai-translator-popup .translator-pin-btn.pinned {
+    background: #1E3A5F !important;
+    color: #BFDBFE !important;
+    box-shadow: 0 0 0 1px rgba(191, 219, 254, 0.35) !important;
+  }
+
+  .ai-translator-popup .translator-loading {
+    color: #A5B4FC !important;
+  }
+
+  .ai-translator-popup .translator-error {
+    color: #FCA5A5 !important;
+  }
+
+  .ai-translator-popup .translator-drag-indicator {
+    background: rgba(255, 255, 255, 0.22) !important;
+  }
+
+  .ai-translator-popup .translator-header:hover .translator-drag-indicator {
+    background: rgba(255, 255, 255, 0.42) !important;
+  }
+
+  .ai-translator-popup ::-webkit-scrollbar-thumb {
+    background: #667C9C !important;
+  }
+
+  .ai-translator-selection-icon {
+    background: #1B2330 !important;
+    border-color: #A5B4FC !important;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55) !important;
+  }
+}
+
+/* ==================== 减弱动画 ==================== */
+@media (prefers-reduced-motion: reduce) {
+  .ai-translator-popup,
+  .ai-translator-selection-icon,
+  .ai-translator-popup .translator-loading,
+  .ai-translator-popup .translator-copy-btn,
+  .ai-translator-popup .translator-pin-btn,
+  .ai-translator-popup .translator-drag-indicator,
+  .ai-translator-popup .translator-resize-handle {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .ai-translator-selection-icon:hover,
+  .ai-translator-selection-icon:active,
+  .ai-translator-popup .translator-copy-btn:active,
+  .ai-translator-popup .translator-pin-btn:active {
+    transform: none !important;
+  }
 }
