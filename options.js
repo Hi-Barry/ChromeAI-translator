@@ -1,6 +1,8 @@
 // ==================== 1. DOM References ====================
 
 const dom = {
+  // 页头版本号（内容由 chrome.runtime.getManifest().version 填充）
+  appVersion: document.getElementById('appVersion'),
   // 文本翻译模型
   apiKey: document.getElementById('apiKey'),
   apiBaseUrl: document.getElementById('apiBaseUrl'),
@@ -96,7 +98,8 @@ function updateModeHint() {
     dom.modeHint.textContent = '使用 Chrome 内置离线 AI，无需联网，无需 API 密钥';
     dom.modeHint.className = 'hint hint-info';
   } else if (!hasKey) {
-    dom.modeHint.textContent = '未配置 API 密钥，将自动降级为离线翻译';
+    // 卡片显示「偏好」，徽章显示「本次实际生效的引擎」；两者不一致时提示必须解释原因
+    dom.modeHint.textContent = '已选择远程 LLM，但缺少 API 密钥 → 本次使用本地离线';
     dom.modeHint.className = 'hint hint-warning';
   } else {
     dom.modeHint.textContent = '已配置 API 密钥，使用大语言模型翻译';
@@ -287,54 +290,94 @@ async function testApiConnection() {
 
 // ==================== 7. Settings CRUD ====================
 
-async function loadSettings() {
+// ---- 焦点安全写入 ----
+// 外部（其他设置页实例 / content script）改动 storage 时会重新渲染整块 UI，
+// 但绝不能覆盖用户正在编辑的控件：document.activeElement 命中的控件直接跳过。
+function isFocused(el) {
+  return !!el && document.activeElement === el;
+}
+
+function applyValue(el, value) {
+  if (!el || isFocused(el)) return;
+  const next = value === undefined || value === null ? '' : String(value);
+  if (el.value !== next) el.value = next;
+}
+
+function applyChecked(el, checked) {
+  if (!el || isFocused(el)) return;
+  if (el.checked !== !!checked) el.checked = !!checked;
+}
+
+function applyText(el, text) {
+  if (!el) return;
+  if (el.textContent !== text) el.textContent = text;
+}
+
+// 单选组：任一 radio 获得焦点时整组跳过（改一个 checked 会连带清掉另一项，
+// 半应用的状态会与用户正在做的选择冲突）
+function applyModeRadio(mode) {
+  if (isFocused(dom.modeLocal) || isFocused(dom.modeRemote)) return;
+  const isLocal = mode === TRANSLATION_MODE.LOCAL;
+  if (dom.modeLocal.checked !== isLocal) dom.modeLocal.checked = isLocal;
+  if (dom.modeRemote.checked !== !isLocal) dom.modeRemote.checked = !isLocal;
+}
+
+// 单一渲染入口：初次加载与外部变更都走这里，派生状态（徽章 / 提示）不重复实现
+function renderConfig(config) {
+  // 文本翻译模型
+  applyValue(dom.apiKey, config.apiKey || '');
+  applyValue(dom.apiBaseUrl, config.apiBaseUrl || DEFAULT_CONFIG.apiBaseUrl);
+  applyValue(dom.model, config.model || DEFAULT_CONFIG.model);
+  applyValue(dom.customModel, config.customModel || '');
+  applyValue(dom.targetLanguage, config.targetLanguage || DEFAULT_CONFIG.targetLanguage);
+  applyValue(dom.systemPrompt, config.systemPrompt || DEFAULT_CONFIG.systemPrompt);
+  applyValue(dom.historyLimit, config.historyLimit !== undefined ? config.historyLimit : DEFAULT_CONFIG.historyLimit);
+  applyChecked(dom.disableThinking, config.disableThinking !== undefined ? config.disableThinking : DEFAULT_CONFIG.disableThinking);
+
+  // 图片翻译模型
+  applyValue(dom.imageApiKey, config.imageApiKey || '');
+  applyValue(dom.imageApiBaseUrl, config.imageApiBaseUrl || DEFAULT_CONFIG.imageApiBaseUrl);
+  applyValue(dom.imageModel, config.imageModel || DEFAULT_CONFIG.imageModel);
+  applyValue(dom.imageCustomModel, config.imageCustomModel || '');
+  applyValue(dom.imageSystemPrompt, config.imageSystemPrompt || DEFAULT_CONFIG.imageSystemPrompt);
+  toggleImageCustomModelInput();
+
+  applyModeRadio(config.translationMode || DEFAULT_CONFIG.translationMode);
+  updateModeHint();
+
+  // UI 设置
+  const fontSize = config.fontSize || DEFAULT_CONFIG.fontSize;
+  applyValue(dom.fontSize, fontSize);
+  applyText(dom.fontSizeValue, fontSize + 'px');
+  const popupWidth = config.popupWidth || DEFAULT_CONFIG.popupWidth;
+  applyValue(dom.popupWidth, popupWidth);
+  applyText(dom.popupWidthValue, popupWidth + 'px');
+  const popupHeight = config.popupHeight !== undefined ? config.popupHeight : DEFAULT_CONFIG.popupHeight;
+  applyValue(dom.popupHeight, popupHeight);
+  applyText(dom.popupHeightValue, popupHeight + 'px');
+  const popupBorderColor = config.popupBorderColor || DEFAULT_CONFIG.popupBorderColor;
+  applyValue(dom.popupBorderColor, popupBorderColor);
+  applyText(dom.popupBorderColorValue, String(popupBorderColor).toUpperCase());
+  const popupBorderWidth = config.popupBorderWidth || DEFAULT_CONFIG.popupBorderWidth;
+  applyValue(dom.popupBorderWidth, popupBorderWidth);
+  applyText(dom.popupBorderWidthValue, popupBorderWidth + 'px');
+  applyChecked(dom.showPageTranslateFab, config.showPageTranslateFab || false);
+  applyChecked(dom.autoInterceptPdf, config.autoInterceptPdf !== undefined ? config.autoInterceptPdf : DEFAULT_CONFIG.autoInterceptPdf);
+
+  toggleCustomModelInput();
+}
+
+/**
+ * @param {{quiet?: boolean}} [options] quiet=true 时不弹 toast（外部变更同步用）
+ */
+async function loadSettings(options) {
+  const quiet = !!(options && options.quiet);
   try {
     const config = await chrome.storage.sync.get(DEFAULT_CONFIG);
-
-    // 文本翻译模型
-    dom.apiKey.value = config.apiKey || '';
-    dom.apiBaseUrl.value = config.apiBaseUrl || DEFAULT_CONFIG.apiBaseUrl;
-    dom.model.value = config.model || DEFAULT_CONFIG.model;
-    dom.customModel.value = config.customModel || '';
-    dom.targetLanguage.value = config.targetLanguage || DEFAULT_CONFIG.targetLanguage;
-    dom.systemPrompt.value = config.systemPrompt || DEFAULT_CONFIG.systemPrompt;
-    dom.historyLimit.value = config.historyLimit !== undefined ? config.historyLimit : DEFAULT_CONFIG.historyLimit;
-    dom.disableThinking.checked = config.disableThinking !== undefined ? config.disableThinking : DEFAULT_CONFIG.disableThinking;
-
-    // 图片翻译模型
-    dom.imageApiKey.value = config.imageApiKey || '';
-    dom.imageApiBaseUrl.value = config.imageApiBaseUrl || DEFAULT_CONFIG.imageApiBaseUrl;
-    dom.imageModel.value = config.imageModel || DEFAULT_CONFIG.imageModel;
-    dom.imageCustomModel.value = config.imageCustomModel || '';
-    dom.imageSystemPrompt.value = config.imageSystemPrompt || DEFAULT_CONFIG.imageSystemPrompt;
-    toggleImageCustomModelInput();
-
-    const mode = config.translationMode || DEFAULT_CONFIG.translationMode;
-    if (mode === TRANSLATION_MODE.LOCAL) {
-      dom.modeLocal.checked = true;
-    } else {
-      dom.modeRemote.checked = true;
-    }
-    updateModeHint();
-
-    // UI 设置
-    dom.fontSize.value = config.fontSize || DEFAULT_CONFIG.fontSize;
-    dom.fontSizeValue.textContent = (config.fontSize || DEFAULT_CONFIG.fontSize) + 'px';
-    dom.popupWidth.value = config.popupWidth || DEFAULT_CONFIG.popupWidth;
-    dom.popupWidthValue.textContent = (config.popupWidth || DEFAULT_CONFIG.popupWidth) + 'px';
-    dom.popupHeight.value = config.popupHeight !== undefined ? config.popupHeight : DEFAULT_CONFIG.popupHeight;
-    dom.popupHeightValue.textContent = (config.popupHeight !== undefined ? config.popupHeight : DEFAULT_CONFIG.popupHeight) + 'px';
-    dom.popupBorderColor.value = config.popupBorderColor || DEFAULT_CONFIG.popupBorderColor;
-    dom.popupBorderColorValue.textContent = (config.popupBorderColor || DEFAULT_CONFIG.popupBorderColor).toUpperCase();
-    dom.popupBorderWidth.value = config.popupBorderWidth || DEFAULT_CONFIG.popupBorderWidth;
-    dom.popupBorderWidthValue.textContent = (config.popupBorderWidth || DEFAULT_CONFIG.popupBorderWidth) + 'px';
-    dom.showPageTranslateFab.checked = config.showPageTranslateFab || false;
-    dom.autoInterceptPdf.checked = config.autoInterceptPdf !== undefined ? config.autoInterceptPdf : DEFAULT_CONFIG.autoInterceptPdf;
-
-    toggleCustomModelInput();
+    renderConfig(config);
   } catch (error) {
     console.error('[AI Translator] Failed to load config:', error);
-    toast('加载配置失败', 'error');
+    if (!quiet) toast('加载配置失败', 'error');
   }
 }
 
@@ -504,14 +547,52 @@ function bindEvents() {
 }
 
 
-// ==================== 10. Init ====================
+// ==================== 10. 外部变更同步 ====================
+
+// 设置可能被其他设置页实例 / content script 写入（例如重置、同步同步）。
+// 监听 sync 区变化后复用 loadSettings() 重渲染派生状态（徽章 / 提示 / 未聚焦控件）。
+// local 区无需监听：options 页不消费 popupPos（弹窗位置只由 content.js 读写）。
+const EXTERNAL_RENDER_DELAY = 80;
+let externalRenderTimer = null;
+
+function scheduleExternalRender() {
+  if (externalRenderTimer !== null) clearTimeout(externalRenderTimer);
+  externalRenderTimer = setTimeout(() => {
+    externalRenderTimer = null;
+    loadSettings({ quiet: true });
+  }, EXTERNAL_RENDER_DELAY);
+}
+
+function watchExternalSettings() {
+  if (!(chrome?.storage?.onChanged?.addListener)) return;
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'sync') return;
+    if (!changes || Object.keys(changes).length === 0) return;
+    scheduleExternalRender();
+  });
+}
+
+// ==================== 11. Init ====================
+
+// 页头版本号唯一来源：manifest.json（避免 HTML 里写死的版本与真实版本漂移）
+function renderVersion() {
+  if (!dom.appVersion) return;
+  try {
+    const version = chrome.runtime.getManifest().version;
+    if (version) dom.appVersion.textContent = 'v' + version;
+  } catch (error) {
+    console.warn('[AI Translator] 读取扩展版本失败:', error);
+  }
+}
 
 function init() {
+  renderVersion();
   loadSettings();
   bindPresetUrls();
   bindRangePreviews();
   setupApiKeyToggle();
   bindEvents();
+  watchExternalSettings();
   requestAnimationFrame(checkBuiltInAI);
 }
 

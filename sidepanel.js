@@ -20,12 +20,23 @@ var dom = {
   error: document.getElementById('errorMsg'),
   historyList: document.getElementById('historyList'),
   btnClearHistory: document.getElementById('btnClearHistory'),
+  engineIndicator: document.getElementById('engineIndicator'),
 };
 
 var MODE_MAP = { local: '\u672C\u5730AI', remote: '\u8FDC\u7A0BAPI' };
 var _resultText = '';
 var _resultMode = '';
 var _historyLimit = 300;
+
+// 引擎指示器：配置侧（偏好）+ 响应侧（实际）
+var _engineState = {
+  translationMode: 'remote',
+  apiKey: '',
+  model: '',
+  customModel: ''
+};
+// 后台响应里的 mode（本次翻译实际生效的引擎），优先于配置推导
+var _engineOverride = '';
 
 // ==================== 视图切换 ====================
 function showView(name) {
@@ -157,6 +168,8 @@ function doTranslate() {
     dom.resultText.textContent = response.translation;
     _resultText = response.translation;
     _resultMode = response.mode || '';
+    // 用后台返回的实际模式刷新指示器（可能与本机配置推导的结果不同）
+    applyEngineOverride(response.mode);
     dom.resultArea.hidden = false;
     updateMeta();
     addHistory(text, response.translation, response.mode || '');
@@ -185,6 +198,8 @@ function doClear() {
   dom.resultArea.hidden = true;
   _resultText = '';
   _resultMode = '';
+  _engineOverride = '';
+  renderEngineIndicator();
   hideError();
   dom.inputText.focus();
 }
@@ -200,23 +215,135 @@ function handleKeydown(e) {
   }
 }
 
-// ==================== 初始化 ====================
-function init() {
-  // 读取历史上限配置（默认 300）
-  try {
-    if (typeof window.loadConfig === 'function') {
-      window.loadConfig().then(function (config) {
-        _historyLimit = config.historyLimit || 300;
-      }).catch(function () {});
-    }
-  } catch (e) { console.error('[SidePanel]', e); }
+// ==================== 引擎指示器 ====================
+// 三种状态（全部中文文案）：
+//   local    → 本地离线
+//   remote   → 远程 · <model>
+//   degraded → 已降级：缺少 API 密钥，使用本地离线（可点击打开设置页）
+function engineModelLabel() {
+  var model = _engineState.model || '';
+  if (model === 'custom') {
+    return _engineState.customModel || '\u81EA\u5B9A\u4E49\u6A21\u578B';
+  }
+  return model || '\u672A\u77E5\u6A21\u578B';
+}
 
-  // 设置页修改后即时同步上限
-  chrome.storage.onChanged.addListener(function (changes, area) {
-    if (area === 'sync' && changes.historyLimit) {
-      _historyLimit = changes.historyLimit.newValue || 300;
+// 实际引擎：优先后台响应，其次配置推导（remote 无密钥 → 降级 local）
+function engineStatus() {
+  var prefLocal = _engineState.translationMode === 'local';
+  var hasKey = !!(_engineState.apiKey || '').trim();
+  var effective = _engineOverride || (prefLocal ? 'local' : (hasKey ? 'remote' : 'local'));
+  if (effective === 'local') return prefLocal ? 'local' : 'degraded';
+  return 'remote';
+}
+
+function renderEngineIndicator() {
+  if (!dom.engineIndicator) return;
+  var state = engineStatus();
+
+  if (state === 'degraded') {
+    dom.engineIndicator.textContent = '\u5DF2\u964D\u7EA7\uFF1A\u7F3A\u5C11 API \u5BC6\u94A5\uFF0C\u4F7F\u7528\u672C\u5730\u79BB\u7EBF';
+    dom.engineIndicator.title = '\u70B9\u51FB\u6253\u5F00\u8BBE\u7F6E\u9875\u914D\u7F6E API \u5BC6\u94A5';
+    dom.engineIndicator.setAttribute('role', 'button');
+    dom.engineIndicator.setAttribute('tabindex', '0');
+  } else if (state === 'remote') {
+    dom.engineIndicator.textContent = '\u8FDC\u7A0B \u00B7 ' + engineModelLabel();
+    dom.engineIndicator.removeAttribute('title');
+    dom.engineIndicator.setAttribute('role', 'status');
+    dom.engineIndicator.removeAttribute('tabindex');
+  } else {
+    dom.engineIndicator.textContent = '\u672C\u5730\u79BB\u7EBF';
+    dom.engineIndicator.removeAttribute('title');
+    dom.engineIndicator.setAttribute('role', 'status');
+    dom.engineIndicator.removeAttribute('tabindex');
+  }
+
+  dom.engineIndicator.dataset.mode = state;
+  dom.engineIndicator.hidden = false;
+}
+
+function openOptionsFromEngine() {
+  if (!dom.engineIndicator || dom.engineIndicator.dataset.mode !== 'degraded') return;
+  try {
+    chrome.runtime.openOptionsPage();
+  } catch (e) {
+    console.warn('[SidePanel] \u6253\u5F00\u8BBE\u7F6E\u9875\u5931\u8D25:', e);
+  }
+}
+
+function bindEngineIndicator() {
+  if (!dom.engineIndicator) return;
+  dom.engineIndicator.addEventListener('click', openOptionsFromEngine);
+  dom.engineIndicator.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      openOptionsFromEngine();
     }
   });
+}
+
+function applyEngineConfig(config) {
+  config = config || {};
+  _engineState.translationMode = config.translationMode === 'local' ? 'local' : 'remote';
+  _engineState.apiKey = config.apiKey || '';
+  _engineState.model = config.model || '';
+  _engineState.customModel = config.customModel || '';
+  _engineOverride = '';
+  renderEngineIndicator();
+}
+
+// 后台响应里的 mode：'local' / 'remote'（其他值忽略，保留当前指示）
+function applyEngineOverride(mode) {
+  if (mode !== 'local' && mode !== 'remote') return;
+  _engineOverride = mode;
+  renderEngineIndicator();
+}
+
+function loadPanelConfig() {
+  var promise = null;
+  try {
+    if (typeof window.loadConfig === 'function') {
+      promise = window.loadConfig();
+    } else if (chrome && chrome.storage && chrome.storage.sync) {
+      // 默认值唯一来源：config.js 的 DEFAULT_CONFIG（不在调用方重复声明）
+      promise = chrome.storage.sync.get(typeof DEFAULT_CONFIG === 'object' ? DEFAULT_CONFIG : null);
+    }
+  } catch (e) {
+    console.warn('[SidePanel]', e);
+  }
+  if (!promise) return;
+  Promise.resolve(promise).then(function (config) {
+    _historyLimit = (config && config.historyLimit) || 300;
+    applyEngineConfig(config);
+  }).catch(function () {});
+}
+
+// ==================== 初始化 ====================
+function init() {
+  // 读取配置：历史上限 + 引擎指示器
+  loadPanelConfig();
+
+  // 设置页/其他上下文修改后即时同步：历史上限与引擎指示器
+  chrome.storage.onChanged.addListener(function (changes, area) {
+    if (area !== 'sync') return;
+    if (changes.historyLimit) {
+      _historyLimit = changes.historyLimit.newValue || 300;
+    }
+    var engineChanged = false;
+    ['translationMode', 'apiKey', 'model', 'customModel'].forEach(function (key) {
+      if (changes[key]) {
+        _engineState[key] = changes[key].newValue === undefined ? '' : changes[key].newValue;
+        engineChanged = true;
+      }
+    });
+    if (engineChanged) {
+      _engineOverride = '';
+      renderEngineIndicator();
+    }
+  });
+
+  renderEngineIndicator();
+  bindEngineIndicator();
 
   showView('main');
   dom.resultArea.hidden = true;
