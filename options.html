@@ -24,7 +24,7 @@
       <!-- ==================== 翻译模式 ==================== -->
       <div class="mode-grid">
         <label class="mode-card" id="modeCardLocal">
-          <input type="radio" name="translationMode" value="local" id="modeLocal" hidden>
+          <input type="radio" name="translationMode" value="local" id="modeLocal" class="sr-only">
           <svg class="mode-card__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 2L3 7v6c0 5.25 3.83 10 9 12 5.17-2 9-6.75 9-12V7l-9-5z"/>
             <path d="M9 12l2 2 4-4"/>
@@ -40,7 +40,7 @@
           </div>
         </label>
         <label class="mode-card" id="modeCardRemote">
-          <input type="radio" name="translationMode" value="remote" id="modeRemote" hidden>
+          <input type="radio" name="translationMode" value="remote" id="modeRemote" class="sr-only">
           <svg class="mode-card__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8L12 2z"/>
           </svg>
@@ -196,26 +196,7 @@
           <div class="form-row">
             <label class="form-row__label" for="imageModel">模型</label>
             <div class="form-row__control">
-              <select id="imageModel" class="form-select">
-                <optgroup label="Moonshot (Kimi)">
-                  <option value="kimi-k2.6">Kimi K2.6</option>
-                </optgroup>
-                <optgroup label="MiniMax">
-                  <option value="MiniMax-M3">MiniMax-M3</option>
-                </optgroup>
-                <optgroup label="Qwen (通义千问)">
-                  <option value="qwen-vl-max">Qwen-VL-Max</option>
-                  <option value="qwen3-vl-plus">Qwen3-VL-Plus</option>
-                </optgroup>
-                <optgroup label="SiliconFlow 中转">
-                  <option value="Qwen/Qwen3-VL-235B-A22B-Instruct">Qwen3-VL-235B</option>
-                  <option value="Qwen/Qwen3-VL-30B-A3B-Instruct">Qwen3-VL-30B-A3B</option>
-                  <option value="moonshotai/Kimi-K2.6">Kimi-K2.6</option>
-                </optgroup>
-                <optgroup label="其他">
-                  <option value="custom">自定义模型</option>
-                </optgroup>
-              </select>
+              <select id="imageModel" class="form-select"></select>
             </div>
           </div>
           <div class="form-row" id="imageCustomModelGroup" hidden>

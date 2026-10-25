@@ -249,6 +249,29 @@ function toggleImageCustomModelInput() {
   dom.imageCustomModelGroup.hidden = dom.imageModel.value !== 'custom';
 }
 
+/**
+ * 渲染图片模型下拉框：唯一数据源为 config.js 的 IMAGE_MODEL_OPTIONS
+ * （options.html 不再手写一份相同的 option 列表）
+ */
+function renderImageModelOptions() {
+  if (typeof IMAGE_MODEL_OPTIONS === 'undefined' || !dom.imageModel) return;
+  dom.imageModel.textContent = '';
+  const groupEls = new Map();
+  IMAGE_MODEL_OPTIONS.forEach(function (item) {
+    let groupEl = groupEls.get(item.group);
+    if (!groupEl) {
+      groupEl = document.createElement('optgroup');
+      groupEl.label = item.group;
+      groupEls.set(item.group, groupEl);
+      dom.imageModel.appendChild(groupEl);
+    }
+    const option = document.createElement('option');
+    option.value = item.value;
+    option.textContent = item.label;
+    groupEl.appendChild(option);
+  });
+}
+
 async function testApiConnection() {
   const apiKey = dom.apiKey.value.trim();
   const apiBaseUrl = dom.apiBaseUrl.value.trim() || DEFAULT_CONFIG.apiBaseUrl;
@@ -469,6 +492,15 @@ async function clearFabCache() {
   dom.clearFabCacheBtn.textContent = '正在清除...';
 
   try {
+    // 持久缓存现在存在扩展自己的 chrome.storage.local：删除存储键即可让所有标签页
+    // 立即失效（内容脚本监听 onChanged 清空内存镜像），不依赖逐个标签页消息可达。
+    const cacheKey = typeof CACHE_STORAGE_KEY === 'string' ? CACHE_STORAGE_KEY : 'translation_cache_v1';
+    try {
+      await chrome.storage.local.remove(cacheKey);
+    } catch (e) {
+      console.warn('[AI Translator] Failed to clear persisted cache:', e);
+    }
+
     const tabs = await chrome.tabs.query({});
     let count = 0;
     for (const tab of tabs) {
@@ -490,7 +522,7 @@ async function clearFabCache() {
         // 标签页未加载内容脚本，跳过
       }
     }
-    toast('已清除 ' + count + ' 个标签页的选区翻译缓存', 'success');
+    toast('已清除翻译缓存（全局生效，覆盖 ' + count + ' 个标签页）', 'success');
   } catch (error) {
     toast('清除缓存失败: ' + error.message, 'error');
   } finally {
@@ -587,6 +619,7 @@ function renderVersion() {
 
 function init() {
   renderVersion();
+  renderImageModelOptions();
   loadSettings();
   bindPresetUrls();
   bindRangePreviews();

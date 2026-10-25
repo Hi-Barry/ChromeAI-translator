@@ -4,10 +4,10 @@
 
 // 防止重复初始化
 if (window.translatorContentScriptLoaded) {
-  console.log('[AI Translator] Content script already loaded');
+  debugLog('[AI Translator] Content script already loaded');
 } else {
   window.translatorContentScriptLoaded = true;
-  console.log('[AI Translator] Content script loaded');
+  debugLog('[AI Translator] Content script loaded');
 
   // 当前选中的文本
   let selectedText = '';
@@ -24,8 +24,6 @@ if (window.translatorContentScriptLoaded) {
   let selectionIconTimer = null;
   let pendingTranslateText = '';
   let isPinned = false;
-  let lastMouseX = 0;
-  let lastMouseY = 0;
   const SELECTION_ICON_TIMEOUT = 5000;
 
   // 用户偏好配置（从 chrome.storage.sync 加载）
@@ -54,8 +52,39 @@ if (window.translatorContentScriptLoaded) {
     return getEffectiveMode(userConfig) || TRANSLATION_MODE.LOCAL;
   }
 
+  var popupReturnFocusEl = null;
+
+  // 加载态看门狗：任何翻译都必须在有限时间内给出结果或明确错误。
+  // 预算必须大于最长请求预算（远程思考模型流式 120s + 重试余量），否则健康的长请求会被误判超时；
+  // 状态用显式标志判断，不依赖译文区文案（图片路径的加载文案与文本路径不同）。
+  var LOADING_WATCHDOG_MS = 130000;
+  var loadingWatchdogTimer = null;
+  var translationInFlight = false;
+
+  function clearLoadingWatchdog() {
+    translationInFlight = false;
+    if (loadingWatchdogTimer !== null) {
+      clearTimeout(loadingWatchdogTimer);
+      loadingWatchdogTimer = null;
+    }
+  }
+
+  function startLoadingWatchdog() {
+    clearLoadingWatchdog();
+    translationInFlight = true;
+    loadingWatchdogTimer = setTimeout(function () {
+      loadingWatchdogTimer = null;
+      if (!translationInFlight) return;
+      translationInFlight = false;
+      showTranslationError(new Error('翻译超时，请重试'));
+    }, LOADING_WATCHDOG_MS);
+  }
+
   var popupCache = CacheContext.create();
   popupCache.bind(chrome.storage.sync);
+
+  // 请求代际：判定异步结果是否仍属于当前请求（选中 A→选中 B 时丢弃 A 的迟到结果）
+  var popupGeneration = RequestGeneration.create();
 
   // ==================== 弹窗尺寸管理 ====================
   // 弹窗宽度 & 字体大小统一使用 chrome.storage.sync 持久化
@@ -383,19 +412,37 @@ if (window.translatorContentScriptLoaded) {
     }
 
     createTranslatorPopup(text);
-    requestTranslation(text)
-      .then(({ translation, mode }) => {
-        popupCache.setCache(text, translation);
+    const token = popupGeneration.begin();
+    translateWithCache(text)
+      .then(({ translation }) => {
+        if (!popupGeneration.isCurrent(token)) return;
         updateTranslationResult(translation);
       })
       .catch(error => {
+        if (!popupGeneration.isCurrent(token)) return;
         showTranslationError(error);
       });
+  }
+
+  /**
+   * 缓存感知的翻译：LRU → 扩展存储持久层 → 网络请求（并回填）
+   * 持久层命中让「刷新后」「跨站」都能复用同一份缓存；查询顺序只在这里维护。
+   */
+  async function translateWithCache(text) {
+    let mode = currentEffectiveMode();
+    const translation = await popupCache.withCache(text, async function () {
+      const response = await requestTranslation(text);
+      if (response.mode) mode = response.mode;
+      return response.translation;
+    });
+    return { translation, mode };
   }
 
   // ==================== 弹窗固定 + 原地更新 ====================
   function reusePopupForNewTranslation(text) {
     selectedText = text;
+    // 新选区立即推进代际：旧请求（无论成功或失败）都不能再改写弹窗
+    const token = popupGeneration.begin();
 
     // 清除旧定时器
     if (loadingTimer !== null) {
@@ -412,12 +459,14 @@ if (window.translatorContentScriptLoaded) {
         updateTranslationResult(cached);
       } else {
         createTranslatorPopup(text);
-        requestTranslation(text)
-          .then(({ translation, mode }) => {
-            popupCache.setCache(text, translation);
+        const fallbackToken = popupGeneration.begin();
+        translateWithCache(text)
+          .then(({ translation }) => {
+            if (!popupGeneration.isCurrent(fallbackToken)) return;
             updateTranslationResult(translation);
           })
           .catch(error => {
+            if (!popupGeneration.isCurrent(fallbackToken)) return;
             showTranslationError(error);
           });
       }
@@ -428,6 +477,8 @@ if (window.translatorContentScriptLoaded) {
     if (textEl) {
       textEl.textContent = '正在翻译...';
     }
+
+    startLoadingWatchdog();
 
     // 重启加载超时提示
     loadingTimer = setTimeout(() => {
@@ -448,13 +499,14 @@ if (window.translatorContentScriptLoaded) {
       return;
     }
 
-    // 发起新翻译
-    requestTranslation(text)
-      .then(({ translation, mode }) => {
-        popupCache.setCache(text, translation);
+    // 发起新翻译（含持久层命中；令牌已在本函数开头取得）
+    translateWithCache(text)
+      .then(({ translation }) => {
+        if (!popupGeneration.isCurrent(token)) return;
         updateTranslationResult(translation);
       })
       .catch(error => {
+        if (!popupGeneration.isCurrent(token)) return;
         showTranslationError(error);
       });
   }
@@ -470,6 +522,8 @@ if (window.translatorContentScriptLoaded) {
   }
 
   function closeExistingPopup() {
+    // 弹窗被关闭：作废在途请求，避免迟到结果重新渲染到下一个弹窗
+    popupGeneration.invalidate();
     const existing = document.getElementById('ai-translator-popup');
     if (existing) {
       existing.remove();
@@ -483,14 +537,21 @@ if (window.translatorContentScriptLoaded) {
       clearTimeout(loadingTimer);
       loadingTimer = null;
     }
+    clearLoadingWatchdog();
     selectedText = '';
     isPinned = false;
     document.removeEventListener('click', handleOutsideClick);
     removeSelectionIcon();
+    // 归还焦点：键盘用户关闭弹窗后回到原来的位置
+    if (popupReturnFocusEl && document.contains(popupReturnFocusEl)) {
+      try { popupReturnFocusEl.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ }
+    }
+    popupReturnFocusEl = null;
   }
 
   // ==================== 弹窗创建与管理 ====================
-  function createTranslatorPopup(originalText) {
+  function createTranslatorPopup(originalText, options) {
+    const shouldFocus = !!(options && options.focus);
     closeExistingPopup();
 
     const popup = document.createElement('div');
@@ -516,11 +577,17 @@ if (window.translatorContentScriptLoaded) {
       ${handlesHtml}
       <div class="translator-header">
         <div class="translator-drag-indicator" title="拖动移动"></div>
-        <button class="translator-pin-btn" id="translator-pin-btn" title="固定弹窗">📌</button>
-        <button class="translator-copy-btn" id="translator-copy-btn" title="复制翻译结果">📋</button>
+        <button class="translator-pin-btn" id="translator-pin-btn" title="固定弹窗" aria-label="固定弹窗" aria-pressed="false">📌</button>
+        <button class="translator-copy-btn" id="translator-copy-btn" title="复制翻译结果" aria-label="复制翻译结果">📋</button>
+        <button class="translator-close-btn" id="translator-close-btn" title="关闭（Esc）" aria-label="关闭翻译窗口">✕</button>
       </div>
-      <div class="translator-text translated-text">正在翻译...</div>
+      <div class="translator-text translated-text" aria-live="polite" aria-atomic="true">正在翻译...</div>
     `;
+
+    // 对话框语义：读屏软件识别为对话框，译文区 aria-live 播报更新
+    popup.setAttribute('role', 'dialog');
+    popup.setAttribute('aria-label', '翻译结果');
+    popup.setAttribute('tabindex', '-1');
 
     // 通过 setProperty 设置动态样式（CSP 允许 JS 设置的 inline style，禁止 HTML 属性中的 inline style）
     const textEl = popup.querySelector('.translated-text');
@@ -533,7 +600,14 @@ if (window.translatorContentScriptLoaded) {
     // 挂到 documentElement（html）而非 body：
     // PDF.js 的 #outerContainer 完全覆盖 body 且有独立 stacking context，
     // 弹窗挂到 body 会被遮挡。挂到 documentElement 可避开所有 body 内 stacking context。
+    // 记录打开前的焦点元素，关闭时归还焦点
+    popupReturnFocusEl = shouldFocus && document.activeElement && document.activeElement !== document.body
+      ? document.activeElement
+      : null;
     document.documentElement.appendChild(popup);
+    if (shouldFocus) {
+      try { popup.focus({ preventScroll: true }); } catch (e) { /* 老浏览器忽略 */ }
+    }
     // 强制内联 z-index 确保盖过 PDF.js 所有元素
     popup.style.setProperty('z-index', '2147483647', 'important');
     currentPopup = popup;
@@ -549,6 +623,8 @@ if (window.translatorContentScriptLoaded) {
     } else {
       // 默认右上角（CSS 默认 top:12 right:12）
     }
+
+    startLoadingWatchdog();
 
     // 8 秒加载超时提示
     loadingTimer = setTimeout(() => {
@@ -618,9 +694,12 @@ if (window.translatorContentScriptLoaded) {
     const pinBtn = popup.querySelector('#translator-pin-btn');
     if (pinBtn) {
       pinBtn.addEventListener('mousedown', e => e.stopPropagation());
+      pinBtn.setAttribute('aria-pressed', isPinned ? 'true' : 'false');
       if (isPinned) {
         pinBtn.classList.add('pinned');
         pinBtn.title = '取消固定';
+        pinBtn.textContent = '📍';
+        pinBtn.setAttribute('aria-label', '取消固定');
       }
       pinBtn.addEventListener('click', function (e) {
         e.stopPropagation();
@@ -628,6 +707,8 @@ if (window.translatorContentScriptLoaded) {
         pinBtn.classList.toggle('pinned');
         pinBtn.textContent = isPinned ? '📍' : '📌';
         pinBtn.title = isPinned ? '取消固定' : '固定弹窗';
+        pinBtn.setAttribute('aria-pressed', isPinned ? 'true' : 'false');
+        pinBtn.setAttribute('aria-label', isPinned ? '取消固定' : '固定弹窗');
       });
     }
 
@@ -669,6 +750,16 @@ if (window.translatorContentScriptLoaded) {
             });
           });
         }
+      });
+    }
+
+    // 关闭按钮：显式关闭（固定状态同样生效）
+    const closeBtn = popup.querySelector('#translator-close-btn');
+    if (closeBtn) {
+      closeBtn.addEventListener('mousedown', e => e.stopPropagation());
+      closeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeExistingPopup();
       });
     }
 
@@ -742,6 +833,7 @@ if (window.translatorContentScriptLoaded) {
   }
 
   function updateTranslationResult(translation) {
+    clearLoadingWatchdog();
     // 清除加载超时定时器
     if (loadingTimer !== null) {
       clearTimeout(loadingTimer);
@@ -757,6 +849,7 @@ if (window.translatorContentScriptLoaded) {
   }
 
   function showTranslationError(error) {
+    clearLoadingWatchdog();
     // 清除加载超时定时器
     if (loadingTimer !== null) {
       clearTimeout(loadingTimer);
@@ -799,9 +892,8 @@ if (window.translatorContentScriptLoaded) {
         return;
       }
 
-      console.log('[AI Translator] Selected text:', text.substring(0, 50) + (text.length > 50 ? '...' : ''));
-
       // 记录已处理的文本，防止同一文本重复触发
+      // 注意：不输出选中文本（用户内容不进控制台）
       selectedText = text;
 
       // 弹窗已存在时（无论是否固定），选中新文本 → 原地更新弹窗内容，不闪动
@@ -815,8 +907,6 @@ if (window.translatorContentScriptLoaded) {
       // 确保图标始终出现在鼠标旁边
       const iconX = event.clientX;
       const iconY = event.clientY;
-      lastMouseX = event.clientX;
-      lastMouseY = event.clientY;
 
       // 移除旧图标
       removeSelectionIcon();
@@ -842,21 +932,29 @@ if (window.translatorContentScriptLoaded) {
 
       const cachedResult = popupCache.getCache(text);
       if (cachedResult) {
-        console.log('[AI Translator] Cache hit (shortcut)');
+        debugLog('[AI Translator] Cache hit (shortcut)');
         createTranslatorPopup(text);
         updateTranslationResult(cachedResult);
         sendResponse({ success: true, cached: true });
         return;
       }
 
-      createTranslatorPopup(text);
-      requestTranslation(text)
+      createTranslatorPopup(text, { focus: true });
+      const token = popupGeneration.begin();
+      translateWithCache(text)
         .then(({ translation, mode }) => {
-          popupCache.setCache(text, translation);
+          if (!popupGeneration.isCurrent(token)) {
+            sendResponse({ success: false, stale: true });
+            return;
+          }
           updateTranslationResult(translation);
           sendResponse({ success: true, translation, mode });
         })
         .catch(error => {
+          if (!popupGeneration.isCurrent(token)) {
+            sendResponse({ success: false, stale: true });
+            return;
+          }
           showTranslationError(error);
           sendResponse({ success: false, error: error.message });
         });
@@ -888,51 +986,8 @@ if (window.translatorContentScriptLoaded) {
   }
 
   // ==================== 图片翻译弹窗接口 ====================
-  // 监听 image-translate.js 发来的自定义事件，复用现有翻译弹窗显示图片翻译结果
-  // 这样弹窗的拖动/缩放/复制/固定功能全部复用，无需重复实现
-  window.addEventListener('ai-translator:show-image-popup', function (e) {
-    console.log('[AI Translator] show-image-popup received, detail=', e.detail);
-    const { sourceText, translation, mode, error } = e.detail || {};
-    const label = sourceText || '🖼️ 图片选区翻译';
-    selectedText = label;
-    // 先关闭已有弹窗（避免复用旧弹窗时 loading 文本残留）
-    const existing = document.getElementById('ai-translator-popup');
-    if (existing) existing.remove();
-    createTranslatorPopup(label);
-    const popup = document.getElementById('ai-translator-popup');
-    console.log('[AI Translator] popup created, exists:', !!popup);
-    if (error) {
-      showTranslationError(new Error(error));
-    } else if (translation) {
-      updateTranslationResult(translation);
-      if (mode) {
-        popupCache.setCache(label, translation);
-      }
-    }
-  });
-
-  // 图片翻译加载中：先弹窗显示「正在识别图片并翻译...」
-  window.addEventListener('ai-translator:loading-image-popup', function (e) {
-    console.log('[AI Translator] loading-image-popup received');
-    const { sourceText } = e.detail || {};
-    const label = sourceText || '🖼️ 图片选区翻译';
-    selectedText = label;
-    // 先关闭已有弹窗
-    const existing = document.getElementById('ai-translator-popup');
-    if (existing) existing.remove();
-    createTranslatorPopup(label);
-    const popup = document.getElementById('ai-translator-popup');
-    if (popup) {
-      // 强制可见：PDF.js 等复杂页面可能遮挡弹窗
-      popup.style.setProperty('z-index', '2147483647', 'important');
-      popup.style.setProperty('display', 'block', 'important');
-      const textEl = popup.querySelector('.translated-text');
-      if (textEl) {
-        textEl.innerHTML = '🖼️ 正在识别图片并翻译...';
-      }
-      console.log('[AI Translator] loading popup shown, rect:', popup.getBoundingClientRect());
-    }
-  });
+  // image-translate.js 直接调用 window.__aiTranslatorShowImage*（同一 content script
+  // 世界，无 IPC 往返）；CustomEvent 兜底路径已删除。
 
   // 绑定事件监听器
   // 使用 capture 阶段：PDF.js viewer 等复杂应用会在 bubble 阶段 stopPropagation，
@@ -970,7 +1025,7 @@ if (window.translatorContentScriptLoaded) {
   }
 
   window.__aiTranslatorShowImagePopup = function (translation, mode) {
-    console.log('[AI Translator] __aiTranslatorShowImagePopup called, translation length:', translation ? translation.length : 0);
+    debugLog('[AI Translator] __aiTranslatorShowImagePopup called, translation length:', translation ? translation.length : 0);
     // 翻译完成，清除 loading 标志，允许关闭弹窗
     isImageTranslating = false;
     const label = '🖼️ 图片选区翻译';
@@ -986,7 +1041,7 @@ if (window.translatorContentScriptLoaded) {
   };
 
   window.__aiTranslatorShowImageError = function (errorMsg) {
-    console.log('[AI Translator] __aiTranslatorShowImageError called:', errorMsg);
+    debugLog('[AI Translator] __aiTranslatorShowImageError called:', errorMsg);
     // 翻译失败，清除 loading 标志，允许关闭弹窗
     isImageTranslating = false;
     const label = '🖼️ 图片选区翻译';
@@ -997,9 +1052,11 @@ if (window.translatorContentScriptLoaded) {
   };
 
   window.__aiTranslatorShowImageLoading = function () {
-    console.log('[AI Translator] __aiTranslatorShowImageLoading called');
+    debugLog('[AI Translator] __aiTranslatorShowImageLoading called');
     // 设置 loading 标志：翻译进行中，禁止点击空白关闭弹窗
     isImageTranslating = true;
+    // 图片翻译同样受看门狗保护（60s 请求预算之上）
+    startLoadingWatchdog();
     const label = '🖼️ 图片选区翻译';
     selectedText = label;
     // loading 阶段：如果已有弹窗先移除（可能是上一次翻译的残留），
@@ -1015,9 +1072,9 @@ if (window.translatorContentScriptLoaded) {
       if (textEl) {
         textEl.innerHTML = '🖼️ 正在识别图片并翻译...';
       }
-      console.log('[AI Translator] Loading popup shown immediately, isImageTranslating:', isImageTranslating);
+      debugLog('[AI Translator] Loading popup shown immediately, isImageTranslating:', isImageTranslating);
     }
   };
 
-  console.log('[AI Translator] Event listeners attached (capture phase), image popup APIs exposed');
+  debugLog('[AI Translator] Event listeners attached (capture phase), image popup APIs exposed');
 }
