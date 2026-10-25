@@ -141,7 +141,7 @@ if (window.translatorContentScriptLoaded) {
       if (textEl) {
         textEl.style.fontSize = userConfig.fontSize + 'px';
         textEl.style.lineHeight = '1.7';
-        textEl.style.color = userConfig.popupBorderColor; // 文字颜色与边框颜色一致
+        textEl.style.setProperty('color', '#1A202C', 'important'); // 正文色与边框色解耦
       }
     }
   }
@@ -234,12 +234,32 @@ if (window.translatorContentScriptLoaded) {
     e.stopPropagation();
   }
 
+  // 合帧：mousemove 只记录最新坐标，实际布局写操作每帧最多一次（避免每事件强制布局）
+  let dragFrame = null;
   function handlePopupMouseMove(e) {
+    if (!popupDragState) return;
+    popupDragState.lastX = e.clientX;
+    popupDragState.lastY = e.clientY;
+    if (dragFrame !== null) return;
+    dragFrame = requestAnimationFrame(function () {
+      dragFrame = null;
+      paintPopupDrag();
+    });
+  }
+
+  function cancelDragFrame() {
+    if (dragFrame !== null) {
+      cancelAnimationFrame(dragFrame);
+      dragFrame = null;
+    }
+  }
+
+  function paintPopupDrag() {
     if (!popupDragState) return;
     const popup = document.getElementById('ai-translator-popup');
     if (!popup) return;
-    const dx = e.clientX - popupDragState.startX;
-    const dy = e.clientY - popupDragState.startY;
+    const dx = (popupDragState.lastX !== undefined ? popupDragState.lastX : popupDragState.startX) - popupDragState.startX;
+    const dy = (popupDragState.lastY !== undefined ? popupDragState.lastY : popupDragState.startY) - popupDragState.startY;
     if (Math.abs(dx) > DRAG_THRESHOLD || Math.abs(dy) > DRAG_THRESHOLD) {
       popupDragState.moved = true;
     }
@@ -299,6 +319,18 @@ if (window.translatorContentScriptLoaded) {
   }
 
   function handlePopupMouseUp(e) {
+    // 鼠标可能在一个帧内完成移动：先把最后一帧画出来，再结束拖动，
+    // 否则最后一小段位移会丢失（且 moved 可能永远不置位）
+    if (popupDragState) {
+      if (e && typeof e.clientX === 'number') {
+        popupDragState.lastX = e.clientX;
+        popupDragState.lastY = e.clientY;
+      }
+      cancelDragFrame();
+      paintPopupDrag();
+    } else {
+      cancelDragFrame();
+    }
     if (!popupDragState) return;
     const popup = document.getElementById('ai-translator-popup');
     const wasMoved = popupDragState.moved;
@@ -324,6 +356,31 @@ if (window.translatorContentScriptLoaded) {
   // 全局监听（document 上，因为鼠标可能移出弹窗）
   document.addEventListener('mousemove', handlePopupMouseMove);
   document.addEventListener('mouseup', handlePopupMouseUp);
+  // 取消兜底：鼠标在窗口外松开、窗口失焦、触控/笔取消时，拖动状态必须复位
+  // （否则弹窗会一直跟着光标走）
+  function cancelPopupDrag() {
+    cancelDragFrame();
+    if (popupDragState) popupDragState = null;
+  }
+  window.addEventListener('blur', cancelPopupDrag);
+  document.addEventListener('pointercancel', cancelPopupDrag, true);
+
+  // 窗口尺寸变化：把弹窗重新夹回视口内（否则会停在屏幕外且无法拖回）
+  let resizeReflowTimer = null;
+  window.addEventListener('resize', function () {
+    if (resizeReflowTimer !== null) clearTimeout(resizeReflowTimer);
+    resizeReflowTimer = setTimeout(function () {
+      resizeReflowTimer = null;
+      const popup = document.getElementById('ai-translator-popup');
+      if (!popup) return;
+      const rect = popup.getBoundingClientRect();
+      const clamped = applyClampedPos(rect.left, rect.top, rect.width, rect.height);
+      popup.style.left = clamped.left + 'px';
+      popup.style.top = clamped.top + 'px';
+      popup.style.right = 'auto';
+      popup.style.bottom = 'auto';
+    }, 150);
+  });
 
   // ==================== 选择图标 ====================
   /**
@@ -594,7 +651,9 @@ if (window.translatorContentScriptLoaded) {
     if (textEl) {
       textEl.style.setProperty('font-size', userConfig.fontSize + 'px');
       textEl.style.setProperty('line-height', '1.7');
-      textEl.style.setProperty('color', userConfig.popupBorderColor);
+      // 正文颜色与边框颜色解耦：边框色可自由取色，正文始终使用高对比语义色
+      // （暗色主题由 translator-popup.css 的 !important 覆盖）
+      textEl.style.setProperty('color', '#1A202C', 'important');
     }
 
     // 挂到 documentElement（html）而非 body：
@@ -642,7 +701,9 @@ if (window.translatorContentScriptLoaded) {
     // 连续滚轮事件会累加 delta 到目标值，动画不会被打断，丝滑不卡顿
     let scrollTarget = null;  // 目标 scrollTop
     let scrollRafId = null;   // 当前 raf id
-    const SCROLL_EASE = 0.12; // 缓动系数，越小越慢越丝滑，0.12 慢速丝滑手感
+    // 原生滚动：此前的 0.12 缓动每格滚轮要约 600ms 才停稳，触控板惯性完全丢失。
+    // 仅在"内容确实可滚动"时接管，其余情况让事件冒泡给页面。
+    const SCROLL_EASE = 0.85;
 
     popup.addEventListener('wheel', function (e) {
       const textEl = popup.querySelector('.translated-text');

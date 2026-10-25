@@ -14,6 +14,9 @@
   // ==================== 常量 ====================
 
   var fabDismissed = false;
+  var activeMenu = null;   // { el, closeHandler }：菜单唯一出口 hideFabMenu() 的状态
+  var fabClickSuppressed = false;  // 拖动后的合成 click 不得切换菜单
+  var menuOpenedByHover = false;   // 菜单是否由 hover 停留打开
 var fabMenuHideTimer = null;
   var LOG_PREFIX = '[AI Translator][Page]';
   var MIN_TEXT_LENGTH = 2;
@@ -476,7 +479,7 @@ var fabMenuHideTimer = null;
   function onPickerClick(e) {
     if (!pickerActive) return;
     // 忽略 FAB 自身产生的 click（FAB 点击→mouseup→enterPickerMode→浏览器补发 click）
-    if (e.target.closest('.ai-translate-fab')) return;
+    if (e.target.closest('.ai-translate-fab, .ai-fab-menu, #ai-translate-toast')) return;
     e.preventDefault();
     e.stopPropagation();
     // 立即停止冒泡，避免触发页面原有点击
@@ -502,6 +505,10 @@ var fabMenuHideTimer = null;
 
   function onPickerMouseDown(e) {
     if (!pickerActive) return;
+    // FAB / 菜单 / toast 上的操作不算"点空白"，否则菜单项还没响应就先退出了模式
+    if (e.target && e.target.closest && e.target.closest('.ai-translate-fab, .ai-fab-menu, #ai-translate-toast')) {
+      return;
+    }
     // 点空白（无 currentPick）退出
     if (!currentPick) {
       exitPickerMode();
@@ -544,8 +551,7 @@ var fabMenuHideTimer = null;
   function scheduleFabMenuHide() {
     cancelFabMenuHide();
     fabMenuHideTimer = setTimeout(function () {
-      var menu = document.querySelector('.ai-fab-menu');
-      if (menu) menu.remove();
+      hideFabMenu();
     }, 300);
   }
 
@@ -564,8 +570,7 @@ var fabMenuHideTimer = null;
    */
   function showFabMenu(fab) {
     // 移除已有菜单
-    var existing = document.querySelector('.ai-fab-menu');
-    if (existing) existing.remove();
+    hideFabMenu();
 
     var fabRect = fab.getBoundingClientRect();
     var menu = document.createElement('div');
@@ -581,7 +586,7 @@ var fabMenuHideTimer = null;
       allItem.addEventListener('click', function (e) {
         e.stopPropagation();
         cancelFabMenuHide();
-        menu.remove();
+        hideFabMenu();
         translateAllPage();
       });
       menu.appendChild(allItem);
@@ -594,7 +599,7 @@ var fabMenuHideTimer = null;
     textItem.addEventListener('click', function (e) {
       e.stopPropagation();
       cancelFabMenuHide();
-      menu.remove();
+      hideFabMenu();
       enterPickerMode();
     });
 
@@ -604,7 +609,7 @@ var fabMenuHideTimer = null;
     imageItem.addEventListener('click', function (e) {
       e.stopPropagation();
       cancelFabMenuHide();
-      menu.remove();
+      hideFabMenu();
       window.dispatchEvent(new CustomEvent('ai-translator:trigger-image-picker'));
     });
 
@@ -631,18 +636,31 @@ var fabMenuHideTimer = null;
     menu.style.left = menuLeft + 'px';
     menu.style.top = menuTop + 'px';
 
-    // 点击外部关闭菜单（鼠标移出 FAB/菜单后点击外部才关闭）
+    // 点击外部关闭菜单；监听器在关闭时统一解绑（hideFabMenu 是唯一出口）
     var closeHandler = function (e) {
       if (!menu.contains(e.target) && e.target !== fab) {
-        cancelFabMenuHide();
-        menu.remove();
-        document.removeEventListener('mousedown', closeHandler, true);
+        hideFabMenu();
       }
     };
+    activeMenu = { el: menu, closeHandler: closeHandler };
     // 延迟绑定，避免触发菜单的同一个 mousedown 立即关闭
     setTimeout(function () {
-      document.addEventListener('mousedown', closeHandler, true);
+      if (activeMenu && activeMenu.el === menu) {
+        document.addEventListener('mousedown', closeHandler, true);
+      }
     }, 0);
+  }
+
+  /** 关闭菜单的唯一出口：移除 DOM 并解绑外部点击监听 */
+  function hideFabMenu() {
+    if (activeMenu) {
+      document.removeEventListener('mousedown', activeMenu.closeHandler, true);
+      if (activeMenu.el && activeMenu.el.parentNode) activeMenu.el.remove();
+      activeMenu = null;
+      return;
+    }
+    var existing = document.querySelector('.ai-fab-menu');
+    if (existing) existing.remove();
   }
 
   function clampFabPos(x, y, w, h) {
@@ -686,11 +704,12 @@ var fabMenuHideTimer = null;
       if (!isDragging) return;
       isDragging = false;
       fab.style.cursor = '';
-      // 不再监听点击弹出菜单（改为 hover 触发）
-      // 仅在拖动后保存位置
       if (moved) {
+        // 拖动结束时浏览器仍会补发 click：标记它，避免把拖动误判成"打开菜单"
+        fabClickSuppressed = true;
         var rect = fab.getBoundingClientRect();
         chrome.storage.sync.set({ fabPos: { x: Math.round(rect.left), y: Math.round(rect.top) } });
+        setTimeout(function () { fabClickSuppressed = false; }, 0);
       }
     };
 
@@ -699,8 +718,7 @@ var fabMenuHideTimer = null;
       if (e.target === closeBtn) return; // × 按钮自己处理
       // 开始拖动时隐藏菜单
       cancelFabMenuHide();
-      var openMenu = document.querySelector('.ai-fab-menu');
-      if (openMenu) openMenu.remove();
+      hideFabMenu();
       mouseDownX = e.clientX;
       mouseDownY = e.clientY;
       isDragging = true;
@@ -712,18 +730,51 @@ var fabMenuHideTimer = null;
     document.addEventListener('mousemove', onMouseMove);
     document.addEventListener('mouseup', onMouseUp);
 
-    // hover 显示菜单
-    fab.addEventListener('mouseenter', function () {
-      if (isDragging) return;
+    // 点击打开菜单（不再"鼠标路过就弹出"，避免盖住页面右下角内容）
+    fab.addEventListener('click', function (e) {
+      if (isDragging || fabClickSuppressed) return;
+      // × 关闭键自己处理；capture 阶段的 stopPropagation 会阻止它的处理器执行
+      if (e.target === closeBtn || (closeBtn.contains && closeBtn.contains(e.target))) return;
+      e.stopPropagation();
       cancelFabMenuHide();
-      // 如果已有菜单则不重复创建
-      if (document.querySelector('.ai-fab-menu')) return;
+      if (document.querySelector('.ai-fab-menu')) {
+        // 菜单是 hover 打开的就保留（首次点击不应表现为"没反应"）
+        if (menuOpenedByHover) {
+          menuOpenedByHover = false;
+          return;
+        }
+        hideFabMenu();
+        return;
+      }
       showFabMenu(fab);
+    }, true);
+    // hover 仅在明显停留后提示，且不影响点击语义
+    var hoverIntentTimer = null;
+    fab.addEventListener('mouseenter', function () {
+      if (isDragging || fabDismissed) return;
+      if (document.querySelector('.ai-fab-menu')) return;
+      cancelFabMenuHide();
+      hoverIntentTimer = setTimeout(function () {
+        hoverIntentTimer = null;
+        if (isDragging || document.querySelector('.ai-fab-menu')) return;
+        showFabMenu(fab);
+        menuOpenedByHover = true;
+      }, 600);
     });
     fab.addEventListener('mouseleave', function () {
-      // 延迟隐藏，允许鼠标移入菜单项
+      if (hoverIntentTimer !== null) {
+        clearTimeout(hoverIntentTimer);
+        hoverIntentTimer = null;
+      }
       scheduleFabMenuHide();
     });
+    // Esc 关闭菜单（键盘可用）
+    fab._onEsc = function (e) {
+      if (e.key === 'Escape' && document.querySelector('.ai-fab-menu')) {
+        hideFabMenu();
+      }
+    };
+    document.addEventListener('keydown', fab._onEsc, true);
 
 
     // FAB 销毁时移除全局 listener，避免泄漏
@@ -739,8 +790,14 @@ var fabMenuHideTimer = null;
     closeBtn.addEventListener('click', function (e) {
       e.stopPropagation();
       fabDismissed = true;
-      // 移除全局监听器
+      // 连带清理：菜单不能残留在页面上，事件监听器与 hover 定时器不能泄漏
+      if (hoverIntentTimer !== null) {
+        clearTimeout(hoverIntentTimer);
+        hoverIntentTimer = null;
+      }
+      hideFabMenu();
       if (fab._cleanupListeners) fab._cleanupListeners();
+      if (fab._onEsc) document.removeEventListener('keydown', fab._onEsc, true);
       fab.remove();
     });
     fab.appendChild(closeBtn);
