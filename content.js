@@ -52,6 +52,8 @@ if (window.translatorContentScriptLoaded) {
     return getEffectiveMode(userConfig) || TRANSLATION_MODE.LOCAL;
   }
 
+  var popupReturnFocusEl = null;
+
   var popupCache = CacheContext.create();
   popupCache.bind(chrome.storage.sync);
 
@@ -485,10 +487,16 @@ if (window.translatorContentScriptLoaded) {
     isPinned = false;
     document.removeEventListener('click', handleOutsideClick);
     removeSelectionIcon();
+    // 归还焦点：键盘用户关闭弹窗后回到原来的位置
+    if (popupReturnFocusEl && document.contains(popupReturnFocusEl)) {
+      try { popupReturnFocusEl.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ }
+    }
+    popupReturnFocusEl = null;
   }
 
   // ==================== 弹窗创建与管理 ====================
-  function createTranslatorPopup(originalText) {
+  function createTranslatorPopup(originalText, options) {
+    const shouldFocus = !!(options && options.focus);
     closeExistingPopup();
 
     const popup = document.createElement('div');
@@ -514,11 +522,17 @@ if (window.translatorContentScriptLoaded) {
       ${handlesHtml}
       <div class="translator-header">
         <div class="translator-drag-indicator" title="拖动移动"></div>
-        <button class="translator-pin-btn" id="translator-pin-btn" title="固定弹窗">📌</button>
-        <button class="translator-copy-btn" id="translator-copy-btn" title="复制翻译结果">📋</button>
+        <button class="translator-pin-btn" id="translator-pin-btn" title="固定弹窗" aria-label="固定弹窗" aria-pressed="false">📌</button>
+        <button class="translator-copy-btn" id="translator-copy-btn" title="复制翻译结果" aria-label="复制翻译结果">📋</button>
+        <button class="translator-close-btn" id="translator-close-btn" title="关闭（Esc）" aria-label="关闭翻译窗口">✕</button>
       </div>
-      <div class="translator-text translated-text">正在翻译...</div>
+      <div class="translator-text translated-text" aria-live="polite" aria-atomic="true">正在翻译...</div>
     `;
+
+    // 对话框语义：读屏软件识别为对话框，译文区 aria-live 播报更新
+    popup.setAttribute('role', 'dialog');
+    popup.setAttribute('aria-label', '翻译结果');
+    popup.setAttribute('tabindex', '-1');
 
     // 通过 setProperty 设置动态样式（CSP 允许 JS 设置的 inline style，禁止 HTML 属性中的 inline style）
     const textEl = popup.querySelector('.translated-text');
@@ -531,7 +545,14 @@ if (window.translatorContentScriptLoaded) {
     // 挂到 documentElement（html）而非 body：
     // PDF.js 的 #outerContainer 完全覆盖 body 且有独立 stacking context，
     // 弹窗挂到 body 会被遮挡。挂到 documentElement 可避开所有 body 内 stacking context。
+    // 记录打开前的焦点元素，关闭时归还焦点
+    popupReturnFocusEl = shouldFocus && document.activeElement && document.activeElement !== document.body
+      ? document.activeElement
+      : null;
     document.documentElement.appendChild(popup);
+    if (shouldFocus) {
+      try { popup.focus({ preventScroll: true }); } catch (e) { /* 老浏览器忽略 */ }
+    }
     // 强制内联 z-index 确保盖过 PDF.js 所有元素
     popup.style.setProperty('z-index', '2147483647', 'important');
     currentPopup = popup;
@@ -616,9 +637,12 @@ if (window.translatorContentScriptLoaded) {
     const pinBtn = popup.querySelector('#translator-pin-btn');
     if (pinBtn) {
       pinBtn.addEventListener('mousedown', e => e.stopPropagation());
+      pinBtn.setAttribute('aria-pressed', isPinned ? 'true' : 'false');
       if (isPinned) {
         pinBtn.classList.add('pinned');
         pinBtn.title = '取消固定';
+        pinBtn.textContent = '📍';
+        pinBtn.setAttribute('aria-label', '取消固定');
       }
       pinBtn.addEventListener('click', function (e) {
         e.stopPropagation();
@@ -626,6 +650,8 @@ if (window.translatorContentScriptLoaded) {
         pinBtn.classList.toggle('pinned');
         pinBtn.textContent = isPinned ? '📍' : '📌';
         pinBtn.title = isPinned ? '取消固定' : '固定弹窗';
+        pinBtn.setAttribute('aria-pressed', isPinned ? 'true' : 'false');
+        pinBtn.setAttribute('aria-label', isPinned ? '取消固定' : '固定弹窗');
       });
     }
 
@@ -667,6 +693,16 @@ if (window.translatorContentScriptLoaded) {
             });
           });
         }
+      });
+    }
+
+    // 关闭按钮：显式关闭（固定状态同样生效）
+    const closeBtn = popup.querySelector('#translator-close-btn');
+    if (closeBtn) {
+      closeBtn.addEventListener('mousedown', e => e.stopPropagation());
+      closeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeExistingPopup();
       });
     }
 
@@ -844,7 +880,7 @@ if (window.translatorContentScriptLoaded) {
         return;
       }
 
-      createTranslatorPopup(text);
+      createTranslatorPopup(text, { focus: true });
       requestTranslation(text)
         .then(({ translation, mode }) => {
           popupCache.setCache(text, translation);
