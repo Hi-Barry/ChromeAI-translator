@@ -22,10 +22,29 @@ var TranslationCache = (function () {
     return (targetLanguage || '') + '|' + (mode || '') + '|' + text;
   }
 
+  // 打开超时：另一个标签页持旧连接导致升级被阻塞（onblocked）时，不能永远挂起。
+  // 超时/阻塞一律视为“缓存不可用”，让翻译继续走网络（缓存是加速层，不是依赖）。
+  var OPEN_TIMEOUT_MS = 1500;
+
   function openDB() {
     if (_db) return Promise.resolve(_db);
     if (typeof indexedDB === 'undefined') return Promise.resolve(null);
     return new Promise(function (resolve) {
+      var settled = false;
+      var timer = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        console.warn('[AI Translator] IndexedDB open timed out, cache disabled for this call');
+        resolve(null);
+      }, OPEN_TIMEOUT_MS);
+
+      function settle(value) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      }
+
       try {
         var request = indexedDB.open(DB_NAME, DB_VERSION);
         request.onupgradeneeded = function (e) {
@@ -38,14 +57,18 @@ var TranslationCache = (function () {
         };
         request.onsuccess = function (e) {
           _db = e.target.result;
-          resolve(_db);
+          settle(_db);
         };
         request.onerror = function (e) {
           console.warn('[AI Translator] IndexedDB open failed:', e.target.error);
-          resolve(null);
+          settle(null);
+        };
+        request.onblocked = function () {
+          console.warn('[AI Translator] IndexedDB upgrade blocked by another tab, degrading to cache miss');
+          settle(null);
         };
       } catch (e) {
-        resolve(null);
+        settle(null);
       }
     });
   }

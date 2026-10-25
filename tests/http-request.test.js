@@ -351,3 +351,50 @@ test('stream: true 且服务端返回 SSE：仍返回累积字符串', async () 
   assert.equal(r.format, 'sse');
   assert.equal(r.content, '流式');
 });
+
+// ==================== 失败路径：真实原因保留 + 429 策略 ====================
+
+test('未重试的网络错误保留真实 message（不再固定为“网络请求失败”）', async () => {
+  const err = await request('https://api.example.com/v1/chat/completions', {}, {}, {
+    retries: 0,
+    fetch: async function () { throw new TypeError('getaddrinfo ENOTFOUND api.example.com'); }
+  }).then(() => null).catch((e) => e);
+  assert.ok(err, '必须抛错');
+  assert.equal(err.type, 'network');
+  assert.match(err.message, /ENOTFOUND/);
+});
+
+test('重试耗尽后仍保留最后一次的真实 message', async () => {
+  let calls = 0;
+  const err = await request('https://api.example.com/v1/chat/completions', {}, {}, {
+    retries: 1,
+    retryDelay: 0,
+    fetch: async function () { calls++; throw new TypeError('connect ECONNREFUSED 127.0.0.1:9'); }
+  }).then(() => null).catch((e) => e);
+  assert.equal(calls, 2);
+  assert.match(err.message, /ECONNREFUSED/);
+});
+
+test('rateLimitRetries: 0 时 429 只请求一次', async () => {
+  let calls = 0;
+  const err = await request('https://api.example.com/v1/chat/completions', {}, {}, {
+    rateLimitRetries: 0,
+    fetch: async function () {
+      calls++;
+      return mockResponse({ status: 429, statusText: 'Too Many Requests', body: '{"error":{"message":"rate limited"}}' });
+    }
+  }).then(() => null).catch((e) => e);
+  assert.equal(calls, 1, '图片翻译路径不应重试 429');
+  assert.equal(err.type, 'http');
+  assert.equal(err.status, 429);
+});
+
+test('HTTP 错误保留 status 供上层按状态码归一化', async () => {
+  const err = await request('https://api.example.com/v1/chat/completions', {}, {}, {
+    fetch: async function () {
+      return mockResponse({ status: 401, statusText: 'Unauthorized', body: '{"error":{"message":"Incorrect API key provided"}}' });
+    }
+  }).then(() => null).catch((e) => e);
+  assert.equal(err.status, 401);
+  assert.match(err.message, /Incorrect API key/);
+});
