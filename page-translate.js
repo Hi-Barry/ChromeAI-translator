@@ -15,6 +15,27 @@
 
   var fabDismissed = false;
   var activeMenu = null;   // { el, closeHandler }：菜单唯一出口 hideFabMenu() 的状态
+  // PDF viewer 判定（同一逻辑原先在三处内联，收敛到这里）
+  function isPdfViewerPage() {
+    return location.protocol === 'chrome-extension:' &&
+      location.pathname.toLowerCase().indexOf('pdf-viewer.html') !== -1;
+  }
+
+  // 诊断探针（顶部即写；PDF 段落识别是纯函数，暴露出来便于实测与排障）
+  if (typeof window !== 'undefined' && isPdfViewerPage()) {
+    window.__ptDebug = {
+      version: 5,
+      isPdfViewerPage: isPdfViewerPage,
+      collectPdfParagraphs: collectPdfParagraphs,
+      pdfParagraphAt: pdfParagraphAt,
+      pdfPageElement: pdfPageElement
+    };
+  }
+
+  // PDF 文本层翻译：当前 hover 的段落 + 浮层类名
+  var currentPdfPara = null;
+  var PDF_TRANSLATION_CLASS = 'ai-pdf-translation';
+
   var fabClickSuppressed = false;  // 拖动后的合成 click 不得切换菜单
   var menuOpenedByHover = false;   // 菜单是否由 hover 停留打开
 var fabMenuHideTimer = null;
@@ -359,6 +380,30 @@ var fabMenuHideTimer = null;
     if (now - lastMoveTime < 16) return;
     lastMoveTime = now;
 
+    if (isPdfViewerPage()) {
+      // 覆盖层自身会挡住 elementFromPoint，先临时隐藏再探测（与 findPickable 一致）
+      var prevDisplay = overlay ? overlay.style.display : null;
+      if (overlay) overlay.style.display = 'none';
+      var hitEl = document.elementFromPoint(e.clientX, e.clientY);
+      if (overlay && prevDisplay !== null) overlay.style.display = prevDisplay;
+      var pdfPage = pdfPageElement(hitEl);
+      var para = pdfPage ? pdfParagraphAt(pdfPage, e.clientX, e.clientY) : null;
+      currentPdfPara = para ? { pageEl: pdfPage, para: para } : null;
+      currentPick = null;
+      if (currentPdfPara) {
+        var pr = pdfPage.getBoundingClientRect();
+        positionOverlay({
+          left: pr.left + para.left,
+          top: pr.top + para.top,
+          width: Math.max(4, para.right - para.left),
+          height: Math.max(4, para.bottom - para.top)
+        });
+      } else if (overlay) {
+        overlay.style.display = 'none';
+      }
+      return;
+    }
+
     var pick = findPickable(e.clientX, e.clientY);
     currentPick = pick;
     if (pick) {
@@ -366,6 +411,307 @@ var fabMenuHideTimer = null;
     } else if (overlay) {
       overlay.style.display = 'none';
     }
+  }
+
+  // ==================== PDF 文本层段落 ====================
+  //
+  // PDF.js 把每页文本渲染成 <div class="textLayer"><span>…</span></div>，span 是碎片
+  // （常按行切分、甚至缺空格）。这里把 span 按行聚簇、再把连续行合并成段落，
+  // 于是"点一下翻译一段"和"翻译本页"都用同一套块模型，且完全不依赖 Vision/OCR。
+
+  /** 找到元素所属的 PDF 页容器（.page） */
+  function pdfPageElement(el) {
+    if (!el) return null;
+    if (el.closest) return el.closest('.page');
+    return null;
+  }
+
+  /** 取一页的段落模型（坐标为相对 .page 的百分比，缩放后依然对齐） */
+  function collectPdfParagraphs(pageEl) {
+    if (!pageEl) return [];
+    var layer = pageEl.querySelector('.textLayer');
+    if (!layer) return [];
+    var spans = [].slice.call(layer.querySelectorAll('span')).filter(function (sp) {
+      return sp.textContent && sp.textContent.trim().length > 0;
+    });
+    if (!spans.length) return [];
+
+    var pageRect = pageEl.getBoundingClientRect();
+    if (!pageRect.width || !pageRect.height) return [];
+
+    var items = [];
+    spans.forEach(function (sp) {
+      var r = sp.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      items.push({
+        text: sp.textContent,
+        top: r.top - pageRect.top,
+        bottom: r.bottom - pageRect.top,
+        left: r.left - pageRect.left,
+        right: r.right - pageRect.left,
+        h: r.height
+      });
+    });
+    if (!items.length) return [];
+
+    // 1) 按 y 聚成行
+    items.sort(function (a, b) { return a.top - b.top || a.left - b.left; });
+    var lines = [];
+    items.forEach(function (it) {
+      var line = lines[lines.length - 1];
+      var tol = Math.max(2, it.h * 0.45);
+      if (line && Math.abs(it.top - line.top) <= tol) {
+        line.items.push(it);
+        line.top = Math.min(line.top, it.top);
+        line.bottom = Math.max(line.bottom, it.bottom);
+        line.left = Math.min(line.left, it.left);
+        line.right = Math.max(line.right, it.right);
+        line.h = Math.max(line.h, it.h);
+      } else {
+        lines.push({
+          items: [it], top: it.top, bottom: it.bottom,
+          left: it.left, right: it.right, h: it.h
+        });
+      }
+    });
+
+    // 2) 行内拼接（按 x 排序；间距大时补空格，修 PDF.js 丢空格的问题）
+    lines.forEach(function (line) {
+      line.items.sort(function (a, b) { return a.left - b.left; });
+      var out = '';
+      line.items.forEach(function (it, i) {
+        var t = it.text;
+        if (i > 0) {
+          var prev = line.items[i - 1];
+          var gap = it.left - prev.right;
+          var needsSpace = gap > Math.max(1.5, line.h * 0.16);
+          if (needsSpace && !/\s$/.test(out) && !/^\s/.test(t)) out += ' ';
+        }
+        out += t;
+      });
+      line.text = out.replace(/\s+/g, ' ').trim();
+    });
+
+    // 3) 相邻行合并成段落：行距小 + 上一行是"满行"（右侧留白 < 12%）+ 上句未结束
+    var paras = [];
+    lines.forEach(function (line) {
+      if (!line.text) return;
+      var prev = paras[paras.length - 1];
+      var gap = prev ? line.top - prev.bottom : 0;
+      var prevFullWidth = prev && (pageRect.width - prev.right) < pageRect.width * 0.12;
+      var continues = prev && !/[.!?:;。！？：；]$/.test(prev.text);
+      if (prev && gap >= -1 && gap <= Math.max(3, line.h * 0.85) && prevFullWidth && continues) {
+        prev.text += (/-$/.test(prev.text) ? '' : ' ') + line.text;
+        prev.bottom = Math.max(prev.bottom, line.bottom);
+        prev.right = Math.max(prev.right, line.right);
+      } else {
+        paras.push({
+          text: line.text, top: line.top, bottom: line.bottom,
+          left: line.left, right: line.right, h: line.h
+        });
+      }
+    });
+
+    var W = pageRect.width, H = pageRect.height;
+    return paras
+      .filter(function (p) { return p.text.length >= MIN_TEXT_LENGTH; })
+      .map(function (p, i) {
+        return {
+          index: i,
+          text: p.text,
+          left: p.left, top: p.top, right: p.right, bottom: p.bottom,
+          leftPct: (p.left / W) * 100,
+          topPct: (p.top / H) * 100,
+          bottomPct: (p.bottom / H) * 100,
+          widthPct: ((p.right - p.left) / W) * 100,
+          lineH: p.h
+        };
+      });
+  }
+
+  /** 取点击位置所在的段落 */
+  function pdfParagraphAt(pageEl, clientX, clientY) {
+    var paras = collectPdfParagraphs(pageEl);
+    if (!paras.length) return null;
+    var pageRect = pageEl.getBoundingClientRect();
+    var x = clientX - pageRect.left;
+    var y = clientY - pageRect.top;
+    for (var i = 0; i < paras.length; i++) {
+      var para = paras[i];
+      // 纵向放宽 2px；横向命中行内即可（右侧空白也允许，便于点中）
+      if (y >= para.top - 2 && y <= para.bottom + 2 &&
+          x >= para.left - 8 && x <= Math.max(para.right, pageRect.width - 8)) {
+        return para;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * 在页面上插入原位译文浮层。
+   *
+   * PDF 是 canvas 渲染，插入内容无法把后续内容"推下去"，因此必须做布局决策：
+   *  - 段落下方有足够空白（且不和已插入浮层/下一段重叠）→ 贴在下方（不遮原文）
+   *  - 否则 → 原位覆盖该段落（自动缩字号 + 内部滚动），绝不压住别的段落
+   * 两种模式都可用：点击浮层可临时隐藏，看到原文。
+   */
+  function insertPdfTranslationBox(pageEl, para, translation) {
+    var key = para.topPct.toFixed(2) + ':' + para.leftPct.toFixed(2);
+    var existing = pageEl.querySelector('.' + PDF_TRANSLATION_CLASS + '[data-key="' + key + '"]');
+    if (existing) return existing;
+
+    var pageRect = pageEl.getBoundingClientRect();
+    if (!pageEl.__aiPdfBands) pageEl.__aiPdfBands = [];
+    var bands = pageEl.__aiPdfBands;
+
+    // 1) 估算浮层高度：按字符数与宽度推算（CJK 更宽），并在覆盖模式下受段落高度约束
+    var boxWidthPct = Math.max(22, Math.min(92, para.widthPct + 6));
+    var boxWidthPx = (boxWidthPct / 100) * pageRect.width;
+    var fontSize = Math.max(10, Math.min(14, Math.round(para.lineH * 0.9)));
+    var approxCharsPerLine = Math.max(8, Math.floor(boxWidthPx / (fontSize * 1.05)));
+    var approxLines = Math.ceil(translation.length / approxCharsPerLine);
+    var estimatedHeight = approxLines * fontSize * 1.5 + 10;
+
+    // 2) 下方空白：到下一段/浮层的距离
+    var nextTop = pageRect.height;
+    var paras = pageEl.__aiPdfParas || (pageEl.__aiPdfParas = collectPdfParagraphs(pageEl));
+    paras.forEach(function (other) {
+      if (other.top > para.bottom + 1 && other.top < nextTop) nextTop = other.top;
+    });
+    bands.forEach(function (band) {
+      if (band.top > para.bottom + 1 && band.top < nextTop) nextTop = band.top;
+    });
+    var freeBelow = nextTop - (para.bottom + 3);
+
+    var placeBelow = freeBelow >= Math.min(estimatedHeight, 64);
+
+    var box = document.createElement('div');
+    box.className = PDF_TRANSLATION_CLASS;
+    box.setAttribute('data-ai-is-translation', 'true');
+    box.setAttribute('data-key', key);
+    box.textContent = translation;
+    box.style.setProperty('left', para.leftPct + '%', 'important');
+    box.style.setProperty('max-width', boxWidthPct + '%', 'important');
+
+    if (placeBelow) {
+      box.setAttribute('data-mode', 'below');
+      box.style.setProperty('top', 'calc(' + para.bottomPct + '% + 3px)', 'important');
+      box.style.setProperty('font-size', fontSize + 'px', 'important');
+      box.style.setProperty('max-height', Math.max(48, freeBelow) + 'px', 'important');
+      bands.push({ top: para.bottom + 3, bottom: para.bottom + 3 + Math.min(estimatedHeight, freeBelow) });
+    } else {
+      // 原位覆盖：占满该段落区域，但不能压住已有浮层——先算到最近浮层的可用高度
+      var availTop = para.top;
+      var availBottom = para.bottom;
+      bands.forEach(function (band) {
+        if (band.top < availBottom && band.bottom > availTop) {
+          // 与已有浮层相交：能挤出的空间只到它的上沿
+          availBottom = Math.min(availBottom, band.top - 1);
+        }
+      });
+      var coverHeight = Math.min(Math.max(14, para.bottom - para.top), Math.max(0, availBottom - availTop)) - 4;
+      if (coverHeight < 10) {
+        // 没有空间且会压住别的译文：宁可不插，避免糊成一团
+        return null;
+      }
+      box.setAttribute('data-mode', 'cover');
+      box.style.setProperty('top', para.topPct + '%', 'important');
+      box.style.setProperty('height', coverHeight + 'px', 'important');
+      var fitFont = Math.max(9, Math.min(fontSize, Math.floor(coverHeight / Math.max(1, approxLines) / 1.5)));
+      box.style.setProperty('font-size', fitFont + 'px', 'important');
+      box.style.setProperty('overflow', 'auto', 'important');
+      bands.push({ top: availTop, bottom: availTop + coverHeight });
+    }
+
+    // 点击浮层本体：临时隐藏（看到原文），再点恢复
+    box.addEventListener('click', function (e) {
+      if (e.target && e.target.className === 'ai-pdf-translation-cancel') return;
+      box.classList.toggle('is-peek');
+    });
+
+    var cancel = document.createElement('span');
+    cancel.className = 'ai-pdf-translation-cancel';
+    cancel.textContent = '\u00D7';
+    cancel.setAttribute('title', '取消此段译文');
+    cancel.addEventListener('click', function (e) {
+      e.stopPropagation();
+      box.remove();
+    });
+    box.appendChild(cancel);
+
+    if (window.getComputedStyle(pageEl).position === 'static') {
+      pageEl.style.setProperty('position', 'relative');
+    }
+    pageEl.appendChild(box);
+    return box;
+  }
+
+  /** 翻译单个 PDF 段落（复用缓存上下文与请求代际） */
+  async function translatePdfParagraph(pageEl, para) {
+    if (!para || !para.text || para.text.length < MIN_TEXT_LENGTH) return null;
+    var key = para.topPct.toFixed(2) + ':' + para.leftPct.toFixed(2);
+    if (pageEl.querySelector('.' + PDF_TRANSLATION_CLASS + '[data-key="' + key + '"]')) return null;
+
+    var token = pageGeneration.epoch();
+    var translation = await blockCache.withCache(para.text, function () {
+      return translateWithSplitting(para.text).then(function (value) {
+        if (!pageGeneration.isCurrent(token)) throw new Error('STALE_TRANSLATION');
+        return value;
+      });
+    });
+    if (!pageGeneration.isCurrent(token)) return null;
+    return insertPdfTranslationBox(pageEl, para, translation);
+  }
+
+  /** 翻译当前可见页（PDF 的"翻译本页"入口） */
+  async function translatePdfVisiblePages() {
+    if (!isPdfViewerPage()) return;
+    var pages = [].slice.call(document.querySelectorAll('#viewerContainer .page, .pdfViewer .page'));
+    var visible = pages.filter(function (pg) {
+      var r = pg.getBoundingClientRect();
+      return r.bottom > 0 && r.top < window.innerHeight;
+    });
+    if (!visible.length) visible = pages.slice(0, 1);
+
+    var jobs = [];
+    visible.forEach(function (pageEl) {
+      collectPdfParagraphs(pageEl).forEach(function (para) {
+        jobs.push({ pageEl: pageEl, para: para });
+      });
+    });
+    if (!jobs.length) {
+      Toast.show('本页没有可翻译的文本层（扫描件请用图片选区翻译）', 'warn');
+      return;
+    }
+
+    var token = pageGeneration.epoch();
+    Toast.show('正在翻译本页（' + jobs.length + ' 段）...', 'info');
+    var CONCURRENCY = 3;
+    var failed = 0;
+    var done = 0;
+    for (var i = 0; i < jobs.length; i += CONCURRENCY) {
+      if (!pageGeneration.isCurrent(token)) break;
+      var batch = jobs.slice(i, i + CONCURRENCY);
+      await Promise.allSettled(batch.map(function (job) {
+        return translatePdfParagraph(job.pageEl, job.para).then(function () {
+          done++;
+        }).catch(function (err) {
+          failed++;
+          console.warn(LOG_PREFIX, 'PDF paragraph translation failed:', err);
+        });
+      }));
+    }
+    if (!pageGeneration.isCurrent(token)) return;
+    if (failed > 0) {
+      Toast.show(done + ' 段已翻译，' + failed + ' 段失败', 'warn');
+    } else {
+      Toast.show('本页已翻译（' + done + ' 段）', 'info');
+    }
+  }
+
+  function revertPdfTranslations() {
+    var boxes = document.querySelectorAll('.' + PDF_TRANSLATION_CLASS);
+    for (var i = 0; i < boxes.length; i++) boxes[i].remove();
   }
 
   /**
@@ -430,17 +776,20 @@ var fabMenuHideTimer = null;
    */
   async function translatePickedBlock(blockEl) {
     if (isLeafTextBlock(blockEl)) {
+      var leafText = buildTranslatableText(blockEl).text;
       await translateSingleBlock(blockEl);
-      return;
+      return { translated: leafText.length >= MIN_TEXT_LENGTH ? 1 : 0 };
     }
     var blocks = collectLeafTextBlocks(blockEl);
     if (blocks.length === 0) {
-      // 无叶子块，降级为整块翻译
+      // 无叶子块，降级为整块翻译（PDF 文本层等场景可能整块无正文）
+      var wholeText = buildTranslatableText(blockEl).text;
       await translateSingleBlock(blockEl);
-      return;
+      return { translated: wholeText.length >= MIN_TEXT_LENGTH ? 1 : 0 };
     }
     Toast.show('正在翻译 ' + blocks.length + ' 个文本块...', 'info');
     await translateBlocks(blocks);
+    return { translated: blocks.length };
   }
 
   // ==================== 整页翻译 ====================
@@ -479,14 +828,35 @@ var fabMenuHideTimer = null;
   function onPickerClick(e) {
     if (!pickerActive) return;
     // 忽略 FAB 自身产生的 click（FAB 点击→mouseup→enterPickerMode→浏览器补发 click）
-    if (e.target.closest('.ai-translate-fab, .ai-fab-menu, #ai-translate-toast')) return;
+    // 合成事件（测试/脚本触发）的 target 可能是 document，做防御性判断
+    var guardTarget = e.target;
+    if (guardTarget && guardTarget.closest &&
+        guardTarget.closest('.ai-translate-fab, .ai-fab-menu, #ai-translate-toast')) return;
     e.preventDefault();
     e.stopPropagation();
     // 立即停止冒泡，避免触发页面原有点击
 
+    // PDF：翻译光标所在段落（与"翻译本页"共用同一套段落模型）
+    if (isPdfViewerPage() && currentPdfPara) {
+      var job = currentPdfPara;
+      currentPdfPara = null;
+      translatePdfParagraph(job.pageEl, job.para)
+        .catch(function (err) {
+          console.warn(LOG_PREFIX, 'PDF paragraph translation failed:', err);
+          Toast.show(err.message || '翻译失败', 'error');
+        });
+      exitPickerMode();
+      return;
+    }
+
     var target = currentPick;
     if (target) {
-      translatePickedBlock(target).catch(function (err) {
+      translatePickedBlock(target).then(function (result) {
+        // PDF 文本层没有可翻译块时不再是"点了没反应"
+        if (result && result.translated === 0) {
+          Toast.show('这一块没有可翻译的正文（PDF 请点文本行，或改用图片选区翻译）', 'warn');
+        }
+      }).catch(function (err) {
         console.warn(LOG_PREFIX, 'Block translation failed:', err);
         Toast.show(err.message || '翻译失败', 'error');
       });
@@ -518,8 +888,9 @@ var fabMenuHideTimer = null;
   // ==================== 还原全部 ====================
 
   function revertAll() {
-    // 推进代际：所有在途翻译（单块 + 整页批次）立即作废，不再插入译文
+    // 推进代际：所有在途翻译（单块 + 整页批次 + PDF 段落）立即作废，不再插入译文
     pageGeneration.invalidate();
+    revertPdfTranslations();
     var translations = document.querySelectorAll('.ai-translation');
     for (var i = 0; i < translations.length; i++) {
       translations[i].remove();
@@ -576,10 +947,34 @@ var fabMenuHideTimer = null;
     var menu = document.createElement('div');
     menu.className = 'ai-fab-menu';
 
-    // 整页翻译（PDF viewer 中 canvas 渲染无 DOM 文本，不显示）
-    var isPdfViewer = location.protocol === 'chrome-extension:' &&
-                      location.pathname.toLowerCase().indexOf('pdf-viewer.html') !== -1;
-    if (!isPdfViewer) {
+    // PDF：文本层整页翻译（文本型 PDF 不需要截图 OCR）
+    if (isPdfViewerPage()) {
+      var pdfItem = document.createElement('div');
+      pdfItem.className = 'ai-fab-menu-item';
+      pdfItem.innerHTML = '<span class="ai-fab-menu-icon">📄</span><span>翻译本页</span>';
+      pdfItem.addEventListener('click', function (e) {
+        e.stopPropagation();
+        cancelFabMenuHide();
+        hideFabMenu();
+        translatePdfVisiblePages();
+      });
+      menu.appendChild(pdfItem);
+
+      var pdfRevertItem = document.createElement('div');
+      pdfRevertItem.className = 'ai-fab-menu-item';
+      pdfRevertItem.innerHTML = '<span class="ai-fab-menu-icon">↩️</span><span>还原 PDF 译文</span>';
+      pdfRevertItem.addEventListener('click', function (e) {
+        e.stopPropagation();
+        cancelFabMenuHide();
+        hideFabMenu();
+        revertAll();
+        Toast.show('已还原 PDF 译文', 'info');
+      });
+      menu.appendChild(pdfRevertItem);
+    }
+
+    // 整页翻译（普通网页；PDF 用上面的"翻译本页"）
+    if (!isPdfViewerPage()) {
       var allItem = document.createElement('div');
       allItem.className = 'ai-fab-menu-item';
       allItem.innerHTML = '<span class="ai-fab-menu-icon">📄</span><span>翻译整页</span>';
@@ -839,12 +1234,11 @@ var fabMenuHideTimer = null;
       });
     }
     if (request.action === 'trigger-page-translate-all') {
-      // PDF viewer canvas 无 DOM 文本，整页翻译不可用（右键入口在 PDF 中点击时同样拒绝）
-      var isPdfViewer = location.protocol === 'chrome-extension:' &&
-                        location.pathname.toLowerCase().indexOf('pdf-viewer.html') !== -1;
       return MessageUtils.handleTabMessage(request, sender, sendResponse, function (sendResponse) {
-        if (isPdfViewer) {
-          sendResponse({ success: false, error: 'PDF 查看器不支持整页翻译' });
+        if (isPdfViewerPage()) {
+          // PDF 走文本层段落（无需 Vision/OCR）；扫描件会由 translatePdfVisiblePages 内部提示
+          translatePdfVisiblePages();
+          sendResponse({ success: true });
           return;
         }
         translateAllPage();
@@ -915,6 +1309,7 @@ var fabMenuHideTimer = null;
   } else {
     init();
   }
+
 
   debugLog(LOG_PREFIX, 'Script loaded');
 })();

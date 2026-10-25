@@ -263,3 +263,77 @@
     transform: none !important;
   }
 }
+
+/* ==================== PDF 文本层原位译文浮层 ==================== */
+/* 贴在原段落下方的浅色卡片：不遮挡原文，位置用百分比随缩放对齐 */
+.ai-pdf-translation {
+  position: absolute !important;
+  z-index: 6 !important;
+  box-sizing: border-box !important;
+  padding: 4px 22px 4px 8px !important;
+  background: rgba(255, 255, 255, 0.97) !important;
+  color: #1a202c !important;
+  border-left: 3px solid #2563eb !important;
+  border-radius: 6px !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16) !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", system-ui, sans-serif !important;
+  line-height: 1.5 !important;
+  white-space: pre-wrap !important;
+  word-break: break-word !important;
+  cursor: text !important;
+  animation: ai-pdf-translation-in 0.15s ease-out !important;
+}
+
+@keyframes ai-pdf-translation-in {
+  from { opacity: 0; transform: translateY(-2px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.ai-pdf-translation .ai-pdf-translation-cancel {
+  position: absolute !important;
+  top: 2px !important;
+  right: 2px !important;
+  width: 18px !important;
+  height: 18px !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  border-radius: 50% !important;
+  background: rgba(0, 0, 0, 0.08) !important;
+  color: #4a5568 !important;
+  font-size: 12px !important;
+  line-height: 1 !important;
+  cursor: pointer !important;
+}
+
+.ai-pdf-translation .ai-pdf-translation-cancel:hover {
+  background: rgba(229, 62, 62, 0.16) !important;
+  color: #c53030 !important;
+}
+
+@media (prefers-color-scheme: dark) {
+  .ai-pdf-translation {
+    background: rgba(27, 35, 48, 0.97) !important;
+    color: #e8edf5 !important;
+    border-left-color: #60a5fa !important;
+    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.5) !important;
+  }
+  .ai-pdf-translation .ai-pdf-translation-cancel {
+    background: rgba(255, 255, 255, 0.12) !important;
+    color: #cbd5e0 !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-pdf-translation { animation: none !important; }
+}
+
+/* 覆盖模式：占满原段落；点击浮层可临时隐藏看清原文 */
+.ai-pdf-translation[data-mode="cover"] {
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.12) !important;
+  background: rgba(255, 255, 255, 0.985) !important;
+}
+
+.ai-pdf-translation.is-peek {
+  opacity: 0.12 !important;
+}
