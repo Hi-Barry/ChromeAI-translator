@@ -84,4 +84,7 @@ test('Maestro 仓库身份已提交，生成的索引不入库', () => {
   const ignore = read('.gitignore');
   assert.ok(ignore.includes('.workflow/kg/'), '.gitignore 必须忽略 .workflow/kg/（生成的索引库）');
   assert.ok(ignore.includes('.workflow/search-cache.json'), '.gitignore 必须忽略搜索缓存');
+  assert.ok(ignore.includes('.workflow/sessions/'), '.gitignore 必须忽略会话快照');
+  // 知识条目是仓库资产，必须可提交（不能被 .workflow 规则整体忽略）
+  assert.ok(!/^\.workflow\/$/m.test(ignore), '.gitignore 不得整体忽略 .workflow/');
 });
