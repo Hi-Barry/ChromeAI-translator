@@ -9,7 +9,8 @@
   --text-secondary: #4A5568;
   --text-muted: #636C7B;
   --border: #E2E8F0;
-  --error: #C53030;
+  --error: #C53030; /* AA 对比度修正（#43）：白字在 #E53E3E 上仅 4.12:1 */
+  --success: #2F855A;
   --radius: 8px;
   --radius-sm: 4px;
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", system-ui, sans-serif;
@@ -69,6 +70,86 @@ body {
   color: #fff;
   font-weight: 500;
   white-space: nowrap;
+}
+
+/* 引擎指示器：显示本次实际使用的引擎（降级时可点击打开设置页） */
+.sp-engine {
+  --engine-bg: var(--surface);          /* #FFFFFF */
+  --engine-fg: var(--text-secondary);   /* #4A5568 → 对比度 7.53:1 */
+  --engine-border: var(--border);
+  --engine-dot: var(--text-muted);
+  --engine-bg-hover: #F7FAFC;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 10px;
+  border: 1px solid var(--engine-border);
+  border-radius: var(--radius-sm);
+  background: var(--engine-bg);
+  color: var(--engine-fg);
+  font-family: var(--font);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+  text-align: left;
+  flex-shrink: 0;
+}
+.sp-engine[hidden] { display: none !important; }
+.sp-engine::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--engine-dot);
+  flex-shrink: 0;
+}
+.sp-engine[data-mode="local"] {
+  --engine-dot: var(--success);
+}
+.sp-engine[data-mode="remote"] {
+  --engine-dot: var(--primary);
+  --engine-fg: var(--primary);         /* #1E3A5F → 对比度 11.5:1 */
+}
+.sp-engine[data-mode="degraded"] {
+  --engine-bg: #FFF5F5;
+  --engine-fg: #9B2C2C;                 /* 对比度 7.04:1 */
+  --engine-border: #FEB2B2;
+  --engine-dot: var(--error);
+  --engine-bg-hover: #FFF0F0;
+  cursor: pointer;
+}
+.sp-engine[data-mode="degraded"]:hover { background: var(--engine-bg-hover); }
+.sp-engine:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+/* 深色主题：侧边栏主体尚未有深色皮肤，这里保证指示器在深色下仍可读（对比度 ≥ 4.5:1） */
+@media (prefers-color-scheme: dark) {
+  .sp-engine {
+    --engine-bg: #2D3748;
+    --engine-fg: #E2E8F0;               /* 对比度 9.73:1 */
+    --engine-border: #4A5568;
+    --engine-bg-hover: #4A5568;
+  }
+  .sp-engine[data-mode="local"] {
+    --engine-dot: #68D391;
+  }
+  .sp-engine[data-mode="remote"] {
+    --engine-dot: #90CDF4;
+    --engine-fg: #BEE3F8;               /* 对比度 8.87:1 */
+  }
+  .sp-engine[data-mode="degraded"] {
+    --engine-bg: #3A2027;
+    --engine-fg: #FED7D7;               /* 对比度 11.24:1 */
+    --engine-border: #742A2A;
+    --engine-dot: #FC8181;
+    --engine-bg-hover: #4A2430;
+  }
+  .sp-engine:focus-visible {
+    outline-color: #90CDF4;
+  }
 }
 
 /* 通用链接按钮（导航用） */
