@@ -36,7 +36,7 @@ jobs:
         run: |
           zip -r "${{ steps.version.outputs.archive }}" . \
             -x ".git/*" ".github/*" "AGENTS.md" "README.md" ".gitignore" \
-            -x "docs/*" "icons/icon-generator.html" "icons/README.md"
+            -x "docs/*" "tests/*" "scripts/*" "icons/icon-generator.html" "icons/README.md"
 
       - name: Upload to Chrome Web Store
         run: |
