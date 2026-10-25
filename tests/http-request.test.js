@@ -321,6 +321,37 @@ test('流式：非 2xx 同样归一为 http 错误', async () => {
   );
 });
 
+// ==================== 流式请求收到非流式 JSON 时的回退 ====================
+
+test('stream: true 但服务端返回普通 JSON：以 format=json 回退普通响应体', async () => {
+  const payload = { choices: [{ message: { content: '回退译文' } }] };
+  const fetch = {
+    calls: [],
+    impl: async function () {
+      return mockResponse({ body: JSON.stringify(payload) });
+    }
+  };
+  const r = await request('https://api.example.com/v1/chat/completions', {}, { model: 'm' }, {
+    stream: true,
+    fetch: function (url, init) { fetch.calls.push({ url, init }); return fetch.impl(url, init); }
+  });
+  assert.equal(r.format, 'json');
+  assert.equal(r.content.choices[0].message.content, '回退译文');
+});
+
+test('stream: true 且服务端返回 SSE：仍返回累积字符串', async () => {
+  const body =
+    'data: {"choices":[{"delta":{"content":"流"}}]}\n' +
+    'data:{"choices":[{"delta":{"content":"式"}}]}\n' +
+    'data:[DONE]\n';
+  const r = await request('https://api.example.com/v1/chat/completions', {}, { model: 'm' }, {
+    stream: true,
+    fetch: async function () { return mockResponse({ body }); }
+  });
+  assert.equal(r.format, 'sse');
+  assert.equal(r.content, '流式');
+});
+
 // ==================== 失败路径：真实原因保留 + 429 策略 ====================
 
 test('未重试的网络错误保留真实 message（不再固定为“网络请求失败”）', async () => {

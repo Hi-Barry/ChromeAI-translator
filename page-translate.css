@@ -225,3 +225,39 @@
   right: -6px !important;
   cursor: nwse-resize !important;
 }
+
+/* ==================== 菜单 / Toast 入场动画 ==================== */
+/* .ai-fab-menu 的 animation 与 page-translate.js 中 toast 的 inline animation
+   都引用这个名字——此前没有定义对应的 @keyframes，动画实际从未生效。 */
+@keyframes ai-translate-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ==================== 减弱动画 ==================== */
+/* 注入页样式：用 !important 才能压过 inline style（toast）与既有规则 */
+@media (prefers-reduced-motion: reduce) {
+  .ai-translate-fab,
+  .ai-translate-fab-close,
+  .ai-fab-menu,
+  .ai-fab-menu-item,
+  .ai-picker-overlay,
+  .ai-translation-cancel,
+  #ai-translate-toast {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .ai-translate-fab:hover,
+  .ai-translate-fab:active,
+  .ai-translate-fab-close:hover,
+  .ai-translation-cancel:hover {
+    transform: none !important;
+  }
+}

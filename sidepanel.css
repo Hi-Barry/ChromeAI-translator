@@ -1,13 +1,15 @@
 :root {
+  /* 让原生表单控件跟随系统主题 */
+  color-scheme: light dark;
   --bg: #F0F4F8;
   --surface: #FFFFFF;
   --primary: #1E3A5F;
   --primary-hover: #162D4A;
   --text: #1A202C;
   --text-secondary: #4A5568;
-  --text-muted: #A0AEC0;
+  --text-muted: #636C7B;
   --border: #E2E8F0;
-  --error: #E53E3E;
+  --error: #C53030;
   --radius: 8px;
   --radius-sm: 4px;
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", system-ui, sans-serif;
@@ -253,4 +255,79 @@ body {
   text-transform: uppercase;
   letter-spacing: 0.5px;
   margin-bottom: 6px;
+}
+
+/* ================================================================= */
+/*  深色主题（跟随系统 prefers-color-scheme）                        */
+/*  页面底色 #0B1220 / 卡片与输入 #141B28 / 边框 #5F7191             */
+/*  正文 #E6ECF5（对卡片 14.53:1）、次要 #AAB6C8（8.41:1）            */
+/*  弱化文字 #94A3B8（6.73:1）                                      */
+/* ================================================================= */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0B1220;
+    --surface: #141B28;
+    --primary: #2B4C74;
+    --primary-hover: #35597F;
+    --text: #E6ECF5;
+    --text-secondary: #AAB6C8;
+    --text-muted: #94A3B8;
+    --border: #5F7191;
+    --error: #C53030;
+  }
+
+  /* --primary 在深色下是填充色（白字 8.79:1），不能再用作文字颜色 */
+  .sp-header .sp-title,
+  .sp-link-btn {
+    color: #9DC1EA;
+  }
+
+  .sp-link-btn:hover {
+    background: #1B2432;
+  }
+
+  .sp-link-btn.sp-link-danger {
+    color: #FCA5A5;
+  }
+
+  .sp-link-btn.sp-link-danger:hover {
+    background: #2A1416;
+  }
+
+  .sp-input:focus {
+    border-color: #60A5FA;
+    box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.25);
+  }
+
+  .sp-btn:hover {
+    background: #1B2432;
+    border-color: #94A3B8;
+  }
+
+  .sp-history-item:hover {
+    background: #1B2432;
+    border-color: #94A3B8;
+  }
+
+  .sp-spinner {
+    border-top-color: #60A5FA;
+  }
+
+  .sp-error {
+    background: #7F1D1D;
+    color: #FEE2E2;
+  }
+}
+
+/* ================================================================= */
+/*  减弱动画（系统"减少动态效果"）：spinner 停转，按钮/列表无过渡        */
+/* ================================================================= */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
 }

@@ -64,24 +64,31 @@ const DEFAULT_CONFIG = {
   // 全文翻译悬浮按钮
   showPageTranslateFab: false,
   // PDF 自动拦截（访问 .pdf URL 自动跳转到扩展查看器）
-  autoInterceptPdf: true
+  autoInterceptPdf: true,
+
+  // ==================== 调试 ====================
+  // 调试日志开关（默认关闭）：无设置页 UI，仅在 chrome.storage.sync 手动写入
+  // { debugLog: true } 后，content/background 的 debugLog() 才输出到控制台
+  debugLog: false
 };
 
 // 图片翻译模型预设列表（已知多模态模型）
+// 唯一数据源：options.js 的 renderImageModelOptions() 据此生成下拉框，
+// options.html 不再手写一份相同的 option（避免两份清单漂移）
 // 用户也可选「自定义模型」手动输入
 // 注意：官方 API 不用 provider/ 前缀，SiliconFlow 中转需要 provider/ 前缀
 const IMAGE_MODEL_OPTIONS = [
   // Moonshot 官方 API
-  { value: 'kimi-k2.6', label: 'Kimi K2.6 (Moonshot)', group: 'Moonshot' },
+  { value: 'kimi-k2.6', label: 'Kimi K2.6 (Moonshot)', group: 'Moonshot (Kimi)' },
   // MiniMax 官方 API（注意大写 M）
   { value: 'MiniMax-M3', label: 'MiniMax-M3', group: 'MiniMax' },
   // Qwen 官方 API（DashScope）
-  { value: 'qwen-vl-max', label: 'Qwen-VL-Max (DashScope)', group: 'Qwen' },
-  { value: 'qwen3-vl-plus', label: 'Qwen3-VL-Plus (DashScope)', group: 'Qwen' },
+  { value: 'qwen-vl-max', label: 'Qwen-VL-Max (DashScope)', group: 'Qwen (通义千问)' },
+  { value: 'qwen3-vl-plus', label: 'Qwen3-VL-Plus (DashScope)', group: 'Qwen (通义千问)' },
   // SiliconFlow 中转（需要 provider/ 前缀）
-  { value: 'Qwen/Qwen3-VL-235B-A22B-Instruct', label: 'Qwen3-VL-235B (SiliconFlow)', group: 'SiliconFlow' },
-  { value: 'Qwen/Qwen3-VL-30B-A3B-Instruct', label: 'Qwen3-VL-30B-A3B (SiliconFlow)', group: 'SiliconFlow' },
-  { value: 'moonshotai/Kimi-K2.6', label: 'Kimi-K2.6 (SiliconFlow)', group: 'SiliconFlow' },
+  { value: 'Qwen/Qwen3-VL-235B-A22B-Instruct', label: 'Qwen3-VL-235B (SiliconFlow)', group: 'SiliconFlow 中转' },
+  { value: 'Qwen/Qwen3-VL-30B-A3B-Instruct', label: 'Qwen3-VL-30B-A3B (SiliconFlow)', group: 'SiliconFlow 中转' },
+  { value: 'moonshotai/Kimi-K2.6', label: 'Kimi-K2.6 (SiliconFlow)', group: 'SiliconFlow 中转' },
   // 自定义
   { value: 'custom', label: '自定义模型', group: '其他' }
 ];
@@ -114,9 +121,6 @@ const ERROR_MESSAGES = {
   'abort': '请求超时，请检查网络连接'
 };
 
-// Chrome 内置 AI 翻译（TranslateKit）相关配置
-// 语言包管理页面
-const ON_DEVICE_TRANSLATION_INTERNALS = 'chrome://on-device-translation-internals/';
 // 超时配置已收敛到 builtin-ai-core.js 的 BuiltInAICore.TIMEOUTS（唯一出处，
 // 注入 MAIN world 时序列化展开；此处不再维护副本避免漂移）
 
@@ -247,11 +251,45 @@ async function loadConfig() {
   }
 }
 
-// 导出配置（由于 Chrome Extension 不支持 ES Module，使用全局变量）
+// ==================== 调试日志 ====================
+
+// 调试开关默认关闭；开启方式（开发者手动）：
+//   chrome.storage.sync.set({ debugLog: true })
+// 内容脚本 / Service Worker 启动时读取一次；读取完成前产生的日志不会输出
+var debugLogEnabled = false;
+
+function setDebugLogEnabled(enabled) {
+  debugLogEnabled = enabled === true;
+}
+
+/**
+ * 调试日志：仅当 debugLog 开关开启时输出
+ * 用户选中文本、请求体等敏感信息只允许走这里，绝不无条件进控制台
+ */
+function debugLog() {
+  if (!debugLogEnabled) return;
+  console.log.apply(console, arguments);
+}
+
+// 自初始化：读取存储开关（node/无 chrome 环境静默跳过）
+if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync &&
+    typeof chrome.storage.sync.get === 'function') {
+  try {
+    var debugFlagRequest = chrome.storage.sync.get({ debugLog: false });
+    if (debugFlagRequest && typeof debugFlagRequest.then === 'function') {
+      debugFlagRequest.then(function (stored) {
+        setDebugLogEnabled(stored && stored.debugLog);
+      }).catch(function () {});
+    }
+  } catch (e) {
+    // 读取失败保持关闭
+  }
+}
+
+// 导出配置（content script / service worker 不加载 ES Module，使用全局变量）
 if (typeof window !== 'undefined') {
   window.TRANSLATION_MODE = TRANSLATION_MODE;
   window.BUILTIN_AI_LANG_MAP = BUILTIN_AI_LANG_MAP;
-  window.ON_DEVICE_TRANSLATION_INTERNALS = ON_DEVICE_TRANSLATION_INTERNALS;
   window.DEFAULT_CONFIG = DEFAULT_CONFIG;
   window.IMAGE_MODEL_OPTIONS = IMAGE_MODEL_OPTIONS;
   window.THINKING_MODEL_PATTERNS = THINKING_MODEL_PATTERNS;
@@ -263,6 +301,8 @@ if (typeof window !== 'undefined') {
   window.mapToBuiltInAILanguage = mapToBuiltInAILanguage;
   window.getEffectiveMode = getEffectiveMode;
   window.loadConfig = loadConfig;
+  window.debugLog = debugLog;
+  window.setDebugLogEnabled = setDebugLogEnabled;
 }
 
 // node 侧（共享纯逻辑模块测试）：remote-assembly.js 等 require 本模块时使用。
@@ -280,6 +320,8 @@ if (typeof module !== 'undefined' && module.exports) {
     modelSupportsThinking: modelSupportsThinking,
     detectProvider: detectProvider,
     mapToBuiltInAILanguage: mapToBuiltInAILanguage,
-    getEffectiveMode: getEffectiveMode
+    getEffectiveMode: getEffectiveMode,
+    debugLog: debugLog,
+    setDebugLogEnabled: setDebugLogEnabled
   };
 }
