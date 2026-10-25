@@ -37,7 +37,7 @@
     if (pickerActive) return;
     pickerActive = true;
 
-    console.log(LOG_PREFIX, 'Entering image picker mode...');
+    debugLog(LOG_PREFIX, 'Entering image picker mode...');
 
     // 创建全屏遮罩（页面变暗）
     // 挂到 documentElement 而非 body：PDF.js 的 #outerContainer 完全覆盖 body
@@ -45,7 +45,7 @@
     overlay = document.createElement('div');
     overlay.className = 'ai-image-picker-overlay';
     document.documentElement.appendChild(overlay);
-    console.log(LOG_PREFIX, 'Overlay created, display:', overlay.style.display, 'size:', overlay.offsetWidth + 'x' + overlay.offsetHeight);
+    debugLog(LOG_PREFIX, 'Overlay created, display:', overlay.style.display, 'size:', overlay.offsetWidth + 'x' + overlay.offsetHeight);
 
     // 创建选区矩形（默认隐藏，拖拽时显示）
     selectionBox = document.createElement('div');
@@ -69,8 +69,8 @@
     document.addEventListener('mouseup', onMouseUp, true);
     document.addEventListener('keydown', onKeyDown, true);
 
-    console.log(LOG_PREFIX, 'Event listeners attached, pickerActive:', pickerActive);
-    showToast('拖拽选择要翻译的区域，按 Esc 退出', 'info');
+    debugLog(LOG_PREFIX, 'Event listeners attached, pickerActive:', pickerActive);
+    Toast.show('拖拽选择要翻译的区域，按 Esc 退出', 'info');
   }
 
   function exitImagePickerMode() {
@@ -92,7 +92,7 @@
       selectionBox = null;
     }
     document.body.style.userSelect = '';
-    console.log(LOG_PREFIX, 'Image picker mode exited');
+    debugLog(LOG_PREFIX, 'Image picker mode exited');
   }
 
   // ==================== 鼠标事件处理 ====================
@@ -120,7 +120,7 @@
     selectionBox.style.height = '0px';
     selectionBox.style.display = 'block';
 
-    console.log(LOG_PREFIX, 'Selection started at', startX, startY);
+    debugLog(LOG_PREFIX, 'Selection started at', startX, startY);
   }
 
   function onMouseMove(e) {
@@ -154,18 +154,18 @@
     var width = rect.width;
     var height = rect.height;
 
-    console.log(LOG_PREFIX, 'Selection ended:', width + 'x' + height);
+    debugLog(LOG_PREFIX, 'Selection ended:', width + 'x' + height);
 
     // 选区太小，视为误触，不触发翻译
     if (width < MIN_SELECTION_SIZE || height < MIN_SELECTION_SIZE) {
-      console.log(LOG_PREFIX, 'Selection too small, ignored:', width, 'x', height);
+      debugLog(LOG_PREFIX, 'Selection too small, ignored:', width, 'x', height);
       // 隐藏选区，恢复 overlay，允许重新选
       selectionBox.style.display = 'none';
       if (overlay) overlay.style.display = 'block';
       return;
     }
 
-    console.log(LOG_PREFIX, 'Selection completed:', {
+    debugLog(LOG_PREFIX, 'Selection completed:', {
       left: rect.left, top: rect.top, width: width, height: height
     });
 
@@ -173,7 +173,7 @@
     exitImagePickerMode();
 
     // 截图 + 翻译（async，不 await，让 loading 弹窗立即显示）
-    console.log(LOG_PREFIX, 'Starting captureAndTranslate...');
+    debugLog(LOG_PREFIX, 'Starting captureAndTranslate...');
     captureAndTranslate(rect);
   }
 
@@ -192,14 +192,10 @@
    */
   async function captureAndTranslate(rect) {
     // 第一步：同步显示 loading 弹窗（在任何 await 之前，确保立即显示）
-    console.log(LOG_PREFIX, 'captureAndTranslate: showing loading popup immediately');
-    if (typeof window.__aiTranslatorShowImageLoading === 'function') {
-      window.__aiTranslatorShowImageLoading();
-    } else {
-      window.dispatchEvent(new CustomEvent('ai-translator:loading-image-popup', {
-        detail: { sourceText: '🖼️ 图片选区翻译' }
-      }));
-    }
+    // content.js 与 image-translate.js 在同一 content script 世界，
+    // __aiTranslatorShow* 必然已定义（content.js 先加载），直接调用即可
+    debugLog(LOG_PREFIX, 'captureAndTranslate: showing loading popup immediately');
+    window.__aiTranslatorShowImageLoading();
 
     // 强制重排，确保弹窗在 DOM 中立即渲染（不等待下一帧）
     // 这一步关键：避免 JS 执行到 await 时弹窗还没绘制到屏幕
@@ -211,12 +207,12 @@
 
     try {
       // 第二步：截图选区内容（异步，但 loading 弹窗已显示）
-      console.log(LOG_PREFIX, 'captureAndTranslate: capturing selection...');
+      debugLog(LOG_PREFIX, 'captureAndTranslate: capturing selection...');
       var imageBase64 = await captureSelection(rect);
-      console.log(LOG_PREFIX, 'Image captured, base64 length:', imageBase64.length);
+      debugLog(LOG_PREFIX, 'Image captured, base64 length:', imageBase64.length);
 
       // 第三步：发送到 background 翻译
-      console.log(LOG_PREFIX, 'captureAndTranslate: sending to background for translation...');
+      debugLog(LOG_PREFIX, 'captureAndTranslate: sending to background for translation...');
       var response = await chrome.runtime.sendMessage({
         action: 'translate-image',
         imageBase64: imageBase64
@@ -227,32 +223,13 @@
       }
 
       // 第四步：显示翻译结果
-      console.log(LOG_PREFIX, 'captureAndTranslate: showing translation result');
-      if (typeof window.__aiTranslatorShowImagePopup === 'function') {
-        window.__aiTranslatorShowImagePopup(response.translation, response.mode || 'image');
-      } else {
-        window.dispatchEvent(new CustomEvent('ai-translator:show-image-popup', {
-          detail: {
-            sourceText: '🖼️ 图片选区翻译',
-            translation: response.translation,
-            mode: response.mode || 'image'
-          }
-        }));
-      }
+      debugLog(LOG_PREFIX, 'captureAndTranslate: showing translation result');
+      window.__aiTranslatorShowImagePopup(response.translation, response.mode || 'image');
 
-      console.log(LOG_PREFIX, 'Image translation completed');
+      debugLog(LOG_PREFIX, 'Image translation completed');
     } catch (err) {
       console.error(LOG_PREFIX, 'Image translation failed:', err);
-      if (typeof window.__aiTranslatorShowImageError === 'function') {
-        window.__aiTranslatorShowImageError(err.message || '图片翻译失败');
-      } else {
-        window.dispatchEvent(new CustomEvent('ai-translator:show-image-popup', {
-          detail: {
-            sourceText: '🖼️ 图片选区翻译',
-            error: err.message || '图片翻译失败'
-          }
-        }));
-      }
+      window.__aiTranslatorShowImageError(err.message || '图片翻译失败');
     }
   }
 
@@ -271,7 +248,7 @@
     // 1. 尝试 PDF.js canvas（PDF viewer 场景）
     var pdfCanvas = captureFromPdfCanvas(rect);
     if (pdfCanvas) {
-      console.log(LOG_PREFIX, 'Captured from PDF canvas');
+      debugLog(LOG_PREFIX, 'Captured from PDF canvas');
       return processCanvas(pdfCanvas);
     }
 
@@ -280,7 +257,7 @@
     try {
       var captureResp = await chrome.runtime.sendMessage({ action: 'capture-tab' });
       if (captureResp && captureResp.success && captureResp.dataUrl) {
-        console.log(LOG_PREFIX, 'Captured visible tab, cropping to selection...');
+        debugLog(LOG_PREFIX, 'Captured visible tab, cropping to selection...');
         var cropped = await cropDataUrl(captureResp.dataUrl, rect);
         return cropped;
       }
@@ -292,7 +269,7 @@
     // 3. 兜底：尝试页面内的 canvas/img 元素
     var pageCanvas = captureFromPageElements(rect);
     if (pageCanvas) {
-      console.log(LOG_PREFIX, 'Captured from page elements (fallback)');
+      debugLog(LOG_PREFIX, 'Captured from page elements (fallback)');
       return processCanvas(pageCanvas);
     }
 
@@ -395,7 +372,7 @@
     srcW = Math.max(1, Math.min(canvasWidth - srcX, srcW));
     srcH = Math.max(1, Math.min(canvasHeight - srcY, srcH));
 
-    console.log(LOG_PREFIX, 'PDF canvas capture:', {
+    debugLog(LOG_PREFIX, 'PDF canvas capture:', {
       canvasSize: canvasWidth + 'x' + canvasHeight,
       cssSize: Math.round(cssWidth) + 'x' + Math.round(cssHeight),
       srcRect: srcX + ',' + srcY + ' ' + srcW + 'x' + srcH
@@ -565,45 +542,8 @@
     return dataUrl.substring('data:image/jpeg;base64,'.length);
   }
 
-  // ==================== Toast（复用 page-translate.js 的样式）====================
-
-  var toastTimer = null;
-
-  function showToast(message, type) {
-    var existing = document.getElementById('ai-translate-toast');
-    if (existing) existing.remove();
-    if (toastTimer !== null) {
-      clearTimeout(toastTimer);
-      toastTimer = null;
-    }
-
-    var toast = document.createElement('div');
-    toast.id = 'ai-translate-toast';
-    toast.textContent = message;
-    var bg = type === 'info' ? '#667eea' : '#dc3545';
-    Object.assign(toast.style, {
-      position: 'fixed',
-      bottom: '80px',
-      right: '20px',
-      background: bg,
-      color: '#fff',
-      padding: '10px 18px',
-      borderRadius: '8px',
-      fontSize: '13px',
-      fontWeight: '500',
-      boxShadow: '0 4px 16px rgba(0,0,0,0.2)',
-      zIndex: '2147483647',
-      fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif',
-      maxWidth: '320px',
-      wordBreak: 'break-word'
-    });
-    document.documentElement.appendChild(toast);
-
-    toastTimer = setTimeout(function () {
-      if (toast.parentNode) toast.remove();
-      toastTimer = null;
-    }, 5000);
-  }
+  // ==================== Toast ====================
+  // 唯一实现见 toast.js（Toast.show，info/warn/error 三色）；本文件不再自带副本
 
   // ==================== 消息监听 ====================
 
@@ -615,7 +555,7 @@
   //    广播到所有扩展上下文，并带 _targetTabId。这里用 chrome.tabs.getCurrent()
   //    核对，避免多个 viewer 页同时进入选区模式。
   chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
-    console.log(LOG_PREFIX, 'onMessage received:', request.action, '_targetTabId:', request._targetTabId);
+    debugLog(LOG_PREFIX, 'onMessage received:', request.action, '_targetTabId:', request._targetTabId);
     if (request.action === 'trigger-image-translate') {
       // 统一消息协议：扩展页广播核对（_targetTabId）/ 普通页直投由共享模块处理
       return MessageUtils.handleTabMessage(request, sender, sendResponse, function (sendResponse) {
@@ -631,5 +571,5 @@
     enterImagePickerMode();
   });
 
-  console.log(LOG_PREFIX, 'Script loaded');
+  debugLog(LOG_PREFIX, 'Script loaded');
 })();

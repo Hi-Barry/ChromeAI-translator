@@ -25,9 +25,9 @@ If you want the offline AI mode, also enable:
 ## What it does
 
 - Select text on any page → translation popup shows up automatically
-- `Alt+Shift+T` to translate selected text, `Esc` to close
+- `Alt+Shift+T` enters region-picker mode (hover a block, click it to translate); `Alt+Shift+I` enters image-region mode; `Esc` cancels
 - Right-click → translate page, selected text, or images
-- FAB button (floating action button) to toggle between original and translation
+- FAB (floating action button) opens a 3-item menu: translate whole page / text region / image region (whole-page item is hidden inside the PDF viewer; drag to move, × to hide)
 - PDF files: opens in a built-in PDF viewer with translation support
 - Side panel (chrome sidePanel API): type or paste text to translate, view history
 
@@ -63,18 +63,20 @@ Options page covers:
 
 ```
 ├── manifest.json
-├── config.js               shared config & helpers
+├── config.js               shared config & helpers (incl. debugLog switch)
 ├── background.js           service worker
 ├── content.js              selection listener, popup, cache
-├── page-translate.js       full-page translation engine
+├── page-translate.js       block / whole-page translation engine (FAB + picker)
 ├── page-translate.css
 ├── translator-popup.css
+├── toast.js                shared toast (single implementation)
 ├── options.html/js/css     settings page
 ├── pdf-viewer.html         PDF viewer entry
 ├── pdf-viewer-init.js      PDF viewer ↔ extension bridge
 ├── pdf-polyfill.js         Math.sumPrecise polyfill for old Chrome
 ├── sidepanel.html/js/css   side panel
 ├── image-translate.js      OCR / image translation
+├── tests/                  node --test source-level + pure-logic tests
 ├── icons/
 ├── vendor/pdfjs/           PDF.js v6.1.200 (cmaps, fonts, wasm)
 ```

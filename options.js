@@ -246,6 +246,29 @@ function toggleImageCustomModelInput() {
   dom.imageCustomModelGroup.hidden = dom.imageModel.value !== 'custom';
 }
 
+/**
+ * 渲染图片模型下拉框：唯一数据源为 config.js 的 IMAGE_MODEL_OPTIONS
+ * （options.html 不再手写一份相同的 option 列表）
+ */
+function renderImageModelOptions() {
+  if (typeof IMAGE_MODEL_OPTIONS === 'undefined' || !dom.imageModel) return;
+  dom.imageModel.textContent = '';
+  const groupEls = new Map();
+  IMAGE_MODEL_OPTIONS.forEach(function (item) {
+    let groupEl = groupEls.get(item.group);
+    if (!groupEl) {
+      groupEl = document.createElement('optgroup');
+      groupEl.label = item.group;
+      groupEls.set(item.group, groupEl);
+      dom.imageModel.appendChild(groupEl);
+    }
+    const option = document.createElement('option');
+    option.value = item.value;
+    option.textContent = item.label;
+    groupEl.appendChild(option);
+  });
+}
+
 async function testApiConnection() {
   const apiKey = dom.apiKey.value.trim();
   const apiBaseUrl = dom.apiBaseUrl.value.trim() || DEFAULT_CONFIG.apiBaseUrl;
@@ -507,6 +530,7 @@ function bindEvents() {
 // ==================== 10. Init ====================
 
 function init() {
+  renderImageModelOptions();
   loadSettings();
   bindPresetUrls();
   bindRangePreviews();
