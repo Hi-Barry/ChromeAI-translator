@@ -35,6 +35,7 @@
         "text-split.js",
         "translation-cache.js",
         "cache-context.js",
+        "request-generation.js",
         "message-utils.js",
         "code-fragments.js",
         "toast.js",

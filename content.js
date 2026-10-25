@@ -57,6 +57,9 @@ if (window.translatorContentScriptLoaded) {
   var popupCache = CacheContext.create();
   popupCache.bind(chrome.storage.sync);
 
+  // 请求代际：判定异步结果是否仍属于当前请求（选中 A→选中 B 时丢弃 A 的迟到结果）
+  var popupGeneration = RequestGeneration.create();
+
   // ==================== 弹窗尺寸管理 ====================
   // 弹窗宽度 & 字体大小统一使用 chrome.storage.sync 持久化
   const MIN_POPUP_WIDTH = 200;
@@ -383,12 +386,15 @@ if (window.translatorContentScriptLoaded) {
     }
 
     createTranslatorPopup(text);
+    const token = popupGeneration.begin();
     requestTranslation(text)
       .then(({ translation, mode }) => {
+        if (!popupGeneration.isCurrent(token)) return;
         popupCache.setCache(text, translation);
         updateTranslationResult(translation);
       })
       .catch(error => {
+        if (!popupGeneration.isCurrent(token)) return;
         showTranslationError(error);
       });
   }
@@ -396,6 +402,8 @@ if (window.translatorContentScriptLoaded) {
   // ==================== 弹窗固定 + 原地更新 ====================
   function reusePopupForNewTranslation(text) {
     selectedText = text;
+    // 新选区立即推进代际：旧请求（无论成功或失败）都不能再改写弹窗
+    const token = popupGeneration.begin();
 
     // 清除旧定时器
     if (loadingTimer !== null) {
@@ -412,12 +420,15 @@ if (window.translatorContentScriptLoaded) {
         updateTranslationResult(cached);
       } else {
         createTranslatorPopup(text);
+        const fallbackToken = popupGeneration.begin();
         requestTranslation(text)
           .then(({ translation, mode }) => {
+            if (!popupGeneration.isCurrent(fallbackToken)) return;
             popupCache.setCache(text, translation);
             updateTranslationResult(translation);
           })
           .catch(error => {
+            if (!popupGeneration.isCurrent(fallbackToken)) return;
             showTranslationError(error);
           });
       }
@@ -448,13 +459,15 @@ if (window.translatorContentScriptLoaded) {
       return;
     }
 
-    // 发起新翻译
+    // 发起新翻译（令牌已在本函数开头取得）
     requestTranslation(text)
       .then(({ translation, mode }) => {
+        if (!popupGeneration.isCurrent(token)) return;
         popupCache.setCache(text, translation);
         updateTranslationResult(translation);
       })
       .catch(error => {
+        if (!popupGeneration.isCurrent(token)) return;
         showTranslationError(error);
       });
   }
@@ -470,6 +483,8 @@ if (window.translatorContentScriptLoaded) {
   }
 
   function closeExistingPopup() {
+    // 弹窗被关闭：作废在途请求，避免迟到结果重新渲染到下一个弹窗
+    popupGeneration.invalidate();
     const existing = document.getElementById('ai-translator-popup');
     if (existing) {
       existing.remove();
@@ -881,13 +896,22 @@ if (window.translatorContentScriptLoaded) {
       }
 
       createTranslatorPopup(text, { focus: true });
+      const token = popupGeneration.begin();
       requestTranslation(text)
         .then(({ translation, mode }) => {
+          if (!popupGeneration.isCurrent(token)) {
+            sendResponse({ success: false, stale: true });
+            return;
+          }
           popupCache.setCache(text, translation);
           updateTranslationResult(translation);
           sendResponse({ success: true, translation, mode });
         })
         .catch(error => {
+          if (!popupGeneration.isCurrent(token)) {
+            sendResponse({ success: false, stale: true });
+            return;
+          }
           showTranslationError(error);
           sendResponse({ success: false, error: error.message });
         });

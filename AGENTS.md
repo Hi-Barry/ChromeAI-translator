@@ -273,6 +273,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | `translation-cache.js` | 共享缓存模块：键 `targetLanguage|
 | `builtin-ai-core.js` | 本地 AI 纯核：TIMEOUTS/withTimeout/detectSourceLanguage/formatDiagnosticError，注入 MAIN world 注册全局（源码单份，node 可测） |
 | `builtin-ai-inject.js` | 本地 AI 注入脚本：主流程 + 注册 `window.__aiTranslatorBuiltIn`（files 注入，引用全局 BuiltInAICore） |
+| `request-generation.js` | 共享请求代际令牌：`begin`/`epoch`/`invalidate`/`isCurrent`（丢弃陈旧结果、还原作废在途请求） |
 | `message-utils.js` | 共享消息协议：`handleTabMessage` 广播核对 / `isExtensionPage` |
 | `toast.js` | 页面轻提示唯一实现：`Toast.show(message, type)`，info/warn/error 三色 |
 | `sidepanel.js` | 侧边栏：双视图切换、翻译调用、localStorage 历史（上限可配，按天分组） |
