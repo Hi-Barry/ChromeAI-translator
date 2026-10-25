@@ -36,24 +36,14 @@
         "translation-cache.js",
         "cache-context.js",
         "message-utils.js",
-        "content.js"
-      ],
-      "css": [
-        "translator-popup.css"
-      ],
-      "run_at": "document_end"
-    },
-    {
-      "matches": [
-        "<all_urls>"
-      ],
-      "js": [
-        "cache-context.js",
         "code-fragments.js",
+        "toast.js",
+        "content.js",
         "page-translate.js",
         "image-translate.js"
       ],
       "css": [
+        "translator-popup.css",
         "page-translate.css"
       ],
       "run_at": "document_end"

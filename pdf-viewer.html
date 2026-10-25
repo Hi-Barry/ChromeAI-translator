@@ -45,8 +45,6 @@ See https://github.com/adobe-type-tools/cmap-resources
 
   <script src="vendor/pdfjs/web/viewer.mjs" type="module"></script>
 
-  <script src="pdf-viewer-init.js"></script>
-
   <script src="config.js"></script>
   <link rel="stylesheet" href="translator-popup.css" />
   </head>
@@ -1225,6 +1223,11 @@ See https://github.com/adobe-type-tools/cmap-resources
   <script src="cache-context.js"></script>
   <script src="code-fragments.js"></script>
   <script src="message-utils.js"></script>
+  <script src="toast.js"></script>
+  <!-- pdf-viewer-init.js 引用 MessageUtils（上方加载），必须放在共享模块之后；
+       位于 body 末尾说明解析尚未结束，DOMContentLoaded 前注册 webviewerloaded
+       监听，因此 PDF 初始化时序不变 -->
+  <script src="pdf-viewer-init.js"></script>
   <script src="content.js"></script>
   <script src="page-translate.js"></script>
   <script src="image-translate.js"></script>

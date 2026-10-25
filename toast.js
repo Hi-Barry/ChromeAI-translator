@@ -1,0 +1,80 @@
+/**
+ * Toast 模块 —— 页面内轻提示的唯一实现
+ *
+ * 之前 page-translate.js 与 image-translate.js 各抄了一份 ~35 行的 showToast，
+ * 共用 #ai-translate-toast 这个 id，行为已经分叉（动画/类型只有红蓝两种）。
+ * 现在收敛为单份实现：类型映射真实生效（info 蓝紫 / warn 琥珀 / error 红）。
+ *
+ * interface: Toast.show(message, type)
+ *   - type: 'info' | 'warn' | 'error'，缺省 'info'
+ *   - 单例：同一时刻只保留一条提示，新提示替换旧提示并重置 5s 计时
+ *
+ * 双模式加载：浏览器 top-level var 全局，node require（module.exports）。
+ * 无 top-level chrome/DOM 依赖（DOM 仅在 show() 调用时访问）。
+ */
+
+var Toast = (function () {
+  var ELEMENT_ID = 'ai-translate-toast';
+  var DURATION_MS = 5000;
+
+  // 类型 → 背景色（info 蓝紫 / warn 琥珀 / error 红）
+  var TYPE_COLORS = {
+    info: '#667eea',
+    warn: '#f59e0b',
+    error: '#dc3545'
+  };
+
+  var hideTimer = null;
+
+  /**
+   * 显示一条提示
+   * @param {string} message - 提示文案（纯文本，innerHTML 不参与，避免注入）
+   * @param {string} [type] - 'info' | 'warn' | 'error'
+   */
+  function show(message, type) {
+    var background = TYPE_COLORS[type] || TYPE_COLORS.info;
+
+    var existing = document.getElementById(ELEMENT_ID);
+    if (existing) existing.remove();
+    if (hideTimer !== null) {
+      clearTimeout(hideTimer);
+      hideTimer = null;
+    }
+
+    var toast = document.createElement('div');
+    toast.id = ELEMENT_ID;
+    toast.textContent = message;
+    Object.assign(toast.style, {
+      position: 'fixed',
+      bottom: '80px',
+      right: '20px',
+      background: background,
+      color: '#fff',
+      padding: '10px 18px',
+      borderRadius: '8px',
+      fontSize: '13px',
+      fontWeight: '500',
+      boxShadow: '0 4px 16px rgba(0,0,0,0.2)',
+      zIndex: '2147483647',
+      fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif',
+      maxWidth: '320px',
+      wordBreak: 'break-word',
+      animation: 'ai-translate-menu-in 0.2s ease-out'
+    });
+    document.documentElement.appendChild(toast);
+
+    hideTimer = setTimeout(function () {
+      if (toast.parentNode) toast.remove();
+      hideTimer = null;
+    }, DURATION_MS);
+  }
+
+  return {
+    show: show,
+    TYPE_COLORS: TYPE_COLORS
+  };
+})();
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { Toast: Toast };
+}
