@@ -84,3 +84,15 @@ Options page covers:
 ## License
 
 MIT
+
+## Testing
+
+```bash
+# 纯逻辑单测（零依赖，Node ≥ 20）
+node --test
+
+# 浏览器冒烟测试：真实 Chrome 装载扩展 → 内容脚本注入 → 选区翻译（内置 mock，无需 API Key）
+node scripts/e2e/smoke.mjs
+```
+
+冒烟测试使用 Node 内置 `fetch`/`WebSocket` 直连 CDP，不需要任何 npm 依赖；`CHROME_PATH` 可指定浏览器路径，`--headed` 打开可见窗口排查问题。退出码 0 表示全部断言通过。

@@ -1,0 +1,274 @@
+#!/usr/bin/env node
+/**
+ * 浏览器冒烟测试 — 零依赖（只用 Node 内置 fetch / WebSocket / http / child_process）
+ *
+ * 覆盖：真实 Chrome 装载扩展 → 内容脚本注入 → 选区翻译（本地 mock API）→ 弹窗出译文。
+ *
+ * 用法：
+ *   node scripts/e2e/smoke.mjs              # 默认 headless
+ *   node scripts/e2e/smoke.mjs --headed     # 可见窗口（排查问题用）
+ *   CHROME_PATH="/path/to/chrome" node scripts/e2e/smoke.mjs
+ *
+ * 退出码：0 全部通过；1 有断言失败；2 环境/启动失败。
+ *
+ * 注意：脚本不写仓库内文件；浏览器 profile 与 mock 服务都在临时目录/内存中，
+ * 结束后关闭。不依赖任何 npm 包，也不需要真实 API Key。
+ */
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const CDP_PORT = Number(process.env.E2E_CDP_PORT || 9333);
+const FIXTURE_PORT = Number(process.env.E2E_FIXTURE_PORT || 8899);
+const HEADED = process.argv.includes('--headed');
+const SHARED_TEXT = 'The quick brown fox jumps over the lazy dog for the smoke test.';
+const EXPECTED = '[译]' + SHARED_TEXT;
+
+const results = [];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function check(name, ok, detail = '') {
+  results.push({ name, ok });
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail && !ok ? ` :: ${detail}` : ''}`);
+  return ok;
+}
+
+function findChrome() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter(Boolean);
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c)) return c;
+    } catch {
+      /* 忽略不可访问路径 */
+    }
+  }
+  return null;
+}
+
+// ---------- 测试页 + OpenAI 兼容 mock ----------
+function startFixture() {
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>E2E Fixture</title></head>
+<body style="font:16px system-ui;max-width:720px;margin:40px auto"><p id="target">${SHARED_TEXT}</p></body></html>`;
+  const server = createServer((req, res) => {
+    if (req.url.startsWith('/v1/')) {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        let parsed = {};
+        try {
+          parsed = JSON.parse(body);
+        } catch {
+          /* 忽略非 JSON 请求体 */
+        }
+        const userText = parsed?.messages?.find((m) => m.role === 'user')?.content ?? '';
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '[译]' + userText } }] }));
+      });
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(html);
+  });
+  return new Promise((resolve) => server.listen(FIXTURE_PORT, '127.0.0.1', () => resolve(server)));
+}
+
+// ---------- 最小 CDP 客户端 ----------
+function createCdpClient(wsUrl) {
+  const ws = new WebSocket(wsUrl);
+  const pending = new Map();
+  let seq = 0;
+  const client = { onEvent: null };
+  ws.addEventListener('message', (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.id && pending.has(msg.id)) {
+      pending.get(msg.id)(msg);
+      pending.delete(msg.id);
+      return;
+    }
+    if (client.onEvent) client.onEvent(msg);
+  });
+  const ready = new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve);
+    ws.addEventListener('error', reject);
+  });
+  const send = (method, params = {}, sessionId) =>
+    new Promise((resolve) => {
+      const id = ++seq;
+      pending.set(id, resolve);
+      ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+    });
+  return { ws, ready, send, close: () => ws.close(), set onEvent(fn) { client.onEvent = fn; }, get onEvent() { return client.onEvent; } };
+}
+
+async function waitForCdp() {
+  for (let i = 0; i < 60; i++) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`);
+      if (res.ok) return (await res.json()).webSocketDebuggerUrl;
+    } catch {
+      /* 还没起来 */
+    }
+    await sleep(250);
+  }
+  throw new Error(`CDP 在 15s 内未就绪（端口 ${CDP_PORT}）`);
+}
+
+async function main() {
+  const chrome = findChrome();
+  if (!chrome) {
+    console.error('未找到 Chrome，可设置 CHROME_PATH 环境变量指向可执行文件');
+    process.exit(2);
+  }
+
+  // 端口占用时直接失败：绝不接管用户自己的 Chrome
+  const taken = await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`).then(() => true).catch(() => false);
+  if (taken) {
+    console.error(`CDP 端口 ${CDP_PORT} 已被占用（可能已有 Chrome 在调试模式运行），请设置 E2E_CDP_PORT 换一个端口`);
+    process.exit(2);
+  }
+
+  const fixture = await startFixture();
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ext-e2e-'));
+  const args = [
+    ...(HEADED ? [] : ['--headless=new']),
+    `--remote-debugging-port=${CDP_PORT}`,
+    `--user-data-dir=${profileDir}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    'about:blank',
+  ];
+  const chromeProc = spawn(chrome, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+
+  let cdp;
+  try {
+    const wsUrl = await waitForCdp();
+    cdp = createCdpClient(wsUrl);
+    await cdp.ready;
+
+    // 1) 装载扩展
+    const installed = await cdp.send('Extensions.loadUnpacked', { path: REPO_ROOT });
+    const extId = installed.result?.id;
+    check('扩展装载成功', !!extId, JSON.stringify(installed.error ?? installed.result));
+
+    const list = await cdp.send('Extensions.getExtensions');
+    const ext = (list.result?.extensions ?? []).find((e) => e.id === extId);
+    check('扩展已启用且版本与 manifest 一致', !!ext && ext.enabled === true, JSON.stringify(ext));
+    const manifestVersion = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'manifest.json'), 'utf8')).version;
+    check('装载版本与 manifest.json 一致', ext?.version === manifestVersion, `${ext?.version} vs ${manifestVersion}`);
+
+    // 2) 打开设置页并写入 mock 配置
+    const optTarget = await cdp.send('Target.createTarget', { url: `chrome-extension://${extId}/options.html` });
+    const optSession = (await cdp.send('Target.attachToTarget', { targetId: optTarget.result.targetId, flatten: true })).result.sessionId;
+    await sleep(800);
+    const cfg = await cdp.send('Runtime.evaluate', {
+      expression: `chrome.storage.sync.set(${JSON.stringify({
+        translationMode: 'remote',
+        apiKey: 'sk-smoke',
+        apiBaseUrl: `http://127.0.0.1:${FIXTURE_PORT}/v1`,
+        model: 'gpt-4o-mini',
+        targetLanguage: 'zh-CN',
+      })}).then(() => 'ok')`,
+      awaitPromise: true,
+      returnByValue: true,
+    }, optSession);
+    check('设置页可写入配置', cfg.result?.result?.value === 'ok', JSON.stringify(cfg.result));
+
+    // 3) 打开测试页，确认内容脚本注入
+    const pageTarget = await cdp.send('Target.createTarget', { url: `http://127.0.0.1:${FIXTURE_PORT}/` });
+    const pageSession = (await cdp.send('Target.attachToTarget', { targetId: pageTarget.result.targetId, flatten: true })).result.sessionId;
+    await sleep(1200);
+    // 内容脚本跑在隔离世界：必须先订阅执行上下文，拿到 origin 指向本扩展的那个 context
+    const contexts = [];
+    cdp.onEvent = (msg) => {
+      if (msg.method === 'Runtime.executionContextCreated') contexts.push(msg.params.context);
+    };
+    await cdp.send('Runtime.enable', {}, pageSession);
+    await sleep(500);
+    const worldCtx = contexts
+      .filter((c) => String(c.origin ?? '').includes(extId))
+      .pop();
+    check('找到内容脚本隔离世界', !!worldCtx, `contexts=${contexts.length}`);
+    const evalInWorld = async (expression) => {
+      const res = await cdp.send('Runtime.evaluate', {
+        expression,
+        returnByValue: true,
+        awaitPromise: true,
+        ...(worldCtx ? { contextId: worldCtx.id } : {}),
+      }, pageSession);
+      if (res.result?.exceptionDetails) return `EXCEPTION: ${res.result.exceptionDetails.exception?.description?.slice(0, 200)}`;
+      return res.result?.result?.value;
+    };
+    await evalInWorld(`(function(){
+      window.__e2eConsole = [];
+      ['error', 'warn'].forEach(function(level){
+        var orig = console[level];
+        console[level] = function(){
+          try { window.__e2eConsole.push(level + ': ' + Array.prototype.join.call(arguments, ' ')); } catch (e) {}
+          return orig.apply(console, arguments);
+        };
+      });
+      return 'ok';
+    })()`);
+    const injected = await evalInWorld('typeof CacheContext === "object" && typeof createTranslatorPopup === "function"');
+    check('内容脚本已注入（隔离世界）', injected === true, String(injected));
+    void contexts;
+
+    // 4) 选区翻译 → 断言弹窗出现 mock 译文
+    const translated = await evalInWorld(`(async function(){
+      var el = document.getElementById('target');
+      var range = document.createRange();
+      range.selectNodeContents(el);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      var text = sel.toString().trim();
+      createTranslatorPopup(text);
+      var res = await chrome.runtime.sendMessage({ action: 'translate', text: text });
+      if (!res || res.success === false) return 'ERROR: ' + (res && res.error);
+      updateTranslationResult(res.translation);
+      return res.translation;
+    })()`);
+    check('选区翻译返回 mock 译文', translated === EXPECTED, String(translated));
+    const popupText = await evalInWorld(`(document.getElementById('ai-translator-popup') || {}).innerText || ''`);
+    check('弹窗渲染出译文', String(popupText).includes(EXPECTED), String(popupText).slice(0, 120));
+
+  } finally {
+    try {
+      cdp?.close();
+    } catch {
+      /* 已关闭 */
+    }
+    try {
+      chromeProc.kill();
+    } catch {
+      /* 已退出 */
+    }
+    fixture.close();
+    try {
+      fs.rmSync(profileDir, { recursive: true, force: true });
+    } catch {
+      /* Windows 可能仍占用部分文件 */
+    }
+  }
+
+  const failed = results.filter((r) => !r.ok);
+  console.log(`\n=== ${results.length - failed.length} passed, ${failed.length} failed ===`);
+  process.exit(failed.length === 0 ? 0 : 1);
+}
+
+main().catch((err) => {
+  console.error('冒烟测试异常：', err?.stack ?? err);
+  process.exit(2);
+});

@@ -154,6 +154,9 @@ manifest.json
 # 纯逻辑模块测试（Node 内置 runner，零 npm 依赖）:
 node --test
 
+# 浏览器冒烟测试（真实 Chrome + 内置 mock，零 npm 依赖；CHROME_PATH 可指定浏览器）:
+node scripts/e2e/smoke.mjs
+
 # 发布（触发 GitHub Actions CRX 打包）:
 git tag v<version>
 git push origin v<version>
