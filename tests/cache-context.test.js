@@ -22,6 +22,9 @@ function setup(initial) {
   return { storage, ctx };
 }
 
+/** bind() 的 storage.get 是异步的：等键维度就绪后再断言写入行为 */
+const ready = () => new Promise((r) => setTimeout(r, 0));
+
 const DEPS = { targetLanguage: 'zh-CN', translationMode: 'REMOTE' };
 
 // ==================== 键与状态 ====================
@@ -60,6 +63,7 @@ test('切换翻译模式后旧译文不命中（键含模式维度）', async ()
 
 test('setCache 后 getCache 同步命中', async () => {
   const { ctx } = setup(DEPS);
+  await ready();
   ctx.setCache('world', '世界');
   assert.equal(ctx.getCache('world'), '世界');
   assert.equal(ctx.getCache('其他文本'), undefined);
@@ -86,10 +90,22 @@ test('fetch 抛错时透传且不缓存', async () => {
 
 test('LRU 容量上限：超过 100 条逐出最旧条目', async () => {
   const { ctx } = setup(DEPS);
+  await ready();
   for (let i = 0; i < 120; i++) {
     ctx.setCache('文本' + i, '译文' + i);
   }
   // 前 20 条被逐出，第 120 条在
   assert.equal(ctx.getCache('文本0'), undefined);
   assert.equal(ctx.getCache('文本119'), '译文119');
+});
+
+test('键维度未就绪时的写入被丢弃（避免产生永不可命中的条目）', async () => {
+  const storage = fakeStorage({});
+  const ctx = CacheContext.create();
+  ctx.bind(storage);           // 故意不等就绪
+  ctx.setCache('early', '早写');
+  await ready();
+  assert.equal(ctx.getCache('early'), undefined, '未就绪期间的写入不应进入缓存');
+  ctx.setCache('early', '晚写');
+  assert.equal(ctx.getCache('early'), '晚写', '就绪后的写入应正常命中');
 });

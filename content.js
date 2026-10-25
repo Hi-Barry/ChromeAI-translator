@@ -413,16 +413,29 @@ if (window.translatorContentScriptLoaded) {
 
     createTranslatorPopup(text);
     const token = popupGeneration.begin();
-    requestTranslation(text)
-      .then(({ translation, mode }) => {
+    translateWithCache(text)
+      .then(({ translation }) => {
         if (!popupGeneration.isCurrent(token)) return;
-        popupCache.setCache(text, translation);
         updateTranslationResult(translation);
       })
       .catch(error => {
         if (!popupGeneration.isCurrent(token)) return;
         showTranslationError(error);
       });
+  }
+
+  /**
+   * 缓存感知的翻译：LRU → 扩展存储持久层 → 网络请求（并回填）
+   * 持久层命中让「刷新后」「跨站」都能复用同一份缓存；查询顺序只在这里维护。
+   */
+  async function translateWithCache(text) {
+    let mode = currentEffectiveMode();
+    const translation = await popupCache.withCache(text, async function () {
+      const response = await requestTranslation(text);
+      if (response.mode) mode = response.mode;
+      return response.translation;
+    });
+    return { translation, mode };
   }
 
   // ==================== 弹窗固定 + 原地更新 ====================
@@ -447,10 +460,9 @@ if (window.translatorContentScriptLoaded) {
       } else {
         createTranslatorPopup(text);
         const fallbackToken = popupGeneration.begin();
-        requestTranslation(text)
-          .then(({ translation, mode }) => {
+        translateWithCache(text)
+          .then(({ translation }) => {
             if (!popupGeneration.isCurrent(fallbackToken)) return;
-            popupCache.setCache(text, translation);
             updateTranslationResult(translation);
           })
           .catch(error => {
@@ -487,11 +499,10 @@ if (window.translatorContentScriptLoaded) {
       return;
     }
 
-    // 发起新翻译（令牌已在本函数开头取得）
-    requestTranslation(text)
-      .then(({ translation, mode }) => {
+    // 发起新翻译（含持久层命中；令牌已在本函数开头取得）
+    translateWithCache(text)
+      .then(({ translation }) => {
         if (!popupGeneration.isCurrent(token)) return;
-        popupCache.setCache(text, translation);
         updateTranslationResult(translation);
       })
       .catch(error => {
@@ -930,13 +941,12 @@ if (window.translatorContentScriptLoaded) {
 
       createTranslatorPopup(text, { focus: true });
       const token = popupGeneration.begin();
-      requestTranslation(text)
+      translateWithCache(text)
         .then(({ translation, mode }) => {
           if (!popupGeneration.isCurrent(token)) {
             sendResponse({ success: false, stale: true });
             return;
           }
-          popupCache.setCache(text, translation);
           updateTranslationResult(translation);
           sendResponse({ success: true, translation, mode });
         })
