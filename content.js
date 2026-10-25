@@ -1018,8 +1018,8 @@ if (window.translatorContentScriptLoaded) {
       popup = document.getElementById('ai-translator-popup');
     }
     if (popup) {
+      // 只提升层级：布局模式由样式表唯一决定（flex 列 + 译文区内部滚动）
       popup.style.setProperty('z-index', '2147483647', 'important');
-      popup.style.setProperty('display', 'block', 'important');
     }
     return popup;
   }
@@ -1067,7 +1067,6 @@ if (window.translatorContentScriptLoaded) {
     const popup = document.getElementById('ai-translator-popup');
     if (popup) {
       popup.style.setProperty('z-index', '2147483647', 'important');
-      popup.style.setProperty('display', 'block', 'important');
       const textEl = popup.querySelector('.translated-text');
       if (textEl) {
         textEl.innerHTML = '🖼️ 正在识别图片并翻译...';
