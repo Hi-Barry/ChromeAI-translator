@@ -27,6 +27,8 @@ var CacheContext = (function () {
   function create() {
     var targetLanguage = '';
     var mode = '';
+    // 只有在 bind 尚未就绪时才拒绝写入；未调用 bind 的上下文（单测/纯逻辑场景）保持原行为
+    var bindPending = false;
 
     function applyConfig(keys) {
       if (keys.targetLanguage) targetLanguage = keys.targetLanguage;
@@ -43,10 +45,18 @@ var CacheContext = (function () {
     function bind(storageArea) {
       if (!storageArea) return;
       storageArea.onChanged.addListener(handleChanged);
+      bindPending = true;
       // MV3 下 storage.get 返回 Promise；回调形态由浏览器保证同步转出
       var promise = storageArea.get({ targetLanguage: '', translationMode: '' });
       if (promise && typeof promise.then === 'function') {
-        promise.then(applyConfig);
+        promise.then(function (keys) {
+          applyConfig(keys || {});
+          bindPending = false;
+        }).catch(function () {
+          bindPending = false;
+        });
+      } else {
+        bindPending = false;
       }
     }
 
@@ -56,6 +66,8 @@ var CacheContext = (function () {
 
     function setCache(text, value) {
       if (value == null || value === '') return;
+      // bind 未就绪时不写入：否则会产生 `zh-CN||text` 这类永远无法命中的无效条目
+      if (bindPending && (!targetLanguage || !mode)) return;
       TranslationCache.set(text, targetLanguage, mode, value);
     }
 

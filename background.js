@@ -41,7 +41,7 @@ async function translateWithAPI(text, config) {
   // 密钥/模型校验与 URL/headers/请求体/思考参数拼装由组装模块负责（node --test 可测）
   const assembled = RemoteAssembly.buildTextRequest(config, text);
 
-  console.log('[AI Translator] Request:', {
+  debugLog('[AI Translator] Request:', {
     url: assembled.url,
     model: assembled.body.model,
     textLength: text.length,
@@ -55,24 +55,28 @@ async function translateWithAPI(text, config) {
 
   let translation;
   try {
-    const { content: data } = await request(assembled.url, assembled.headers, assembled.body, opts);
+    const { content: data, format } = await request(assembled.url, assembled.headers, assembled.body, opts);
 
-    if (assembled.needsStreaming) {
-      // 流式：深模块已解析 SSE（忽略 reasoning_content，[DONE] 提前停止）
+    // 流式且确实是 SSE：深模块已累积好译文文本
+    const isSseText = assembled.needsStreaming && format === 'sse';
+    if (isSseText) {
       translation = data;
     } else {
-      if (!data.choices || !data.choices[0] || !data.choices[0].message) {
+      // 非流式，或网关无视 stream:true 仍回普通 JSON：同一条提取/校验路径
+      if (!data || !data.choices || !data.choices[0] || !data.choices[0].message) {
         console.error('[AI Translator] Invalid response structure:', data);
         throw new Error('API响应格式无效');
       }
       translation = data.choices[0].message.content;
     }
 
-    if (!translation || translation.trim() === '') {
-      throw new Error('翻译结果为空');
+    if (!translation || String(translation).trim() === '') {
+      throw new Error(assembled.needsStreaming
+        ? '流式响应为空：该模型或网关可能不支持 stream'
+        : '翻译结果为空');
     }
 
-    return translation.trim();
+    return String(translation).trim();
   } catch (error) {
     throw new Error(getFriendlyErrorMessage(error));
   }
@@ -103,7 +107,7 @@ async function translateWithBuiltInAI(text, targetLanguage, tabId) {
 
   const targetLang = mapToBuiltInAILanguage(targetLanguage);
 
-  console.log('[AI Translator] Built-in AI translation request:', {
+  debugLog('[AI Translator] Built-in AI translation request:', {
     textLength: text.length,
     targetLanguage: targetLang
   });
@@ -197,7 +201,7 @@ async function translateWithImageAPI(imageBase64, config) {
   // 密钥/模型校验与 URL/headers/请求体（Vision 格式 + 关闭思考模式）拼装由组装模块负责
   const assembled = RemoteAssembly.buildImageRequest(config, imageBase64);
 
-  console.log('[AI Translator] Image translation request:', {
+  debugLog('[AI Translator] Image translation request:', {
     url: assembled.url,
     model: assembled.body.model,
     imageBase64Length: imageBase64.length,
@@ -205,9 +209,12 @@ async function translateWithImageAPI(imageBase64, config) {
     thinkingDisabled: true
   });
 
-  // 请求执行、60s 超时、错误归一由 HTTP 深模块负责（图片翻译不重试）
+  // 请求执行、60s 超时、错误归一由 HTTP 深模块负责（图片翻译不重试：429 也不重试）
   try {
-    const { content: data } = await request(assembled.url, assembled.headers, assembled.body, { timeout: 60000 });
+    const { content: data } = await request(assembled.url, assembled.headers, assembled.body, {
+      timeout: 60000,
+      rateLimitRetries: 0
+    });
 
     if (!data.choices || !data.choices[0] || !data.choices[0].message) {
       console.error('[AI Translator] Invalid image response structure:', data);
@@ -221,10 +228,11 @@ async function translateWithImageAPI(imageBase64, config) {
 
     return translation.trim();
   } catch (error) {
-    if (error.name === 'RequestError' && error.type === 'timeout') {
-      throw new Error(getFriendlyErrorMessage(error));
-    }
-    throw error;
+    // 与文本路径一致：统一归一化，同时保留 type/status 供上层判断
+    const friendly = new Error(getFriendlyErrorMessage(error));
+    friendly.type = error && error.type;
+    friendly.status = error && error.status;
+    throw friendly;
   }
 }
 
@@ -326,7 +334,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 async function handleImageTranslation(imageBase64) {
   const config = await loadConfig();
 
-  console.log('[AI Translator] Image translation request:', {
+  debugLog('[AI Translator] Image translation request:', {
     imageBase64Length: imageBase64.length,
     imageModel: config.imageModel,
     hasImageApiKey: !!(config.imageApiKey && config.imageApiKey.trim() !== '')
@@ -349,7 +357,7 @@ async function handleTranslation(text, tabId) {
   const config = await loadConfig();
   const effectiveMode = getEffectiveMode(config);
 
-  console.log('[AI Translator] Translation request:', {
+  debugLog('[AI Translator] Translation request:', {
     textLength: text.length,
     effectiveMode,
     userMode: config.translationMode,
@@ -371,7 +379,7 @@ async function handleTranslation(text, tabId) {
     if (!tabId) {
       // 仍无可用页面
       if (config.apiKey && config.apiKey.trim() !== '') {
-        console.log('[AI Translator] 无可用页面注入，降级到远程 API');
+        debugLog('[AI Translator] 无可用页面注入，降级到远程 API');
         const translation = await translateWithAPI(text, config);
         return { translation, mode: TRANSLATION_MODE.REMOTE };
       }
@@ -392,7 +400,7 @@ async function handleTranslation(text, tabId) {
           err.message.indexOf('Cannot access contents') !== -1 ||
           err.message.indexOf('Frame with ID 0') !== -1
         )) {
-          console.log('[AI Translator] 标签页', candidate, '不可注入:', err.message.substring(0, 60));
+          debugLog('[AI Translator] 标签页', candidate, '不可注入:', err.message.substring(0, 60));
           continue;
         }
         // 非预期错误（API 不可用等），不再重试
@@ -402,7 +410,7 @@ async function handleTranslation(text, tabId) {
 
     // 全部候选都失败，有 Key 则降级
     if (config.apiKey && config.apiKey.trim() !== '') {
-      console.log('[AI Translator] 无可注入标签页，降级到远程 API');
+      debugLog('[AI Translator] 无可注入标签页，降级到远程 API');
       const translation = await translateWithAPI(text, config);
       return { translation, mode: TRANSLATION_MODE.REMOTE };
     }
@@ -428,7 +436,7 @@ async function findInjectableTab(excludeTabId) {
   // 按 ID 稳定排序，行为可预测
   candidates.sort(function(a, b) { return a - b; });
   if (candidates.length > 0) {
-    console.log('[AI Translator] 找到', candidates.length, '个可注入标签页:', candidates);
+    debugLog('[AI Translator] 找到', candidates.length, '个可注入标签页:', candidates);
   }
   return candidates;
 }
@@ -468,7 +476,7 @@ function sendTabTrigger(tab, message) {
     return Promise.reject(new Error('No tab'));
   }
   const isExtPage = MessageUtils.isExtensionPage(tab);
-  console.log('[AI Translator] sendTabTrigger:', {
+  debugLog('[AI Translator] sendTabTrigger:', {
     action: message.action,
     tabId: tab.id,
     isExtPage: isExtPage,

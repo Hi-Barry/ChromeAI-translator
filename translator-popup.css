@@ -8,7 +8,7 @@
   top: 12px;
   right: 12px;
   width: 280px;
-  max-width: 80vw;
+  max-width: 90vw;
   background: #ffffff;
   border: 2px solid #1a365d; /* 默认边框：很细的圆角矩形，颜色与文字一致 */
   border-radius: 10px;
@@ -23,8 +23,8 @@
   /* flex 布局：让 .translated-text 占据剩余空间，内容超出时独立滚动 */
   display: flex;
   flex-direction: column;
-  /* 限制弹窗最大高度，防止内容过多撑满视口 */
-  max-height: 80vh;
+  /* 限制弹窗最大高度，防止内容过多撑满视口（与 JS 缩放上限一致） */
+  max-height: 90vh;
 }
 
 @keyframes translator-fade-in {
@@ -34,9 +34,6 @@
 
 /* 复制按钮 */
 .ai-translator-popup .translator-copy-btn {
-  position: absolute;
-  top: 6px;
-  right: 6px;
   width: 26px;
   height: 26px;
   border: none;
@@ -100,7 +97,8 @@
 /* 加载状态 */
 .ai-translator-popup .translator-loading {
   font-size: 11px;
-  color: #667eea;
+  /* 原 #667eea 在白底仅 3.66:1，加深后 6.49:1 */
+  color: #4C51BF;
   animation: translator-pulse 1.5s ease-in-out infinite;
 }
 
@@ -136,36 +134,54 @@
   background: transparent;
 }
 
-/* 4 边 */
+/* 4 边 —— 贴内侧对齐：父级 overflow:hidden 不再裁掉命中区 */
 .ai-translator-popup .translator-resize-handle[data-edge="n"] {
-  top: -3px; left: 8px; right: 8px; height: 6px; cursor: n-resize;
+  top: 0; left: 10px; right: 10px; height: 10px; cursor: n-resize;
 }
 .ai-translator-popup .translator-resize-handle[data-edge="s"] {
-  bottom: -3px; left: 8px; right: 8px; height: 6px; cursor: s-resize;
+  bottom: 0; left: 10px; right: 10px; height: 10px; cursor: s-resize;
 }
 .ai-translator-popup .translator-resize-handle[data-edge="e"] {
-  right: -3px; top: 8px; bottom: 8px; width: 6px; cursor: e-resize;
+  right: 0; top: 10px; bottom: 10px; width: 10px; cursor: e-resize;
 }
 .ai-translator-popup .translator-resize-handle[data-edge="w"] {
-  left: -3px; top: 8px; bottom: 8px; width: 6px; cursor: w-resize;
+  left: 0; top: 10px; bottom: 10px; width: 10px; cursor: w-resize;
 }
 
 /* 4 角 */
 .ai-translator-popup .translator-resize-handle[data-edge="ne"] {
-  top: -3px; right: -3px; width: 12px; height: 12px; cursor: ne-resize;
+  top: 0; right: 0; width: 14px; height: 14px; cursor: ne-resize;
 }
 .ai-translator-popup .translator-resize-handle[data-edge="nw"] {
-  top: -3px; left: -3px; width: 12px; height: 12px; cursor: nw-resize;
+  top: 0; left: 0; width: 14px; height: 14px; cursor: nw-resize;
 }
 .ai-translator-popup .translator-resize-handle[data-edge="se"] {
-  bottom: -3px; right: -3px; width: 12px; height: 12px; cursor: se-resize;
+  bottom: 0; right: 0; width: 14px; height: 14px; cursor: se-resize;
 }
 .ai-translator-popup .translator-resize-handle[data-edge="sw"] {
-  bottom: -3px; left: -3px; width: 12px; height: 12px; cursor: sw-resize;
+  bottom: 0; left: 0; width: 14px; height: 14px; cursor: sw-resize;
+}
+
+/* 抓取提示：右下角常态可见的斜纹，hover 时全部边/角点亮 */
+.ai-translator-popup .translator-resize-handle[data-edge="se"]::after {
+  content: '';
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid rgba(26, 54, 93, 0.35);
+  border-bottom: 2px solid rgba(26, 54, 93, 0.35);
+  border-bottom-right-radius: 3px;
+  pointer-events: none;
 }
 
 .ai-translator-popup .translator-resize-handle:hover {
-  background: rgba(102, 126, 234, 0.3);
+  background: rgba(102, 126, 234, 0.22);
+}
+
+.ai-translator-popup .translator-resize-handle:hover::after {
+  border-color: rgba(74, 108, 247, 0.9);
 }
 
 /* ==================== 选择图标 ==================== */
@@ -210,11 +226,8 @@
   }
 }
 
-/* ==================== Pin/固定按钮 ==================== */
+/* ==================== 顶部工具按钮（pin / copy / close） ==================== */
 .ai-translator-popup .translator-pin-btn {
-  position: absolute;
-  top: 6px;
-  right: 36px;
   width: 26px;
   height: 26px;
   border: none;
@@ -251,14 +264,59 @@
   box-shadow: 0 0 0 1px rgba(74, 108, 247, 0.25);
 }
 
-/* ==================== 复制按钮 hover 显示 ==================== */
+/* ==================== 复制按钮 hover / 聚焦显示 ==================== */
 .ai-translator-popup .translator-copy-btn {
   opacity: 0;
   transition: background 0.15s, transform 0.15s, opacity 0.15s ease;
 }
 
-.ai-translator-popup:hover .translator-copy-btn {
+.ai-translator-popup:hover .translator-copy-btn,
+.ai-translator-popup .translator-copy-btn:focus-visible,
+.ai-translator-popup .translator-copy-btn:focus {
   opacity: 1;
+}
+
+/* 键盘聚焦时 pin 同样可见（避免“焦点消失”） */
+.ai-translator-popup .translator-pin-btn:focus-visible,
+.ai-translator-popup .translator-pin-btn:focus {
+  opacity: 1;
+}
+
+/* ==================== 关闭按钮（常态可见） ==================== */
+.ai-translator-popup .translator-close-btn {
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.06);
+  color: #555;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  z-index: 1;
+  opacity: 1;
+  transition: background 0.15s, transform 0.15s, color 0.15s;
+}
+
+.ai-translator-popup .translator-close-btn:hover {
+  background: rgba(229, 62, 62, 0.14);
+  color: #c53030;
+}
+
+.ai-translator-popup .translator-close-btn:active {
+  transform: scale(0.9);
+}
+
+/* 三个工具按钮共享焦点环 */
+.ai-translator-popup .translator-pin-btn:focus-visible,
+.ai-translator-popup .translator-copy-btn:focus-visible,
+.ai-translator-popup .translator-close-btn:focus-visible {
+  outline: 2px solid #4a6cf7;
+  outline-offset: 1px;
 }
 
 /* ==================== 顶部拖拽 header ==================== */
@@ -288,17 +346,119 @@
   background: rgba(0, 0, 0, 0.28);
 }
 
+/* 顶部三个控件的唯一位置来源：pin | copy | close（右对齐，互不重叠） */
 .ai-translator-popup .translator-header .translator-pin-btn,
-.ai-translator-popup .translator-header .translator-copy-btn {
+.ai-translator-popup .translator-header .translator-copy-btn,
+.ai-translator-popup .translator-header .translator-close-btn {
   position: absolute;
   top: 6px;
   z-index: 3;
+  width: 26px;
+  height: 26px;
 }
 
 .ai-translator-popup .translator-header .translator-pin-btn {
-  right: 36px;
+  right: 66px;
 }
 
 .ai-translator-popup .translator-header .translator-copy-btn {
+  right: 36px;
+}
+
+.ai-translator-popup .translator-header .translator-close-btn {
   right: 6px;
+}
+
+/* ==================== 深色主题 ==================== */
+/* 注入到第三方页面，故继续用 !important 守住着色（也压过 content.js 设置的
+   inline border-color / text color：用户配置的深色边框与文字在深色底上不可读）。
+   弹窗底色 #1B2330，正文 #E8EDF5（13.43:1），边框 #667C9C（3.71:1）
+   注意：不动 display:flex 与 z-index 契约。 */
+@media (prefers-color-scheme: dark) {
+  .ai-translator-popup {
+    background: #1B2330 !important;
+    border-color: #667C9C !important;
+    color: #E8EDF5 !important;
+    box-shadow: 0 2px 16px rgba(0, 0, 0, 0.55) !important;
+    /* 仅作用于本元素：让滚动条等原生 UI 跟随深色 */
+    color-scheme: dark;
+  }
+
+  .ai-translator-popup .translated-text {
+    color: #E8EDF5 !important;
+  }
+
+  .ai-translator-popup .translated-text code {
+    background: rgba(165, 180, 252, 0.16) !important;
+    color: #E8EDF5 !important;
+  }
+
+  .ai-translator-popup .translator-copy-btn,
+  .ai-translator-popup .translator-pin-btn {
+    background: rgba(255, 255, 255, 0.10) !important;
+    color: #CBD5E1 !important;
+  }
+
+  .ai-translator-popup .translator-copy-btn:hover,
+  .ai-translator-popup .translator-pin-btn:hover {
+    background: rgba(255, 255, 255, 0.18) !important;
+  }
+
+  .ai-translator-popup .translator-copy-btn.copied {
+    background: #16321F !important;
+    color: #BBF7D0 !important;
+  }
+
+  .ai-translator-popup .translator-pin-btn.pinned {
+    background: #1E3A5F !important;
+    color: #BFDBFE !important;
+    box-shadow: 0 0 0 1px rgba(191, 219, 254, 0.35) !important;
+  }
+
+  .ai-translator-popup .translator-loading {
+    color: #A5B4FC !important;
+  }
+
+  .ai-translator-popup .translator-error {
+    color: #FCA5A5 !important;
+  }
+
+  .ai-translator-popup .translator-drag-indicator {
+    background: rgba(255, 255, 255, 0.22) !important;
+  }
+
+  .ai-translator-popup .translator-header:hover .translator-drag-indicator {
+    background: rgba(255, 255, 255, 0.42) !important;
+  }
+
+  .ai-translator-popup ::-webkit-scrollbar-thumb {
+    background: #667C9C !important;
+  }
+
+  .ai-translator-selection-icon {
+    background: #1B2330 !important;
+    border-color: #A5B4FC !important;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55) !important;
+  }
+}
+
+/* ==================== 减弱动画 ==================== */
+@media (prefers-reduced-motion: reduce) {
+  .ai-translator-popup,
+  .ai-translator-selection-icon,
+  .ai-translator-popup .translator-loading,
+  .ai-translator-popup .translator-copy-btn,
+  .ai-translator-popup .translator-pin-btn,
+  .ai-translator-popup .translator-drag-indicator,
+  .ai-translator-popup .translator-resize-handle {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .ai-translator-selection-icon:hover,
+  .ai-translator-selection-icon:active,
+  .ai-translator-popup .translator-copy-btn:active,
+  .ai-translator-popup .translator-pin-btn:active {
+    transform: none !important;
+  }
 }

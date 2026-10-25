@@ -27,6 +27,8 @@ var fabMenuHideTimer = null;
   // 翻译缓存：缓存上下文模块（键 = text|targetLanguage|mode）
   // 语言/模式由模块内部订阅 storage 统一维护，读写同源，调用方不接触键维度
   var blockCache = CacheContext.create();
+  // 请求代际：“还原整页”推进代际，使所有在途翻译（单块与批次）自动作废
+  var pageGeneration = RequestGeneration.create();
   blockCache.bind(chrome.storage.sync);
 
   // ==================== DOM 工具 ====================
@@ -144,19 +146,32 @@ var fabMenuHideTimer = null;
     // picker 模式点同一块，触发重复 API 调用。这里用 'pending' 占位
     if (blockEl.hasAttribute('data-ai-translated')) return;
     blockEl.setAttribute('data-ai-translated', 'pending');
+    // 并发表面：只读取当前代，不推进（否则并发的块会互相作废）
+    var token = pageGeneration.epoch();
 
     try {
-      // 查询顺序 LRU → IndexedDB → API → 回填，由缓存上下文模块单点实现
+      // 查询顺序 LRU → IndexedDB → API → 回填，由缓存上下文模块单点实现。
+      // 代际校验放在取数回调内：过期结果不进入缓存（缓存模块只在 fetchFn 成功时回填）
       var translation = await blockCache.withCache(text, function () {
-        return translateWithSplitting(text);
+        return translateWithSplitting(text).then(function (value) {
+          if (!pageGeneration.isCurrent(token)) {
+            throw new Error('STALE_TRANSLATION');
+          }
+          return value;
+        });
       });
+      if (!pageGeneration.isCurrent(token)) {
+        blockEl.removeAttribute('data-ai-translated');
+        return;
+      }
       // 还原 <code> 占位符为原始内容
       translation = CodeFragments.restore(translation, built.fragments);
       // insertTranslation 会把 data-ai-translated 从 'pending' 改成 'true'
       insertTranslation(blockEl, translation);
     } catch (err) {
-      // 翻译失败：清除 pending 标记，允许下次重试
+      // 翻译失败或已过期：清除 pending 标记，允许下次重试
       blockEl.removeAttribute('data-ai-translated');
+      if (err && err.message === 'STALE_TRANSLATION') return;
       throw err;
     }
   }
@@ -268,8 +283,8 @@ var fabMenuHideTimer = null;
     document.addEventListener('keydown', onPickerKeyDown, true);
     document.addEventListener('mousedown', onPickerMouseDown, true);
 
-    showToast('点击要翻译的区块，按 Esc 退出', 'info');
-    console.log(LOG_PREFIX, 'Picker mode entered');
+    Toast.show('点击要翻译的区块，按 Esc 退出', 'info');
+    debugLog(LOG_PREFIX, 'Picker mode entered');
   }
 
   function exitPickerMode() {
@@ -287,7 +302,7 @@ var fabMenuHideTimer = null;
       overlay = null;
     }
     document.body.style.userSelect = savedUserSelect || '';
-    console.log(LOG_PREFIX, 'Picker mode exited');
+    debugLog(LOG_PREFIX, 'Picker mode exited');
   }
 
   /**
@@ -382,6 +397,30 @@ var fabMenuHideTimer = null;
   }
 
   /**
+   * 批量翻译文本块：并发 5，单块失败不中断整批（Promise.allSettled）
+   * 选区翻译与整页翻译共用这一份循环实现
+   * @param {HTMLElement[]} blocks - 待翻译块
+   * @returns {Promise<number>} 失败块数
+   */
+  async function translateBlocks(blocks, options) {
+    var CONCURRENCY = 5;
+    var failed = 0;
+    var token = options && options.token;
+    for (var i = 0; i < blocks.length; i += CONCURRENCY) {
+      // 已被"还原"或不复为当前代际：停止取新批次（在途块由 translateSingleBlock 自行丢弃）
+      if (token !== undefined && !pageGeneration.isCurrent(token)) break;
+      var batch = blocks.slice(i, i + CONCURRENCY);
+      await Promise.allSettled(batch.map(function (b) {
+        return translateSingleBlock(b).catch(function (err) {
+          failed++;
+          console.warn(LOG_PREFIX, 'Block translation failed:', err);
+        });
+      }));
+    }
+    return failed;
+  }
+
+  /**
    * 翻译选取的区块：
    * - 叶子块直接翻译
    * - 容器块遍历内部所有叶子文本块，并发翻译
@@ -397,16 +436,8 @@ var fabMenuHideTimer = null;
       await translateSingleBlock(blockEl);
       return;
     }
-    showToast('正在翻译 ' + blocks.length + ' 个文本块...', 'info');
-    var CONCURRENCY = 5;
-    for (var i = 0; i < blocks.length; i += CONCURRENCY) {
-      var batch = blocks.slice(i, i + CONCURRENCY);
-      await Promise.allSettled(batch.map(function (b) {
-        return translateSingleBlock(b).catch(function (err) {
-          console.warn(LOG_PREFIX, 'Block translation failed:', err);
-        });
-      }));
-    }
+    Toast.show('正在翻译 ' + blocks.length + ' 个文本块...', 'info');
+    await translateBlocks(blocks);
   }
 
   // ==================== 整页翻译 ====================
@@ -424,25 +455,21 @@ var fabMenuHideTimer = null;
     if (pageAllTranslating) return;
     var blocks = collectLeafTextBlocks(document.body);
     if (blocks.length === 0) {
-      showToast('没有可翻译的文本', 'info');
+      Toast.show('没有可翻译的文本', 'info');
       return;
     }
     pageAllTranslating = true;
-    showToast('正在翻译整页（' + blocks.length + ' 个文本块）...', 'info');
+    var pageToken = pageGeneration.epoch();
+    Toast.show('正在翻译整页（' + blocks.length + ' 个文本块）...', 'info');
     var failed = 0;
-    var CONCURRENCY = 5;
-    for (var i = 0; i < blocks.length; i += CONCURRENCY) {
-      var batch = blocks.slice(i, i + CONCURRENCY);
-      await Promise.allSettled(batch.map(function (b) {
-        return translateSingleBlock(b).catch(function (err) {
-          failed++;
-          console.warn(LOG_PREFIX, 'Block translation failed:', err);
-        });
-      }));
+    try {
+      failed = await translateBlocks(blocks, { token: pageToken });
+    } finally {
+      // 异常也不能让"翻译整页"永久失效
+      pageAllTranslating = false;
     }
-    pageAllTranslating = false;
-    if (failed > 0) {
-      showToast(failed + ' 个文本块翻译失败，可再次触发翻译重试', 'warn');
+    if (failed > 0 && pageGeneration.isCurrent(pageToken)) {
+      Toast.show(failed + ' 个文本块翻译失败，可再次触发翻译重试', 'warn');
     }
   }
 
@@ -458,7 +485,7 @@ var fabMenuHideTimer = null;
     if (target) {
       translatePickedBlock(target).catch(function (err) {
         console.warn(LOG_PREFIX, 'Block translation failed:', err);
-        showToast(err.message || '翻译失败');
+        Toast.show(err.message || '翻译失败', 'error');
       });
     }
     // 选完一块即退出
@@ -484,6 +511,8 @@ var fabMenuHideTimer = null;
   // ==================== 还原全部 ====================
 
   function revertAll() {
+    // 推进代际：所有在途翻译（单块 + 整页批次）立即作废，不再插入译文
+    pageGeneration.invalidate();
     var translations = document.querySelectorAll('.ai-translation');
     for (var i = 0; i < translations.length; i++) {
       translations[i].remove();
@@ -506,49 +535,11 @@ var fabMenuHideTimer = null;
     }
     // 注意：不调用 TranslationCache.clear()——还原只做 DOM 还原，
     // 缓存保留使「还原后再次翻译」能秒出（清缓存是 options 页按钮的专属语义）
-    console.log(LOG_PREFIX, 'Reverted all translations');
+    debugLog(LOG_PREFIX, 'Reverted all translations');
   }
 
   // ==================== Toast ====================
-
-  var toastTimer = null;
-
-  function showToast(message, type) {
-    var existing = document.getElementById('ai-translate-toast');
-    if (existing) existing.remove();
-    if (toastTimer !== null) {
-      clearTimeout(toastTimer);
-      toastTimer = null;
-    }
-
-    var toast = document.createElement('div');
-    toast.id = 'ai-translate-toast';
-    toast.textContent = message;
-    var bg = type === 'info' ? '#667eea' : '#dc3545';
-    Object.assign(toast.style, {
-      position: 'fixed',
-      bottom: '80px',
-      right: '20px',
-      background: bg,
-      color: '#fff',
-      padding: '10px 18px',
-      borderRadius: '8px',
-      fontSize: '13px',
-      fontWeight: '500',
-      boxShadow: '0 4px 16px rgba(0,0,0,0.2)',
-      zIndex: '2147483647',
-      fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif',
-      maxWidth: '320px',
-      wordBreak: 'break-word',
-      animation: 'ai-translate-menu-in 0.2s ease-out'
-    });
-    document.documentElement.appendChild(toast);
-
-    toastTimer = setTimeout(function () {
-      if (toast.parentNode) toast.remove();
-      toastTimer = null;
-    }, 5000);
-  }
+  // 唯一实现见 toast.js（Toast.show，info/warn/error 三色）；本文件不再自带副本
 
   function scheduleFabMenuHide() {
     cancelFabMenuHide();
@@ -672,7 +663,7 @@ var fabMenuHideTimer = null;
     fab.setAttribute('title', '选区翻译（悬停展开菜单，拖动移动位置）');
 
     // 拖动 vs 点击判定
-    var mouseDownX = 0, mouseDownY = 0, mouseDownTime = 0, isDragging = false, moved = false;
+    var mouseDownX = 0, mouseDownY = 0, isDragging = false, moved = false;
 
     // 命名函数引用，便于 FAB 销毁时 removeEventListener（避免 listener 泄漏到 document）
     var onMouseMove = function (e) {
@@ -712,7 +703,6 @@ var fabMenuHideTimer = null;
       if (openMenu) openMenu.remove();
       mouseDownX = e.clientX;
       mouseDownY = e.clientY;
-      mouseDownTime = Date.now();
       isDragging = true;
       moved = false;
       e.preventDefault();
@@ -776,7 +766,7 @@ var fabMenuHideTimer = null;
       fab.style.setProperty('bottom', 'auto', 'important');
     }
 
-    console.log(LOG_PREFIX, 'FAB created, appended to documentElement, display:', fab.style.display,
+    debugLog(LOG_PREFIX, 'FAB created, appended to documentElement, display:', fab.style.display,
       'size:', fab.offsetWidth + 'x' + fab.offsetHeight,
       'pos:', fab.getBoundingClientRect().left + ',' + fab.getBoundingClientRect().top);
   }
@@ -837,7 +827,7 @@ var fabMenuHideTimer = null;
     // （PDF.js viewer 的 #viewerContainer 自身有滚动，body 不应再滚动）
     if (isPdfViewer) {
       document.body.style.overflow = 'hidden';
-      console.log(LOG_PREFIX, 'PDF viewer detected, body overflow set to hidden');
+      debugLog(LOG_PREFIX, 'PDF viewer detected, body overflow set to hidden');
     }
 
     window.loadConfig().then(function (config) {
@@ -847,14 +837,14 @@ var fabMenuHideTimer = null;
         if (isPdfViewer) {
           setTimeout(function () {
             createFAB(config);
-            console.log(LOG_PREFIX, 'FAB created (delayed for PDF viewer)');
+            debugLog(LOG_PREFIX, 'FAB created (delayed for PDF viewer)');
           }, 1000);
         } else {
           createFAB(config);
-          console.log(LOG_PREFIX, 'Initialized with FAB');
+          debugLog(LOG_PREFIX, 'Initialized with FAB');
         }
       } else {
-        console.log(LOG_PREFIX, 'FAB disabled by config');
+        debugLog(LOG_PREFIX, 'FAB disabled by config');
       }
     }).catch(function (err) {
       console.error(LOG_PREFIX, 'Init failed:', err);
@@ -869,5 +859,5 @@ var fabMenuHideTimer = null;
     init();
   }
 
-  console.log(LOG_PREFIX, 'Script loaded');
+  debugLog(LOG_PREFIX, 'Script loaded');
 })();
