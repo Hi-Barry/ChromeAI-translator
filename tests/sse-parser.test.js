@@ -84,3 +84,30 @@ test('reasoning_content 被忽略，只累积 content', () => {
 test('空流返回空串', () => {
   assert.strictEqual(parseSSEContent([]), '');
 });
+
+// ==================== 前缀宽容（SSE 规范允许 data: 后无空格） ====================
+
+test('data: 后无空格也能解析（网关常见写法）', () => {
+  const body = 'data:{"choices":[{"delta":{"content":"无空格"}}]}\n\n';
+  assert.strictEqual(parseSSEContent([enc(body)]), '无空格');
+});
+
+test('混合前缀：data: 与 data: 空格并存', () => {
+  const body =
+    'data: {"choices":[{"delta":{"content":"A"}}]}\n' +
+    'data:{"choices":[{"delta":{"content":"B"}}]}\n';
+  assert.strictEqual(parseSSEContent([enc(body)]), 'AB');
+});
+
+test('[DONE] 无空格写法也能正确停止且不污染内容', () => {
+  const body =
+    'data:{"choices":[{"delta":{"content":"前"}}]}\n' +
+    'data:[DONE]\n' +
+    'data:{"choices":[{"delta":{"content":"不该出现"}}]}\n';
+  assert.strictEqual(parseSSEContent([enc(body)]), '前');
+});
+
+test('只有非 SSE 行时返回空字符串（供上层回退或报错）', () => {
+  const body = '{"choices":[{"message":{"content":"普通JSON"}}]}';
+  assert.strictEqual(parseSSEContent([enc(body)]), '');
+});

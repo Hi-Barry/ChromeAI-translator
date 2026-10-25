@@ -1,0 +1,69 @@
+name: CI
+
+# 单元测试是必跑项；浏览器冒烟测试需要 Chrome，先以非阻断方式运行，
+# 稳定后再把 smoke job 提升为必需检查。
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: node --test (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      # 仓库零依赖：不需要 npm ci
+      - name: Run unit tests
+        run: node --test
+
+  smoke:
+    name: 浏览器冒烟测试（真实 Chrome + 内置 mock）
+    runs-on: ubuntu-latest
+    needs: unit
+    continue-on-error: true # 先观察稳定性，稳定后改为阻断
+    # 冒烟测试脚本随 PR #61 引入；合并前该 job 自动跳过，避免无关分支变红
+    if: ${{ hashFiles('scripts/e2e/smoke.mjs') != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify Chrome is available
+        run: google-chrome --version || chromium --version
+      - name: Run browser smoke test
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+        run: node scripts/e2e/smoke.mjs
+
+  # 打包只做校验，不发布：确保发布用的 zip 不含测试与脚本目录
+  package-check:
+    name: 打包内容校验
+    runs-on: ubuntu-latest
+    needs: unit
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build release archive
+        run: |
+          zip -r /tmp/ext.zip . \
+            -x ".git/*" ".github/*" "AGENTS.md" "README.md" ".gitignore" \
+            -x "docs/*" "tests/*" "scripts/*" "icons/icon-generator.html" "icons/README.md"
+      - name: Assert tests and scripts are not shipped
+        run: |
+          if unzip -l /tmp/ext.zip | grep -E " (tests|scripts)/"; then
+            echo "::error::发布包不应包含 tests/ 或 scripts/"
+            exit 1
+          fi
+          unzip -l /tmp/ext.zip | grep -q "manifest.json"

@@ -21,8 +21,9 @@ function parseSSEContent(chunks) {
 
   function consumeLine(line) {
     var trimmed = line.trim();
-    if (!trimmed.startsWith('data: ')) return;
-    var data = trimmed.substring(6);
+    // SSE 规范：data: 之后单个空格是可选的；网关两种写法都有
+    if (trimmed.indexOf('data:') !== 0) return;
+    var data = trimmed.substring(5).trimStart();
     if (data === '[DONE]') {
       stopped = true;
       return;

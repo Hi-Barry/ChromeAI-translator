@@ -169,3 +169,29 @@ test('持久层容量上限：超过上限时淘汰最旧条目', async () => {
     delete require.cache[require.resolve('../translation-cache.js')];
   }
 });
+
+test('IndexedDB 升级被阻塞（onblocked）时降级为未命中而不是挂起', async () => {
+  const original = global.indexedDB;
+  let blockedHandler = null;
+  global.indexedDB = {
+    open: function () {
+      const req = {};
+      Object.defineProperty(req, 'onblocked', { set: function (fn) { blockedHandler = fn; } });
+      setTimeout(function () { if (blockedHandler) blockedHandler(); }, 0);
+      return req;
+    }
+  };
+  try {
+    // 每次调用都重新 require 以获得干净的模块内 _db 缓存
+    delete require.cache[require.resolve('../translation-cache.js')];
+    const { TranslationCache } = require('../translation-cache.js');
+    const started = Date.now();
+    const result = await TranslationCache.getPersisted('hello', 'zh-CN', 'remote');
+    const elapsed = Date.now() - started;
+    assert.equal(result, undefined, '阻塞时应视为未命中');
+    assert.ok(elapsed < 3000, '不应挂起（实测 ' + elapsed + 'ms）');
+  } finally {
+    global.indexedDB = original;
+    delete require.cache[require.resolve('../translation-cache.js')];
+  }
+});

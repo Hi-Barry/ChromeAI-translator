@@ -76,7 +76,11 @@ function parseHttpError(status, statusText, bodyText) {
   return RequestError(message, { type: 'http', status: status });
 }
 
-/** SSE 流式读取：收集 chunks，[DONE] 提前停止并主动取消读取（keep-alive 场景必需） */
+/** SSE 流式读取：收集 chunks，[DONE] 提前停止并主动取消读取（keep-alive 场景必需）
+ *  返回 { content, format }：
+ *   - format 'sse'  ：content 为 SSE 累积的译文文本
+ *   - format 'json' ：网关未按请求流式返回，content 为普通响应体解析后的对象（解析失败则为原始文本）
+ */
 async function readStream(response) {
   var reader = response.body.getReader();
   var decoder = new TextDecoder();
@@ -85,13 +89,25 @@ async function readStream(response) {
   // 累积尾部解码文本检测 [DONE]：[DONE] 恰逢 chunk 边界被切断时逐 chunk 检测会漏，
   // 尾部 32 字节缓冲覆盖最长 'data: [DONE]\n\n'（14 字节）；漏检兜底由 parseSSEContent 完成
   var tail = '';
+  var rawText = '';
+  var isSse = false;
 
   while (true) {
     var result = await reader.read();
     if (result.done) break;
+    var decoded = decoder.decode(result.value, { stream: true });
     chunks.push(result.value);
-    tail = (tail + decoder.decode(result.value, { stream: true })).slice(-32);
-    if (tail.includes('data: [DONE]')) {
+    tail = (tail + decoded).slice(-32);
+    // 确认是 SSE 前保留原始文本（用于非流式回退），确认后立即释放避免长流双份内存
+    if (!isSse) {
+      rawText += decoded;
+      if (rawText.indexOf('data:') !== -1) {
+        isSse = true;
+        rawText = '';
+      }
+    }
+    // 空格可选：部分网关输出 'data:[DONE]'
+    if (/data:[ \t]*\[DONE\]/.test(tail)) {
       streamDone = true;
       break;
     }
@@ -101,7 +117,16 @@ async function readStream(response) {
     try { await reader.cancel(); } catch (e) { /* 服务器已关流则忽略 */ }
   }
 
-  return { content: parseSSEContent(chunks) };
+  if (!isSse) {
+    var bodyText = rawText + decoder.decode();
+    try {
+      return { content: JSON.parse(bodyText), format: 'json' };
+    } catch (e) {
+      return { content: bodyText, format: 'json' };
+    }
+  }
+
+  return { content: parseSSEContent(chunks), format: 'sse' };
 }
   // 解析 429 响应的 Retry-After 头（秒），用于限流重试等待；无头返回 0
   function parseRetryAfterMs(response) {
@@ -211,11 +236,13 @@ async function readStream(response) {
         if (networkUsed < retries) {
           networkUsed++;
           lastRetry = 'network';
-          lastError = error;
+          if (!lastError) lastError = error;
           continue;
         }
 
-        throw RequestError(lastError ? lastError.message : '网络请求失败', { type: 'network', cause: lastError });
+        // 重试耗尽（或未重试）：保留真实原因（DNS/证书/连接拒绝…），不固定为一句笼统文案
+        var failure = error && error.message ? error.message : '网络请求失败';
+        throw RequestError(failure, { type: 'network', cause: error });
       }
     }
   }
