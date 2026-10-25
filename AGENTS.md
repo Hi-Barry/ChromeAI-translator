@@ -288,7 +288,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | `translator-popup.css` | 弹窗样式：极简圆角、Flex、8 边/角 resize handle |
 | `page-translate.css` | 区块翻译样式：FAB、高亮框、翻译块 |
 | `pdf-viewer.html` | PDF.js 完整 Viewer UI（修改自官方 viewer.html） |
-| `pdf-viewer-init.js` | 初始化：拦截 `?file=`、配置 Worker/路径、加载 PDF、权限检查、去水印 |
+| `pdf-viewer-init.js` | 初始化：拦截 `?file=`、配置 Worker/路径、加载 PDF、权限检查、去水印（渲染后像素过滤） |
 | `pdf-polyfill.js` | `Math.sumPrecise` polyfill（Kahan 求和） |
 | `README.md` | 英文版 README |
 | `docs/README.zh-CN.md` | 中文版 README |
@@ -321,6 +321,13 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | **存储** | `chrome.storage.sync` + `chrome.storage.local` + IndexedDB + localStorage |
 
 ---
+
+## PDF 主场景（重点）
+
+- **文本型 PDF 优先走文本层**：`page-translate.js` 把 `.textLayer` 的 span 按行聚簇、再合并成段落，提供两处入口 —— FAB「翻译本页」与 picker 点段落。译文以**原位浮层**呈现：下方有空白就贴在下方，否则原位覆盖该段落（自动缩字号），并记录已占用区域保证**浮层互不重叠**；点击浮层可临时隐藏看原文。
+- **不需要 Vision/OCR**：文本层翻译走普通文本管道（缓存/代际/降级一致）。扫描件无文本层时才回落到图片选区（Vision）。
+- **去水印**：`pdf-viewer-init.js` 在 `pagerendered` 后做像素过滤（浅色 + 中性色 → 白），保留深色正文与彩色图片。`vendor/pdfjs/build/pdf.mjs` 里的 `/Artifact` 分支**实测无效**（开关前后像素一致），保留仅为兼容，不要依赖它。
+- 验证语料：TI NE555 数据手册（39 页文本型）、ESP32 数据手册、以及 `artifact.pdf`/`plain.pdf` 两份合成水印 PDF（`~/.pdftest` 生成器脚本不做入库）。
 
 ## 测试与 QA
 

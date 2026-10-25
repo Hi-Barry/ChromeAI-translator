@@ -368,6 +368,8 @@ async function handleTranslation(text, tabId) {
   // 内置 AI 翻译需要 inject 到页面 MAIN world
   // 侧边栏/设置页来的请求无 tabId，PDF viewer 等 extension 页面被拒绝注入
   if (effectiveMode === TRANSLATION_MODE.LOCAL) {
+    // 记住调用方最初请求的标签页：后面 tabId 会被候选页覆盖，提示文案需要原始值
+    const requestedTabId = tabId;
     if (!tabId || await tabIdIsExtensionPage(tabId)) {
       var candidates = await findInjectableTab(tabId);
       tabId = candidates.length > 0 ? candidates[0] : null;
@@ -383,7 +385,12 @@ async function handleTranslation(text, tabId) {
         const translation = await translateWithAPI(text, config);
         return { translation, mode: TRANSLATION_MODE.REMOTE };
       }
-      throw new Error('\u6CA1\u6709\u53EF\u7528\u7684\u666E\u901A\u7F51\u9875\u6765\u6267\u884C\u79BB\u7EBFAI\u7FFB\u8BD1\uFF0C\u8BF7\u6253\u5F00\u4E00\u4E2A\u7F51\u9875\u540E\u91CD\u8BD5\uFF0C\u6216\u5207\u6362\u5230\u8FDC\u7A0B\u7FFB\u8BD1\u6A21\u5F0F');
+      // 扩展页面（PDF viewer / 设置页）无法注入 MAIN world，本地离线翻译在这里不可用。
+      // 提示要说明"当前页面不支持"，而不是让用户"去打开一个网页"。
+      const onExtensionPage = requestedTabId ? await tabIdIsExtensionPage(requestedTabId) : false;
+      throw new Error(onExtensionPage
+        ? '\u5F53\u524D\u9875\u9762\uFF08\u6269\u5C55\u9875\uFF09\u4E0D\u652F\u6301\u672C\u5730\u79BB\u7EBF\u7FFB\u8BD1\uFF0C\u8BF7\u5728\u8BBE\u7F6E\u4E2D\u914D\u7F6E\u8FDC\u7A0B API\uFF08\u6216\u5148\u6253\u5F00\u4E00\u4E2A\u7F51\u9875\u4F7F\u7528\u672C\u5730\u7FFB\u8BD1\uFF09'
+        : '\u6CA1\u6709\u53EF\u7528\u7684\u666E\u901A\u7F51\u9875\u6765\u6267\u884C\u79BB\u7EBFAI\u7FFB\u8BD1\uFF0C\u8BF7\u6253\u5F00\u4E00\u4E2A\u7F51\u9875\u540E\u91CD\u8BD5\uFF0C\u6216\u5207\u6362\u5230\u8FDC\u7A0B\u7FFB\u8BD1\u6A21\u5F0F');
     }
 
     // 逐一尝试候选标签页，直到成功或全部失败

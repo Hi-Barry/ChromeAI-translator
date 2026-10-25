@@ -15,6 +15,82 @@
     }
   } catch (e) {}
 
+  // ==================== 去水印（渲染后处理） ====================
+  //
+  // 背景：早前尝试在 vendored pdf.mjs 里跳过 /Artifact 标记内容，但实测（同一页开关前后
+  // 非白像素数完全一致）证明该分支在真实渲染路径上没有生效，且只覆盖"规范打标"的水印；
+  // 规格书里更常见的是普通灰色斜排水印（无任何标记）。
+  //
+  // 现在的做法：在页面渲染完成后对 canvas 做一次像素过滤 —— 把"足够浅且接近中性色"的
+  // 像素刷白。正文是深色、图片是彩色，都会被保留；浅灰水印/表格细线会淡出。
+  const WATERMARK_LUMA_THRESHOLD = 186;   // 0-255：高于此亮度才考虑是水印
+  const WATERMARK_MAX_CHROMA = 26;        // RGB 最大通道差：越大越"彩色"，彩色不动
+
+  function removeWatermarkFromCanvas(canvas) {
+    if (!canvas || !canvas.width || !canvas.height) return 0;
+    let ctx;
+    try {
+      ctx = canvas.getContext('2d', { willReadFrequently: true });
+    } catch (e) {
+      return 0;
+    }
+    if (!ctx) return 0;
+    let imageData;
+    try {
+      imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    } catch (e) {
+      return 0; // 跨域污染画布等：静默跳过，不影响阅读
+    }
+    const d = imageData.data;
+    let changed = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      if (max < WATERMARK_LUMA_THRESHOLD) continue;         // 深色正文/线条：保留
+      if (max - min > WATERMARK_MAX_CHROMA) continue;       // 彩色（图片/Logo）：保留
+      d[i] = 255; d[i + 1] = 255; d[i + 2] = 255;
+      changed++;
+    }
+    if (changed) ctx.putImageData(imageData, 0, 0);
+    return changed;
+  }
+
+  function applyWatermarkFilterToPage(pageNumber) {
+    if (!window.__pdfRemoveWatermark) return;
+    const page = document.querySelector('.page[data-page-number="' + pageNumber + '"]');
+    const canvas = page && page.querySelector('canvas');
+    if (!canvas) return;
+    const changed = removeWatermarkFromCanvas(canvas);
+    if (changed) console.info('[PDF viewer] watermark pixels cleared:', changed);
+  }
+
+  function hookWatermarkFilter() {
+    const app = window.PDFViewerApplication;
+    if (!app || !app.eventBus) return false;
+    app.eventBus.on('pagerendered', function (evt) {
+      if (!window.__pdfRemoveWatermark) return;
+      // 渲染完成后再处理，避免被后续重绘覆盖
+      setTimeout(function () {
+        applyWatermarkFilterToPage(evt.pageNumber);
+      }, 0);
+    });
+    // 已经在屏幕上的页（开关后刷新时首屏可能已渲染完）
+    if (window.__pdfRemoveWatermark) {
+      document.querySelectorAll('.page[data-page-number] canvas').forEach(function (_, idx) {
+        applyWatermarkFilterToPage(idx + 1);
+      });
+    }
+    return true;
+  }
+
+  // PDFViewerApplication 就绪时间不定：轮询到 hook 装上为止（最多 ~10s）
+  (function waitForViewer(tries) {
+    if (hookWatermarkFilter()) return;
+    if (tries <= 0) return;
+    setTimeout(function () { waitForViewer(tries - 1); }, 200);
+  })(50);
+
   const STORAGE_KEY = '__pdfExtensionFileUrl';
 
   function saveFileUrl(url) {
