@@ -84,6 +84,83 @@
     return true;
   }
 
+  // ==================== 高分辨率区域渲染（供图片/OCR 截图使用） ====================
+  //
+  // 内容脚本在隔离世界拿不到 PDFViewerApplication，只能去抠当前 canvas 的像素；
+  // 而 canvas 分辨率 = 当前缩放，默认视口下正文只有 6–10px 高，OCR 基本靠猜；
+  // 缩放后立刻框选还会抓到重渲染中的低清位图（实测 300×56 的选区只拿到 120×22）。
+  //
+  // 这里在页面主世界（本文件是 <script type="module">，属主世界）用 PDF.js 的
+  // render(transform) 直接按指定倍率只渲染该矩形，再把 JPEG dataURL 放回 DOM 节点
+  // （隔离世界与主世界共享 DOM，但不共享 JS 变量，所以用 textContent 传递）。
+  // 用 documentElement 的 data-* 属性传递请求/结果：属性是 DOM 状态，跨世界可见，
+  // 且不必往正文里塞隐藏节点（注入脚本禁止用内联样式改 display，见 popup-layout 守卫）。
+  const HIRES_REQ_ATTR = 'data-ai-pdf-hires-req';
+  const HIRES_OUT_ATTR = 'data-ai-pdf-hires-out';
+  const HIRES_EVENT_IN = 'ai-translator:pdf-hires-request';
+  const HIRES_EVENT_OUT = 'ai-translator:pdf-hires-result';
+  const HIRES_MAX_DIM = 2000;
+
+  async function renderHiResRegion(req) {
+    const app = window.PDFViewerApplication;
+    if (!app || !app.pdfDocument) throw new Error('viewer not ready');
+    const pageNumber = req.pageNumber | 0;
+    if (pageNumber < 1) throw new Error('bad pageNumber');
+    const rect = req.rect || {};
+    const baseScale = app.pdfViewer.currentScale || 1;
+    // 倍率：让长边接近 HIRES_MAX_DIM，但限制在 1.5–3x，避免无意义的巨型图
+    const longSide = Math.max(rect.width || 0, rect.height || 0) * baseScale;
+    let factor = req.factor || 0;
+    if (!factor) {
+      factor = longSide > 0 ? Math.min(3, Math.max(1.5, HIRES_MAX_DIM / longSide)) : 2;
+    }
+    factor = Math.min(6, Math.max(1, factor));
+
+    const page = await app.pdfDocument.getPage(pageNumber);
+    const viewport = page.getViewport({ scale: baseScale * factor });
+    const width = Math.max(1, Math.round((rect.width || 0) * factor));
+    const height = Math.max(1, Math.round((rect.height || 0) * factor));
+    if (width < 2 || height < 2) throw new Error('empty rect');
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, width, height);
+
+    // transform 把视口坐标系平移到选区左上角，从而只画该矩形（内存与矩形成正比）
+    await page.render({
+      canvasContext: ctx,
+      viewport: viewport,
+      transform: [1, 0, 0, 1, -(rect.left || 0) * factor, -(rect.top || 0) * factor],
+      background: 'rgb(255,255,255)'
+    }).promise;
+
+    if (window.__pdfRemoveWatermark) {
+      try { removeWatermarkFromCanvas(canvas); } catch (e) {}
+    }
+    return { ok: true, dataUrl: canvas.toDataURL('image/jpeg', 0.92), width: width, height: height, factor: factor };
+  }
+
+  document.addEventListener(HIRES_EVENT_IN, async function () {
+    const root = document.documentElement;
+    root.removeAttribute(HIRES_OUT_ATTR);
+    let payload;
+    try {
+      const req = JSON.parse(root.getAttribute(HIRES_REQ_ATTR) || '{}');
+      payload = await renderHiResRegion(req);
+    } catch (e) {
+      payload = { ok: false, error: (e && e.message) || 'render failed' };
+    }
+    try {
+      root.setAttribute(HIRES_OUT_ATTR, JSON.stringify(payload));
+    } catch (e) {
+      root.setAttribute(HIRES_OUT_ATTR, JSON.stringify({ ok: false, error: 'attribute too large' }));
+    }
+    document.dispatchEvent(new Event(HIRES_EVENT_OUT));
+  });
+
   // PDFViewerApplication 就绪时间不定：轮询到 hook 装上为止（最多 ~10s）
   (function waitForViewer(tries) {
     if (hookWatermarkFilter()) return;
