@@ -24,9 +24,14 @@
   // 诊断探针（顶部即写；PDF 段落识别是纯函数，暴露出来便于实测与排障）
   if (typeof window !== 'undefined' && isPdfViewerPage()) {
     window.__ptDebug = {
-      version: 5,
+      version: 7,
       isPdfViewerPage: isPdfViewerPage,
       collectPdfParagraphs: collectPdfParagraphs,
+      groupPdfParagraphs: groupPdfParagraphs,
+      detectPdfGutter: function (pageEl) {
+        var r = pageEl.getBoundingClientRect();
+        return detectPdfGutter([], r.width);
+      },
       pdfParagraphAt: pdfParagraphAt,
       pdfPageElement: pdfPageElement
     };
@@ -426,11 +431,55 @@ var fabMenuHideTimer = null;
     return null;
   }
 
-  /** 取一页的段落模型（坐标为相对 .page 的百分比，缩放后依然对齐） */
+  /**
+   * 取一页的段落模型（坐标为相对 .page 的百分比，缩放后依然对齐）
+   *
+   * 字号是切段的重要信号：规格书里「1 Features」这类标题与正文如果被并成一段，
+   * 浮层会变得又高又要内部滚动，且译文用正文字号渲染标题。因此：
+   *  - 记录每行的字号，行间字号差 > 15% 就断开
+   *  - 段落字号明显大于页面中位字号且文本短 → 标记为标题，浮层按标题字号渲染
+   */
+  /**
+   * 找页面中部的垂直空白沟（双栏排版的分界线）。
+   * 返回沟的中心 x 坐标（CSS px），单栏时返回 null。
+   */
+  function detectPdfGutter(lines, pageWidth) {
+    if (!lines.length || !pageWidth) return null;
+    var BINS = 100;
+    var cover = [];
+    for (var b = 0; b < BINS; b++) cover.push(0);
+    lines.forEach(function (l) {
+      var a = Math.max(0, Math.floor((l.left / pageWidth) * BINS));
+      var e = Math.min(BINS - 1, Math.ceil((l.right / pageWidth) * BINS));
+      for (var i = a; i <= e; i++) cover[i]++;
+    });
+    // 用相对阈值：规格书里页眉/页脚/表格行会横穿整页，绝对"零覆盖"不存在，
+    // 但栏间空白处的覆盖行数会明显低于其它区域。
+    var maxCover = 0;
+    for (var m = 0; m < BINS; m++) if (cover[m] > maxCover) maxCover = cover[m];
+    var freeMax = Math.max(2, Math.round(maxCover * 0.35));
+    var bestStart = -1, bestLen = 0, run = 0;
+    for (var i = 30; i <= 70; i++) {
+      if (cover[i] <= freeMax) {
+        run++;
+        if (run > bestLen) { bestLen = run; bestStart = i - run + 1; }
+      } else {
+        run = 0;
+      }
+    }
+    if (bestLen < 3) return null;   // 没有明显空白沟：按单栏处理
+    return ((bestStart + bestLen / 2) / BINS) * pageWidth;
+  }
+
   function collectPdfParagraphs(pageEl) {
     if (!pageEl) return [];
     var layer = pageEl.querySelector('.textLayer');
     if (!layer) return [];
+    // 悬停时会反复调用：按渲染尺寸缓存，缩放后自动失效
+    var cacheKey = Math.round(pageEl.clientWidth) + 'x' + Math.round(pageEl.clientHeight);
+    if (pageEl.__aiPdfParaCache && pageEl.__aiPdfParaCache.key === cacheKey) {
+      return pageEl.__aiPdfParaCache.paras;
+    }
     var spans = [].slice.call(layer.querySelectorAll('span')).filter(function (sp) {
       return sp.textContent && sp.textContent.trim().length > 0;
     });
@@ -443,34 +492,41 @@ var fabMenuHideTimer = null;
     spans.forEach(function (sp) {
       var r = sp.getBoundingClientRect();
       if (!r.width || !r.height) return;
+      var fs = 0;
+      try {
+        fs = parseFloat(getComputedStyle(sp).fontSize) || 0;
+      } catch (e) {}
       items.push({
         text: sp.textContent,
         top: r.top - pageRect.top,
         bottom: r.bottom - pageRect.top,
         left: r.left - pageRect.left,
         right: r.right - pageRect.left,
-        h: r.height
+        h: r.height,
+        fs: fs || r.height
       });
     });
     if (!items.length) return [];
 
-    // 1) 按 y 聚成行
+    // 1) 按 y 聚成行（左右分栏时，同 y 但水平间距很大的要分开——否则会把两栏拼进同一段）
     items.sort(function (a, b) { return a.top - b.top || a.left - b.left; });
+    var colGap = Math.max(24, pageRect.width * 0.08);
     var lines = [];
     items.forEach(function (it) {
       var line = lines[lines.length - 1];
       var tol = Math.max(2, it.h * 0.45);
-      if (line && Math.abs(it.top - line.top) <= tol) {
+      if (line && Math.abs(it.top - line.top) <= tol && (it.left - line.right) <= colGap) {
         line.items.push(it);
         line.top = Math.min(line.top, it.top);
         line.bottom = Math.max(line.bottom, it.bottom);
         line.left = Math.min(line.left, it.left);
         line.right = Math.max(line.right, it.right);
         line.h = Math.max(line.h, it.h);
+        line.fs = Math.max(line.fs || 0, it.fs);
       } else {
         lines.push({
           items: [it], top: it.top, bottom: it.bottom,
-          left: it.left, right: it.right, h: it.h
+          left: it.left, right: it.right, h: it.h, fs: it.fs
         });
       }
     });
@@ -492,30 +548,56 @@ var fabMenuHideTimer = null;
       line.text = out.replace(/\s+/g, ' ').trim();
     });
 
-    // 3) 相邻行合并成段落：行距小 + 上一行是"满行"（右侧留白 < 12%）+ 上句未结束
+    // 2.5) 分栏检测：规格书常见双栏。若用整页宽度判定"是否满行"，每栏的行永远都算不满行，
+    //      会被切成一行一段（实测 81 段），所以先找页面中部的空白沟，按自己的栏宽判定。
+    var gutter = detectPdfGutter(lines, pageRect.width);
+    var colRight = {};
+    lines.forEach(function (line) {
+      line.col = gutter === null ? 0
+        : (line.right <= gutter + 2 ? 0 : (line.left >= gutter - 2 ? 1 : -1));
+      if (line.col === -1) return;
+      colRight[line.col] = Math.max(colRight[line.col] || 0, line.right);
+    });
+
+    // 3) 相邻行合并成段落：按"栏"各自串链。
+    //    双栏页里左右两栏的行是交错的，用"上一个段落"当邻居会一直取到另一栏的段，
+    //    于是每行都断成一段（实测 87 段）；按栏各自记住上一段才是正确的邻居。
     var paras = [];
+    var chain = {};
     lines.forEach(function (line) {
       if (!line.text) return;
-      var prev = paras[paras.length - 1];
+      var prev = chain[line.col];
       var gap = prev ? line.top - prev.bottom : 0;
-      var prevFullWidth = prev && (pageRect.width - prev.right) < pageRect.width * 0.12;
-      var continues = prev && !/[.!?:;。！？：；]$/.test(prev.text);
-      if (prev && gap >= -1 && gap <= Math.max(3, line.h * 0.85) && prevFullWidth && continues) {
+      var refRight = prev ? (line.col === -1 ? pageRect.width : (colRight[line.col] || pageRect.width)) : 0;
+      var prevFullWidth = prev && (refRight - prev.right) < Math.max(24, refRight * 0.10);
+      var sameSize = prev && Math.abs(line.fs - prev.fs) <= Math.max(1, Math.max(line.fs, prev.fs) * 0.15);
+      // 项目符号开头 = 新条目（规格书的规格列表逐条独立，不应并成一大块）
+      var newItem = /^[•●▪◦‣·*]/.test(line.text);
+      // 不按"句号收尾"断段：双栏规格书里一段常含多句，按句号断会切出半句碎片，
+      // 反而让译文更放不下。正常行距 + 上一行满行 + 字号相同已足够可靠。
+      if (prev && !newItem && gap >= -1 && gap <= Math.max(3, line.h * 0.85) && prevFullWidth && sameSize) {
         prev.text += (/-$/.test(prev.text) ? '' : ' ') + line.text;
         prev.bottom = Math.max(prev.bottom, line.bottom);
         prev.right = Math.max(prev.right, line.right);
-      } else {
-        paras.push({
-          text: line.text, top: line.top, bottom: line.bottom,
-          left: line.left, right: line.right, h: line.h
-        });
+        return;
       }
+      var para = {
+        text: line.text, top: line.top, bottom: line.bottom,
+        left: line.left, right: line.right, h: line.h, fs: line.fs, col: line.col
+      };
+      paras.push(para);
+      chain[line.col] = para;
     });
 
+    // 4) 标题识别：字号 ≥ 页面中位字号 1.18 倍且文本较短
+    var sizes = lines.map(function (l) { return l.fs; }).sort(function (a, b) { return a - b; });
+    var medianFs = sizes.length ? sizes[Math.floor(sizes.length / 2)] : 0;
+
     var W = pageRect.width, H = pageRect.height;
-    return paras
+    var out = paras
       .filter(function (p) { return p.text.length >= MIN_TEXT_LENGTH; })
       .map(function (p, i) {
+        var isHeading = medianFs > 0 && p.fs >= medianFs * 1.18 && p.text.length <= 80;
         return {
           index: i,
           text: p.text,
@@ -524,9 +606,14 @@ var fabMenuHideTimer = null;
           topPct: (p.top / H) * 100,
           bottomPct: (p.bottom / H) * 100,
           widthPct: ((p.right - p.left) / W) * 100,
-          lineH: p.h
+          lineH: p.h,
+          fontSize: p.fs,
+          col: p.col,
+          heading: isHeading
         };
       });
+    pageEl.__aiPdfParaCache = { key: cacheKey, paras: out };
+    return out;
   }
 
   /** 取点击位置所在的段落 */
@@ -555,40 +642,87 @@ var fabMenuHideTimer = null;
    *  - 否则 → 原位覆盖该段落（自动缩字号 + 内部滚动），绝不压住别的段落
    * 两种模式都可用：点击浮层可临时隐藏，看到原文。
    */
-  function insertPdfTranslationBox(pageEl, para, translation) {
+  /**
+   * 已占用区间：直接从现有浮层量取（相对 .page），因此缩放、手动关闭后自动一致，
+   * 不需要额外的状态数组去维护。
+   */
+  function usedBands(pageEl, pageRect) {
+    var boxes = pageEl.querySelectorAll('.' + PDF_TRANSLATION_CLASS);
+    var bands = [];
+    for (var i = 0; i < boxes.length; i++) {
+      var r = boxes[i].getBoundingClientRect();
+      if (!r.height) continue;
+      bands.push({
+        top: r.top - pageRect.top, bottom: r.bottom - pageRect.top,
+        left: r.left - pageRect.left, right: r.right - pageRect.left
+      });
+    }
+    return bands;
+  }
+
+  function insertPdfTranslationBox(pageEl, para, translation, blocks) {
     var key = para.topPct.toFixed(2) + ':' + para.leftPct.toFixed(2);
     var existing = pageEl.querySelector('.' + PDF_TRANSLATION_CLASS + '[data-key="' + key + '"]');
     if (existing) return existing;
 
     var pageRect = pageEl.getBoundingClientRect();
-    if (!pageEl.__aiPdfBands) pageEl.__aiPdfBands = [];
-    var bands = pageEl.__aiPdfBands;
+    var bands = usedBands(pageEl, pageRect);
 
     // 1) 估算浮层高度：按字符数与宽度推算（CJK 更宽），并在覆盖模式下受段落高度约束
     var boxWidthPct = Math.max(22, Math.min(92, para.widthPct + 6));
     var boxWidthPx = (boxWidthPct / 100) * pageRect.width;
-    var fontSize = Math.max(10, Math.min(14, Math.round(para.lineH * 0.9)));
+    var fontSize = para.heading
+      ? Math.max(12, Math.min(26, Math.round((para.fontSize || para.lineH) * 0.95)))
+      : Math.max(10, Math.min(14, Math.round(para.lineH * 0.9)));
     var approxCharsPerLine = Math.max(8, Math.floor(boxWidthPx / (fontSize * 1.05)));
     var approxLines = Math.ceil(translation.length / approxCharsPerLine);
     var estimatedHeight = approxLines * fontSize * 1.5 + 10;
 
-    // 2) 下方空白：到下一段/浮层的距离
-    var nextTop = pageRect.height;
-    var paras = pageEl.__aiPdfParas || (pageEl.__aiPdfParas = collectPdfParagraphs(pageEl));
-    paras.forEach(function (other) {
-      if (other.top > para.bottom + 1 && other.top < nextTop) nextTop = other.top;
+    // 2) 障碍物只算"水平方向真的会碰到"的浮层。双栏页里另一栏的浮层不是障碍 ——
+    //    之前不分栏就一律避开，导致右栏整段被判成"没空间"而全部跳过。
+    var boxLeft = para.left;
+    var boxRight = Math.min(pageRect.width, para.left + boxWidthPx);
+    var obstacles = bands.filter(function (b) {
+      return b.right > boxLeft + 1 && b.left < boxRight - 1;
     });
-    bands.forEach(function (band) {
-      if (band.top > para.bottom + 1 && band.top < nextTop) nextTop = band.top;
-    });
-    var freeBelow = nextTop - (para.bottom + 3);
 
-    var placeBelow = freeBelow >= Math.min(estimatedHeight, 64);
+    // 3) 纵向区间：下界 = 下一段 / 下方浮层 / 页面底部三者最近者
+    var nextTop = pageRect.height - 2;
+    var paras = (blocks && blocks.length) ? blocks : collectPdfParagraphs(pageEl);
+    paras.forEach(function (other) {
+      var sameCol = para.col === undefined || other.col === undefined || para.col === -1 || other.col === para.col;
+      if (sameCol && other.top > para.bottom + 1 && other.top < nextTop) nextTop = other.top;
+    });
+    obstacles.forEach(function (b) {
+      if (b.top > para.bottom + 1 && b.top < nextTop) nextTop = b.top;
+    });
+
+    // 上界：上一段的浮层可能向下长了一截压住本段开头，那就整体往下让位
+    var top = para.top;
+    for (var guard = 0; guard < 20; guard++) {
+      var hit = null;
+      for (var bi = 0; bi < obstacles.length; bi++) {
+        var ob = obstacles[bi];
+        if (ob.bottom > top && ob.top <= top + 2 && (!hit || ob.bottom > hit.bottom)) hit = ob;
+      }
+      if (!hit) break;
+      top = hit.bottom + 2;
+    }
+    var bottom = nextTop;
+    obstacles.forEach(function (b) {
+      if (b.top > top + 2 && b.top < bottom) bottom = b.top - 2;
+    });
+    var room = bottom - top;
+    var freeBelow = bottom - (para.bottom + 3);
+
+    // 贴下方：下方空白放得下就放（不遮原文）
+    var placeBelow = freeBelow >= Math.min(estimatedHeight, 64) && para.bottom >= top;
 
     var box = document.createElement('div');
     box.className = PDF_TRANSLATION_CLASS;
     box.setAttribute('data-ai-is-translation', 'true');
     box.setAttribute('data-key', key);
+    box.__aiPara = para;
     box.textContent = translation;
     box.style.setProperty('left', para.leftPct + '%', 'important');
     box.style.setProperty('max-width', boxWidthPct + '%', 'important');
@@ -598,29 +732,17 @@ var fabMenuHideTimer = null;
       box.style.setProperty('top', 'calc(' + para.bottomPct + '% + 3px)', 'important');
       box.style.setProperty('font-size', fontSize + 'px', 'important');
       box.style.setProperty('max-height', Math.max(48, freeBelow) + 'px', 'important');
-      bands.push({ top: para.bottom + 3, bottom: para.bottom + 3 + Math.min(estimatedHeight, freeBelow) });
     } else {
-      // 原位覆盖：占满该段落区域，但不能压住已有浮层——先算到最近浮层的可用高度
-      var availTop = para.top;
-      var availBottom = para.bottom;
-      bands.forEach(function (band) {
-        if (band.top < availBottom && band.bottom > availTop) {
-          // 与已有浮层相交：能挤出的空间只到它的上沿
-          availBottom = Math.min(availBottom, band.top - 1);
-        }
-      });
-      var coverHeight = Math.min(Math.max(14, para.bottom - para.top), Math.max(0, availBottom - availTop)) - 4;
-      if (coverHeight < 10) {
-        // 没有空间且会压住别的译文：宁可不插，避免糊成一团
-        return null;
-      }
+      // 原位覆盖：至少盖住该段落；下方还有空白就继续向下长（少滚动、不压别的段）
+      if (room < 14) return null;   // 挤不出空间又不该压住别的译文：宁可不插
+      var paraHeight = Math.max(14, para.bottom - para.top);
+      var coverHeight = Math.min(Math.max(paraHeight, estimatedHeight + 6), room);
       box.setAttribute('data-mode', 'cover');
-      box.style.setProperty('top', para.topPct + '%', 'important');
-      box.style.setProperty('height', coverHeight + 'px', 'important');
+      box.style.setProperty('top', Math.round(top) + 'px', 'important');
+      box.style.setProperty('height', Math.round(coverHeight) + 'px', 'important');
       var fitFont = Math.max(9, Math.min(fontSize, Math.floor(coverHeight / Math.max(1, approxLines) / 1.5)));
       box.style.setProperty('font-size', fitFont + 'px', 'important');
       box.style.setProperty('overflow', 'auto', 'important');
-      bands.push({ top: availTop, bottom: availTop + coverHeight });
     }
 
     // 点击浮层本体：临时隐藏（看到原文），再点恢复
@@ -643,11 +765,43 @@ var fabMenuHideTimer = null;
       pageEl.style.setProperty('position', 'relative');
     }
     pageEl.appendChild(box);
+    return resolvePdfBoxCollision(pageEl, box);
+  }
+
+  /**
+   * 插入后再量一次真实位置，与已有浮层碰撞就裁高度（或放弃）。
+   * 前面的估算受"并发翻译完成顺序"影响，不能保证零重叠；这里做最后的硬保证。
+   */
+  function resolvePdfBoxCollision(pageEl, box) {
+    var r = box.getBoundingClientRect();
+    if (!r.height) return box;
+    var pageRect = pageEl.getBoundingClientRect();
+    var others = [].slice.call(pageEl.querySelectorAll('.' + PDF_TRANSLATION_CLASS)).filter(function (b) {
+      return b !== box;
+    });
+    var MARGIN = 2;
+    var bottomLimit = r.bottom;
+    others.forEach(function (other) {
+      var o = other.getBoundingClientRect();
+      if (!o.height) return;
+      if (o.right <= r.left + 1 || o.left >= r.right - 1) return;  // 横向不相交
+      if (o.top >= r.top && o.top < bottomLimit) bottomLimit = o.top - MARGIN;
+    });
+    if (bottomLimit >= r.bottom - 1) return box;
+
+    var h = Math.round(bottomLimit - r.top);
+    if (h < 14) {
+      box.remove();
+      return null;
+    }
+    box.style.setProperty('top', Math.round(r.top - pageRect.top) + 'px', 'important');
+    box.style.setProperty('height', h + 'px', 'important');
+    box.style.setProperty('overflow', 'auto', 'important');
     return box;
   }
 
   /** 翻译单个 PDF 段落（复用缓存上下文与请求代际） */
-  async function translatePdfParagraph(pageEl, para) {
+  async function translatePdfParagraph(pageEl, para, blocks) {
     if (!para || !para.text || para.text.length < MIN_TEXT_LENGTH) return null;
     var key = para.topPct.toFixed(2) + ':' + para.leftPct.toFixed(2);
     if (pageEl.querySelector('.' + PDF_TRANSLATION_CLASS + '[data-key="' + key + '"]')) return null;
@@ -660,10 +814,67 @@ var fabMenuHideTimer = null;
       });
     });
     if (!pageGeneration.isCurrent(token)) return null;
-    return insertPdfTranslationBox(pageEl, para, translation);
+    return insertPdfTranslationBox(pageEl, para, translation, blocks);
   }
 
   /** 翻译当前可见页（PDF 的"翻译本页"入口） */
+  /**
+   * 整页翻译用的"块"：把相邻同缩进的项目符号行聚成一组。
+   *
+   * 逐条翻译时每条只有一行高（~20px），中文译文放不下只能滚动；成组后浮层高度
+   * 等于整组高度，一个框就能放下整组译文，读起来也像一份列表。
+   * （picker 仍然按单段命中，保持精确点选）
+   */
+  function groupPdfParagraphs(pageEl) {
+    var paras = collectPdfParagraphs(pageEl);
+    if (!paras.length) return [];
+    var pageRect = pageEl.getBoundingClientRect();
+    var W = pageRect.width, H = pageRect.height;
+    var isBullet = function (t) { return /^[•●▪◦‣·]/.test(t); };
+    var out = [];
+    paras.forEach(function (p) {
+      if (isBullet(p.text.trim())) {
+        // 双栏排版时两栏段落交错排列，所以不能只看"上一条"，
+        // 要回溯找同缩进、紧邻其上的已分组块。
+        var from = Math.max(0, out.length - 10);
+        for (var i = out.length - 1; i >= from; i--) {
+          var c = out[i];
+          if (!c.group || Math.abs(c.left - p.left) >= 8) continue;
+          var gap = p.top - c.bottom;
+          if (gap >= -Math.max(8, p.lineH * 0.5) && gap <= Math.max(10, p.lineH * 1.2)) {
+            c.text += '\n' + p.text;
+            c.bottom = Math.max(c.bottom, p.bottom);
+            c.right = Math.max(c.right, p.right);
+            c.bottomPct = (c.bottom / H) * 100;
+            c.widthPct = ((c.right - c.left) / W) * 100;
+            c.count++;
+            return;
+          }
+        }
+      }
+      out.push({
+        index: out.length, text: p.text,
+        left: p.left, top: p.top, right: p.right, bottom: p.bottom,
+        leftPct: p.leftPct, topPct: p.topPct, bottomPct: p.bottomPct, widthPct: p.widthPct,
+        lineH: p.lineH, fontSize: p.fontSize, heading: p.heading, col: p.col,
+        group: isBullet(p.text.trim()), count: 1
+      });
+    });
+    return out;
+  }
+
+  /**
+   * 是否值得原位翻译：规格书里大量密集表格单元（"CC RESET"、"TEMPERATURE"）只有一行高，
+   * 原位覆盖只会把表格糊成碎片且读不出上下文，这类直接跳过并如实计数。
+   */
+  function isTranslatablePdfBlock(p) {
+    var text = (p.text || '').replace(/\s+/g, ' ').trim();
+    if (text.length < 12) return false;
+    if (!p.heading && !p.group && (p.bottom - p.top) < 16) return false;
+    var letters = (text.match(/[A-Za-z一-龥]/g) || []).length;
+    return letters >= 8;
+  }
+
   async function translatePdfVisiblePages() {
     if (!isPdfViewerPage()) return;
     var pages = [].slice.call(document.querySelectorAll('#viewerContainer .page, .pdfViewer .page'));
@@ -674,9 +885,12 @@ var fabMenuHideTimer = null;
     if (!visible.length) visible = pages.slice(0, 1);
 
     var jobs = [];
+    var skipped = 0;
     visible.forEach(function (pageEl) {
-      collectPdfParagraphs(pageEl).forEach(function (para) {
-        jobs.push({ pageEl: pageEl, para: para });
+      var blocks = groupPdfParagraphs(pageEl);
+      blocks.forEach(function (para) {
+        if (!isTranslatablePdfBlock(para)) { skipped++; return; }
+        jobs.push({ pageEl: pageEl, para: para, blocks: blocks });
       });
     });
     if (!jobs.length) {
@@ -693,7 +907,7 @@ var fabMenuHideTimer = null;
       if (!pageGeneration.isCurrent(token)) break;
       var batch = jobs.slice(i, i + CONCURRENCY);
       await Promise.allSettled(batch.map(function (job) {
-        return translatePdfParagraph(job.pageEl, job.para).then(function () {
+        return translatePdfParagraph(job.pageEl, job.para, job.blocks).then(function () {
           done++;
         }).catch(function (err) {
           failed++;
@@ -702,10 +916,11 @@ var fabMenuHideTimer = null;
       }));
     }
     if (!pageGeneration.isCurrent(token)) return;
+    var skipNote = skipped > 0 ? '，跳过 ' + skipped + ' 处表格/密集区域' : '';
     if (failed > 0) {
-      Toast.show(done + ' 段已翻译，' + failed + ' 段失败', 'warn');
+      Toast.show(done + ' 段已翻译，' + failed + ' 段失败' + skipNote, 'warn');
     } else {
-      Toast.show('本页已翻译（' + done + ' 段）', 'info');
+      Toast.show('本页已翻译（' + done + ' 段' + skipNote + '）', 'info');
     }
   }
 

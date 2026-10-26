@@ -47,8 +47,36 @@ test('PDF：整页翻译消息不再被拒绝，改为翻译本页', () => {
 test('PDF：译文浮层绝不重叠（有空间贴下方，否则原位覆盖并裁剪高度）', () => {
   const src = read('page-translate.js');
   assert.match(src, /placeBelow/, '必须有"下方是否有空间"的判定');
-  assert.match(src, /__aiPdfBands/, '必须记录已占用区域以避免浮层重叠');
+  // 已占用区间从现有浮层实测得出（而非另存数组），缩放/手动关闭后自动一致
+  assert.match(src, /function usedBands/, '必须记录已占用区域以避免浮层重叠');
+  assert.match(src, /getBoundingClientRect\(\)[\s\S]{0,120}bands\.push/, '占用区间应量自真实浮层');
   assert.match(src, /coverHeight/, '覆盖模式必须按可用高度裁剪');
+});
+
+test('PDF：段落切分对字号敏感（标题不与正文合并，浮层按标题字号渲染）', () => {
+  const src = read('page-translate.js');
+  assert.match(src, /sameSize/, '字号差过大必须断段');
+  assert.match(src, /\* 0\.15/, '阈值应为 15% 字号差');
+  assert.match(src, /medianFs/, '必须识别页面中位字号');
+  assert.match(src, /heading/, '段落需带 heading 标记');
+  assert.match(src, /var fontSize = para\.heading[\s\S]{0,120}Math\.min\(26/, '标题浮层必须按标题字号渲染（上限 26px）');
+  assert.match(src, /setProperty\('font-size', fontSize/, '浮层字号必须来自上面的推算结果');
+  assert.match(src, /__aiPdfParaCache/, '段落模型需按渲染尺寸缓存（悬停高频调用）');
+});
+
+test('PDF：高分辨率截图走主世界桥（不再受当前画布分辨率限制）', () => {
+  const page = read('image-translate.js');
+  assert.match(page, /function capturePdfRegionHiRes/, '缺少高分辨率截图入口');
+  assert.match(page, /data-ai-pdf-hires-req/, '请求必须通过 DOM 属性跨世界传递');
+  assert.match(page, /ai-translator:pdf-hires-result/, '必须等待主世界回传');
+  assert.match(page, /HIRES_TIMEOUT_MS/, '必须有超时兜底');
+  assert.match(page, /capturePdfRegionHiRes\(rect\)[\s\S]{0,600}captureFromPdfCanvas/, '失败必须回退到旧裁剪路径');
+
+  const viewer = read('pdf-viewer-init.js');
+  assert.match(viewer, /function renderHiResRegion/, '主世界必须有重渲染实现');
+  assert.match(viewer, /getViewport\(\{ scale: baseScale \* factor \}\)/, '必须按倍率构造视口');
+  assert.match(viewer, /transform: \[1, 0, 0, 1,/, '必须用 transform 只渲染选区（内存与矩形成正比）');
+  assert.match(viewer, /HIRES_MAX_DIM/, '必须有长边上限，避免巨型图');
 });
 
 test('去水印：实现为渲染后像素过滤，且只在开关打开时生效', () => {
@@ -66,4 +94,31 @@ test('本地模式在扩展页面给出准确提示（不再让用户"打开一�
   const src = read('background.js');
   assert.match(src, /requestedTabId/, '提示需要原始标签页信息');
   assert.match(src, /扩展页/, '扩展页面应有专门文案');
+});
+
+test('PDF：双栏排版按栏判定满行并各自串链（否则每行都成一段）', () => {
+  const src = read('page-translate.js');
+  // 用页面中部空白沟分栏
+  assert.match(src, /function detectPdfGutter/, '必须检测栏间空白沟');
+  assert.match(src, /cover\[i\] <= freeMax/, '分栏判定要用相对阈值（页眉/表格会横穿整页）');
+  // 按栏各自记住上一段，而不是全局"上一个段落"
+  assert.match(src, /var chain = \{\}/, '必须按栏串链');
+  assert.match(src, /chain\[line\.col\]/, '合并邻居必须是同一栏的上一段');
+  assert.match(src, /line\.col === -1 \? pageRect\.width/, '全宽行（跨栏）用整页宽度作参照');
+  // 浮层几何同样要分栏：另一栏的浮层不是障碍
+  assert.match(src, /b\.right > boxLeft \+ 1 && b\.left < boxRight - 1/, '障碍物必须按水平相交过滤');
+  assert.match(src, /other\.col === para\.col/, '下边界只看同栏段落');
+});
+
+test('PDF：密集表格单元不做原位覆盖，且如实告知跳过数量', () => {
+  const src = read('page-translate.js');
+  assert.match(src, /function isTranslatablePdfBlock/, '缺少可翻译性判定');
+  assert.match(src, /bottom - p\.top\) < 16/, '一行高的表格单元应跳过');
+  assert.match(src, /跳过 '/, '提示语必须如实报告跳过数量');
+});
+
+test('PDF：项目符号按组翻译（单条只有一行高，放不下译文）', () => {
+  const src = read('page-translate.js');
+  assert.match(src, /function groupPdfParagraphs/, '缺少列表分组');
+  assert.match(src, /Math\.max\(0, out\.length - 10\)/, '分组需回溯查找同栏同缩进的上一条（双栏交错）');
 });

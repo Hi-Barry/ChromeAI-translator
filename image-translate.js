@@ -24,6 +24,14 @@
   var JPEG_QUALITY = 0.85;
   var MIN_SELECTION_SIZE = 20; // 选区最小尺寸（px），小于此值视为误触
 
+  // PDF 高分辨率渲染桥（见 pdf-viewer-init.js）：隔离世界拿不到 pdf.js 对象，
+  // 只能把矩形和倍率写进 DOM 节点，让主世界按倍率重新渲染后回传图片。
+  var HIRES_REQ_ATTR = 'data-ai-pdf-hires-req';
+  var HIRES_OUT_ATTR = 'data-ai-pdf-hires-out';
+  var HIRES_EVENT_IN = 'ai-translator:pdf-hires-request';
+  var HIRES_EVENT_OUT = 'ai-translator:pdf-hires-result';
+  var HIRES_TIMEOUT_MS = 5000;
+
   // ==================== 选区模式状态 ====================
   var pickerActive = false;
   var overlay = null;          // 全屏遮罩（页面变暗）
@@ -245,7 +253,14 @@
    * @returns {Promise<string>} base64 编码的 JPEG（不含 data:image/jpeg;base64, 前缀）
    */
   async function captureSelection(rect) {
-    // 1. 尝试 PDF.js canvas（PDF viewer 场景）
+    // 0. PDF viewer：先请求主世界按高倍率重渲染该矩形（画布分辨率与缩放无关）
+    var hiRes = await capturePdfRegionHiRes(rect);
+    if (hiRes) {
+      debugLog(LOG_PREFIX, 'Captured hi-res PDF region:', hiRes.width + 'x' + hiRes.height);
+      return processCanvas(hiRes);
+    }
+
+    // 1. 尝试 PDF.js canvas（PDF viewer 场景，高分辨率路径不可用时的兜底）
     var pdfCanvas = captureFromPdfCanvas(rect);
     if (pdfCanvas) {
       debugLog(LOG_PREFIX, 'Captured from PDF canvas');
@@ -315,6 +330,89 @@
         reject(new Error('截图加载失败'));
       };
       img.src = dataUrl;
+    });
+  }
+
+  /**
+   * 请主世界按高倍率重渲染选区所在区域（仅 PDF viewer）。
+   * 成功返回 canvas；任何环节不可用都返回 null，由调用方回退到旧路径。
+   */
+  function capturePdfRegionHiRes(rect) {
+    var pageEls = document.querySelectorAll('#viewerContainer .page[data-page-number]');
+    if (!pageEls.length) return Promise.resolve(null);
+
+    var bestEl = null;
+    var bestArea = 0;
+    for (var i = 0; i < pageEls.length; i++) {
+      var pageRect = pageEls[i].getBoundingClientRect();
+      var inter = getIntersection(rect, pageRect);
+      if (inter && inter.area > bestArea) {
+        bestArea = inter.area;
+        bestEl = pageEls[i];
+      }
+    }
+    if (!bestEl || bestArea === 0) return Promise.resolve(null);
+
+    var pageNumber = parseInt(bestEl.getAttribute('data-page-number'), 10);
+    if (!pageNumber) return Promise.resolve(null);
+
+    // 选区裁到页面内，并转成相对 .page 的 CSS 坐标
+    var pr = bestEl.getBoundingClientRect();
+    var left = Math.max(0, rect.left - pr.left);
+    var top = Math.max(0, rect.top - pr.top);
+    var width = Math.min(pr.width - left, rect.width);
+    var height = Math.min(pr.height - top, rect.height);
+    if (width < 2 || height < 2) return Promise.resolve(null);
+
+    return new Promise(function (resolve) {
+      var done = false;
+      var timer = null;
+
+      function finish(canvas) {
+        if (done) return;
+        done = true;
+        if (timer) clearTimeout(timer);
+        document.removeEventListener(HIRES_EVENT_OUT, onResult);
+        resolve(canvas || null);
+      }
+
+      function onResult() {
+        var payload = null;
+        try {
+          payload = JSON.parse(document.documentElement.getAttribute(HIRES_OUT_ATTR) || '');
+        } catch (e) {}
+        if (!payload || !payload.ok || !payload.dataUrl) {
+          debugLog(LOG_PREFIX, 'hi-res render failed:', payload && payload.error);
+          return finish(null);
+        }
+        var img = new Image();
+        img.onload = function () {
+          try {
+            var canvas = document.createElement('canvas');
+            canvas.width = img.naturalWidth || payload.width || 1;
+            canvas.height = img.naturalHeight || payload.height || 1;
+            var ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0);
+            finish(canvas);
+          } catch (e) {
+            finish(null);
+          }
+        };
+        img.onerror = function () { finish(null); };
+        img.src = payload.dataUrl;
+      }
+
+      document.addEventListener(HIRES_EVENT_OUT, onResult);
+      timer = setTimeout(function () {
+        debugLog(LOG_PREFIX, 'hi-res bridge timeout');
+        finish(null);
+      }, HIRES_TIMEOUT_MS);
+
+      document.documentElement.setAttribute(HIRES_REQ_ATTR, JSON.stringify({
+        pageNumber: pageNumber,
+        rect: { left: left, top: top, width: width, height: height }
+      }));
+      document.dispatchEvent(new Event(HIRES_EVENT_IN));
     });
   }
 
