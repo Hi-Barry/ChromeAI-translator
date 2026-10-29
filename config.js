@@ -68,10 +68,6 @@ const DEFAULT_CONFIG = {
   showPageTranslateFab: false,
   // PDF 自动拦截（访问 .pdf URL 自动跳转到扩展查看器）
   autoInterceptPdf: true,
-  // PDF 水印处理的激進模式：图层/文字特征都没命中时，按检测到的水印区域做像素清理。
-  // 默认关闭：像素方案对图片型水印是唯一出路，但存在误伤风险（因此带安全校验：
-  // 暗像素/彩色像素减少 > 0.2% 会直接放弃）。
-  watermarkAggressive: false,
 
   // ==================== 调试 ====================
   // 调试日志开关（默认关闭）：无设置页 UI，仅在 chrome.storage.sync 手动写入

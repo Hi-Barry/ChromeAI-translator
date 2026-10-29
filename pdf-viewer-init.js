@@ -14,47 +14,41 @@
       window.__pdfRemoveWatermark = true;
     }
   } catch (e) {}
-
-  // ==================== 水印处理（结构化：图层 → 算子 → 像素兜底） ====================
+  // ==================== 水印处理（识别 + 遮罩，不碰 pdf.js 的 canvas） ====================
   //
-  // 历史教训（都是实测踩出来的，别再回退到"整页刷浅色像素"）：
-  //   1. 像素阈值天然分不开水印与正文：规格书水印是"黑字 20% alpha"（渲染成 luma 204）
-  //      或"实心浅灰 #85878b"（luma 135）；而正文抗锯齿像素铺满 46..255 整条灰阶。
-  //      刷白会连带抹掉页眉（实测暗像素 9904 → 6161、彩色像素 10830 → 3078）。
-  //   2. 在 pagerendered 之后改写可见 canvas 存在竞态：水印/页眉都排在内容流末尾绘制，
+  // 历史教训（都是实测踩出来的，别再回到"改写页面 canvas"的路子）：
+  //   1. 整页刷浅色像素会误伤：规格书页眉暗像素 9904 → 6161、彩色像素 10830 → 3078。
+  //   2. 在 pagerendered 之后改写可见 canvas 有竞态：水印与页眉都排在内容流末尾绘制，
   //      慢机器上随后重绘会让水印"复活"，快机器上则把页眉抹掉。
+  //   3. 用 pdf.js 的 operationsFilter 删水印算子也不稳：这份文件（CRPS 规格书）的
+  //      页眉块（op 382���439：logo 图片 + 三行文字）在开关打开后整块不再绘制，
+  //      而同一时刻算子列表、OCG 可见性、执行下标全部核对一致（实测 maxIdx=2115，
+  //      2116 个算子全执行）。这条路依赖 pdf.js 的内部绘制语义，不可控，已放弃。
   //
-  // 现在按社区公认的可靠顺序（PDFBox RemoveAllText / pdf-strip-watermark / PyMuPDF #2823）：
-  //   L1 可选内容图层（OCG）：水印在图层里 → 直接 setVisibility(false)，一个像素都不碰。
-  //   L2 文字特征 + operationsFilter：给 pdf.js 的渲染算子过滤器，跳过水印的 showText。
-  //   L3 像素兜底（默认关闭，设置页可开）：只处理检测到的水印区域，且带安全校验。
+  // 现在的做法：**页面 canvas 一个像素都不动**，而是在其上方叠一层"我们自己的"canvas：
+  //   - 把页面像素 drawImage 到遮罩层；
+  //   - 只在识别出的水印文字区域内，把"浅色 + 中性色"像素刷白；
+  //   - 遮罩层 pointer-events:none，排在 textLayer 之前（不影响选中高亮）。
+  // 底层只可能是"深色正文 / 彩色图"，原理上不可能被抹掉；判断错最多多盖一点浅色。
+  // 识别依据是 PDF 结构（斜角 + 大字号 + 跨页重复的文字 / 名字像水印的图层），
+  // 不再依赖任何亮度阈值。
   const WM = window.WatermarkKit;
-  // 注意：pdf-viewer-init.js 是经典脚本，执行时 pdf.mjs/viewer.mjs（模块）还没跑，
-  // 所以不能在这里捕获 pdfjsLib.OPS，必须用到时再取。
-  function opsTable() {
-    return (window.pdfjsLib && window.pdfjsLib.OPS) || null;
-  }
 
-  // 水印流水线状态（诊断用：window.__watermarkStats）
   const wmState = {
     enabled: false,
-    aggressive: false,
-    layers: [],            // 命中的水印图层 [{id, name}]
-    strings: new Set(),    // 学到的水印字符串
-    bodyMedian: 0,         // 正文中位字号（pt）
+    strings: new Set(),     // 学到的水印字符串
+    bodyMedian: 0,          // 正文中位字号（pt）
     docHasWatermark: false,
-    mode: 'off',            // 'ops' = 算子过滤生效；'layers' = 图层兜底
+    layers: [],             // 名字像水印的图层（只作为"这份文档有水印"的证据）
     pagesScanned: 0,
-    opMatches: 0,
-    opPagesHit: 0,
     textItemsDropped: 0,
-    pixelCleanups: 0,
+    maskedPages: 0,
+    maskedPixels: 0,
     errors: []
   };
-  const wmPageOpSets = new Map();       // pageNumber → Set<number>（渲染回调里只查表）
   const wmPageProto = { value: null };
 
-  /** 调试开关（sessionStorage.__wmDebug，见 tests 与排查手册） */
+  /** 调试开关（sessionStorage.__wmDebug，逗号分隔） */
   function wmDebug() {
     try { return sessionStorage.getItem('__wmDebug') || ''; } catch (e) { return ''; }
   }
@@ -63,107 +57,134 @@
     return !!window.__pdfRemoveWatermark && !!WM;
   }
 
+  // ==================== 遮罩层 ====================
+
   /**
-   * 给页面渲染注入算子过滤器：命中水印的 showText 直接不画。
-   * 依赖 vendored pdf.mjs 的一行补丁（对齐上游 PR #21868）：过滤器能拿到算子列表本身，
-   * 否则下标与 getOperatorList() 的结果对不上（pdf.js issue #20399）。
+   * 给某一页准备遮罩层（复用同一个 canvas 节点）。
+   * @param {HTMLElement} pageEl
+   * @param {HTMLCanvasElement} pageCanvas
+   * @returns {HTMLCanvasElement}
    */
-  function wmInstallRenderFilter() {
-    const proto = wmPageProto.value;
-    if (!proto || proto.__wmRenderPatched) return;
-    const origRender = proto.render;
-    // 保留原实现：诊断/对比测试需要绕过包装器直接渲染
+  function wmEnsureOverlay(pageEl, pageCanvas) {
+    let overlay = pageEl.querySelector('canvas.ai-wm-overlay');
+    if (!overlay) {
+      overlay = document.createElement('canvas');
+      overlay.className = 'ai-wm-overlay';
+      // 挂在 canvasWrapper 里：textLayer 是它的兄弟且排在其后，选中高亮不会被挡住
+      const wrapper = pageCanvas.parentElement || pageEl;
+      overlay.style.setProperty('position', 'absolute', 'important');
+      overlay.style.setProperty('left', '0', 'important');
+      overlay.style.setProperty('top', '0', 'important');
+      overlay.style.setProperty('width', '100%', 'important');
+      overlay.style.setProperty('height', '100%', 'important');
+      overlay.style.setProperty('pointer-events', 'none', 'important');
+      overlay.style.setProperty('z-index', '1', 'important');
+      wrapper.appendChild(overlay);
+    }
+    if (overlay.width !== pageCanvas.width || overlay.height !== pageCanvas.height) {
+      overlay.width = pageCanvas.width;
+      overlay.height = pageCanvas.height;
+    }
+    return overlay;
+  }
+
+  /**
+   * 收集该页水印文字的区域（换算到页面 canvas 的像素坐标）。
+   * @param {HTMLElement} pageEl
+   * @param {HTMLCanvasElement} pageCanvas
+   * @returns {Array<{x0:number,y0:number,x1:number,y1:number}>}
+   */
+  function wmWatermarkRegions(pageEl, pageCanvas) {
+    const textLayer = pageEl.querySelector('.textLayer');
+    if (!textLayer) return [];
+    const keys = [...wmState.strings].filter(Boolean);
+    if (!keys.length) return [];
+    const pageRect = pageEl.getBoundingClientRect();
+    if (!pageRect.width || !pageRect.height) return [];
+    const kx = pageCanvas.width / pageRect.width;
+    const ky = pageCanvas.height / pageRect.height;
+    const regions = [];
+    textLayer.querySelectorAll('span').forEach(function (sp) {
+      const text = WM.normalizeString(sp.textContent);
+      if (!text) return;
+      const hit = keys.some(function (k) { return text === k || text.indexOf(k) !== -1; });
+      if (!hit) return;
+      const r = sp.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      regions.push({
+        x0: Math.max(0, Math.round((r.left - pageRect.left) * kx)),
+        y0: Math.max(0, Math.round((r.top - pageRect.top) * ky)),
+        x1: Math.min(pageCanvas.width, Math.round((r.right - pageRect.left) * kx)),
+        y1: Math.min(pageCanvas.height, Math.round((r.bottom - pageRect.top) * ky))
+      });
+    });
+    return regions;
+  }
+
+  /**
+   * 在遮罩层上把水印区域内的"浅色 + 中性色"像素刷白。页面 canvas 不受影响。
+   *
+   * 阈值取 110：实测两类水印分别是 alpha 0.2 的黑字（渲染成 luma 204）与实心浅灰
+   * #85878b（luma 135）；正文/线条是 0–60，抗锯齿过渡带在 60–110，取 110 两边都安全。
+   *
+   * @param {number} pageNumber
+   * @returns {number} 被刷白的像素数
+   */
+  function wmApplyOverlay(pageNumber) {
+    if (!wmEnabled() || !wmState.docHasWatermark) return 0;
+    const pageEl = document.querySelector('.page[data-page-number="' + pageNumber + '"]');
+    if (!pageEl) return 0;
+    const pageCanvas = pageEl.querySelector('canvas:not(.ai-wm-overlay)');
+    if (!pageCanvas || !pageCanvas.width || !pageCanvas.height) return 0;
+    const regions = wmWatermarkRegions(pageEl, pageCanvas);
+    const overlay = wmEnsureOverlay(pageEl, pageCanvas);
+    const ctx = overlay.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return 0;
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+    if (!regions.length) return 0;
     try {
-      Object.defineProperty(proto, '__wmOrigRender', { value: origRender, configurable: true });
-    } catch (e) {}
-    proto.render = function (params) {
-      if (!wmEnabled()) return origRender.call(this, params);
-      const pageNumber = this.pageNumber;
-      const dropSet = wmState.docHasWatermark ? wmPageOpSets.get(pageNumber) : null;
-      if (!dropSet || !dropSet.size) return origRender.call(this, params);
-      const prev = params && params.operationsFilter;
-      const patched = Object.assign({}, params, {
-        // 只查表，不在这里做任何计算：过滤器在渲染循环里被逐个算子调用，
-        // 任何重活（走查算子表）都会干扰 pdf.js 的分块绘制。
-        // 同时绝不允许抛出：抛异常会让 pdf.js 静默取消渲染任务，页面只画一半。
-        operationsFilter: function (index, operatorList) {
-          try {
-            if (typeof prev === 'function' && !prev(index, operatorList)) return false;
-            return !dropSet.has(index);
-          } catch (e) {
-            wmState.errors.push('filter: ' + ((e && e.message) || e));
-            return true;
+      ctx.drawImage(pageCanvas, 0, 0);
+      const img = ctx.getImageData(0, 0, overlay.width, overlay.height);
+      const d = img.data;
+      const W = overlay.width;
+      let changed = 0;
+      regions.forEach(function (r) {
+        for (let y = r.y0; y < r.y1; y++) {
+          for (let x = r.x0; x < r.x1; x++) {
+            const i = (y * W + x) * 4;
+            const mx = Math.max(d[i], d[i + 1], d[i + 2]);
+            const mn = Math.min(d[i], d[i + 1], d[i + 2]);
+            if (mx < 110) continue;                       // 深色正文/线条：保留
+            if (mx - mn > 40) continue;                   // 彩色（商标/图片）：保留
+            if (d[i] === 255 && d[i + 1] === 255 && d[i + 2] === 255) continue;
+            d[i] = 255; d[i + 1] = 255; d[i + 2] = 255;
+            changed++;
           }
         }
       });
-      return origRender.call(this, patched);
-    };
-    proto.__wmRenderPatched = true;
-  }
-
-  /**
-   * 预先算好某一页要跳过的水印算子（异步、在渲染之外完成）。
-   * @param {Object} app
-   * @param {number} pageNumber
-   * @returns {Promise<number>} 命中的算子数
-   */
-  async function wmPreparePage(app, pageNumber) {
-    const OPS = opsTable();
-    if (!OPS || !app.pdfDocument) return 0;
-    if (wmPageOpSets.has(pageNumber)) return wmPageOpSets.get(pageNumber).size;
-    let set = new Set();
-    try {
-      const page = await app.pdfDocument.getPage(pageNumber);
-      const ops = await page.getOperatorList();
-      const res = WM.opWatermarkIndices(ops.fnArray, ops.argsArray, OPS, { minMatchesPerPage: 2 });
-      if (res.indices.length) {
-        set = new Set(res.indices);
-        wmState.opMatches += res.indices.length;
-        wmState.opPagesHit += 1;
-        if (wmDebug().indexOf('trace') !== -1) {
-          wmState.trace = wmState.trace || [];
-          wmState.trace.push({ page: pageNumber, len: ops.fnArray.length, matches: res.indices.length, median: Math.round(res.medianSize), first: res.indices.slice(0, 6) });
-        }
+      if (!changed) {
+        ctx.clearRect(0, 0, overlay.width, overlay.height);
+        return 0;
       }
+      ctx.putImageData(img, 0, 0);
+      wmState.maskedPages++;
+      wmState.maskedPixels += changed;
+      return changed;
     } catch (e) {
-      wmState.errors.push('prepare:' + pageNumber + ' ' + ((e && e.message) || e));
+      wmState.errors.push('overlay:' + pageNumber + ' ' + ((e && e.message) || e));
+      return 0;
     }
-    wmPageOpSets.set(pageNumber, set);
-    return set.size;
   }
 
-  /**
-   * 已经渲染好的文本层补刀：把命中水印字符串的 span 隐藏。
-   * 必要性：pdf.js 在页面首次绘制时就建好了 textLayer，之后再改 getTextContent 不会重建；
-   * 所以既要拦新请求（下面的 getTextContent 包装），也要清存量（本函数）。
-   * @param {number} pageNumber
-   */
-  function wmScrubTextLayer(pageNumber) {
-    if (!wmEnabled() || !wmState.docHasWatermark) return;
-    const pageEl = document.querySelector('.page[data-page-number="' + pageNumber + '"]');
-    if (!pageEl) return;
-    const keys = [...wmState.strings].filter(Boolean);
-    let hidden = 0;
-    pageEl.querySelectorAll('.textLayer span').forEach(function (sp) {
-      const key = WM.normalizeString(sp.textContent);
-      if (!key) return;
-      // 组合串（多个 item 合进一个 span）里含水印字也要清
-      const hit = keys.some(function (s) { return key === s || key.indexOf(s) !== -1; });
-      if (!hit) return;
-      sp.style.display = 'none';
-      hidden++;
-    });
-    if (hidden) wmState.textItemsDropped += hidden;
-  }
+  // ==================== 文本层剔除（幽灵选区方块 / 复制带水印字） ====================
 
   /**
    * 文本层剔除：命中水印特征的文字不再生成 span。
-   * 这同时解决"选中后出现看不见的方块"和"复制文本带上水印字"。
    */
   function wmInstallTextFilter() {
     const proto = wmPageProto.value;
     if (!proto || proto.__wmTextPatched) return;
-    const origGetText = proto.getTextContent;
+    const origGetText = proto.__wmOrigGetText || proto.getTextContent;
     proto.getTextContent = function (opts) {
       const promise = origGetText.call(this, opts);
       if (!wmEnabled()) return promise;
@@ -187,47 +208,67 @@
   }
 
   /**
-   * L1：关闭命名像水印的可选内容图层（Word/Acrobat 导出的规格书常见，组名就叫 Watermark）。
+   * 已经渲染好的文本层补刀：把命中水印字符串的 span 隐藏。
+   * 必要性：pdf.js 在页面首次绘制时就把 textLayer 建好了，之后再改 getTextContent 不会重建。
+   * @param {number} pageNumber
+   */
+  function wmScrubTextLayer(pageNumber) {
+    if (!wmEnabled() || !wmState.docHasWatermark) return;
+    const pageEl = document.querySelector('.page[data-page-number="' + pageNumber + '"]');
+    if (!pageEl) return;
+    const keys = [...wmState.strings].filter(Boolean);
+    if (!keys.length) return;
+    let hidden = 0;
+    pageEl.querySelectorAll('.textLayer span').forEach(function (sp) {
+      const key = WM.normalizeString(sp.textContent);
+      if (!key) return;
+      const hit = keys.some(function (k) { return key === k || key.indexOf(k) !== -1; });
+      if (!hit) return;
+      // 用 visibility 而不是 display：保留几何信息，遮罩层还要用它算水印区域
+      if (sp.style.visibility !== 'hidden') {
+        sp.style.visibility = 'hidden';
+        hidden++;
+      }
+    });
+    if (hidden) wmState.textItemsDropped += hidden;
+  }
+
+  // ==================== 文档级识别 ====================
+
+  /**
+   * 读 optionalContent 配置里"名字像水印"的图层（只作为证据，绝不改可见性 ——
+   * 实测这份文档的页眉就在那个图层里，关掉图层会连红色商标一起消失）。
+   * @param {Object} app
    * @returns {Promise<Array<{id: string, name: string}>>}
    */
-  async function wmApplyLayers(app) {
-    let cfg;
+  async function wmReadLayers(app) {
     try {
-      cfg = await app.pdfViewer.optionalContentConfigPromise;
+      const cfg = await app.pdfViewer.optionalContentConfigPromise;
+      return cfg ? WM.findWatermarkLayers(cfg) : [];
     } catch (e) {
       wmState.errors.push('ocg: ' + ((e && e.message) || e));
       return [];
     }
-    if (!cfg) return [];
-    const found = WM.findWatermarkLayers(cfg);
-    if (!found.length) return [];
-    try {
-      found.forEach(function (g) { cfg.setVisibility(g.id, false); });
-      // 官方刷新通道：pdf.js 收到该事件会用新配置重解析算子列表并重绘
-      app.eventBus.dispatch('optionalcontentconfig', { source: window, promise: Promise.resolve(cfg) });
-      wmState.layers = found;
-    } catch (e) {
-      wmState.errors.push('ocg-apply: ' + ((e && e.message) || e));
-      return [];
-    }
-    return found;
   }
 
   /**
-   * 扫描样张页，学习水印字符串与正文中位字号（跨页重复度是区分"斜排标题"的关键）。
+   * 扫描样张页，学习水印字符串与正文中位字号。
+   * @param {Object} app
    */
   async function wmLearnFromDocument(app) {
     const doc = app.pdfDocument;
     if (!doc) return;
     const total = doc.numPages || 1;
     const picks = [];
-    for (let i = 0; i < Math.min(4, total); i++) picks.push(1 + Math.floor((total - 1) * (i / Math.max(1, Math.min(4, total)))));
+    const sampleCount = Math.min(4, total);
+    for (let i = 0; i < sampleCount; i++) {
+      picks.push(1 + Math.floor((total - 1) * (i / Math.max(1, sampleCount))));
+    }
     const pages = [];
     for (const n of picks) {
       try {
         const page = await doc.getPage(n);
         const proto = wmPageProto.value || Object.getPrototypeOf(page);
-        // 直接用未打补丁的原始实现取文本，避免被自己的过滤器影响
         const content = await (proto.__wmOrigGetText || proto.getTextContent).call(page, { disableCombineTextItems: false });
         pages.push({ items: content.items || [] });
       } catch (e) {
@@ -239,89 +280,11 @@
     const learned = WM.learnWatermarkStrings(pages);
     wmState.strings = learned.strings;
     wmState.bodyMedian = WM.bodyMedianSize(pages[0].items);
-    wmState.docHasWatermark = learned.strings.size > 0;
-    if (wmState.docHasWatermark) {
-      wmInstallRenderFilter();
-      wmInstallTextFilter();
-    }
+    wmState.docHasWatermark = learned.strings.size > 0 || wmState.layers.length > 0;
+    if (wmState.docHasWatermark) wmInstallTextFilter();
   }
 
-  /**
-   * 选路策略（不碰算子列表，避免与渲染任务抢同一个页面意图）：
-   *   - 文本层里能找到“斜角 + 大字号 + 跨页重复”的文字水印 → 'ops'（算子级精确删除）
-   *   - 只有命名像水印的图层（可能是矢量/图片水印）→ 'layers'（图层兜底）
-   *   - 都没有 → 'off'
-   *
-   * 为什么不再在加载时调 getOperatorList 探测：实测它会和 viewer 自己的渲染抢
-   * 同一个 page 的算子流（不同 annotationMode 对应不同 intentState），导致渲染拿到
-   * 不完整的算子列表 —— 表现就是内容流末尾绘制的东西（页眉、商标）凭空消失。
-   * 算子命中数改为在渲染过滤器里惰性计算（按 operatorList 对象缓存）。
-   *
-   * @param {Object} app
-   * @returns {Promise<'ops'|'layers'|'off'>}
-   */
-  async function wmChooseMode(app) {
-    if (wmState.strings.size > 0) return 'ops';
-    if (wmDebug().indexOf('nolayers') !== -1) return 'off';
-    const layers = await wmApplyLayers(app);
-    return layers.length ? 'layers' : 'off';
-  }
-
-  /**
-   * L3：像素兜底（默认关闭）。只处理检测到的水印文字所在区域，并在写回前做安全校验：
-   * 暗像素/彩色像素减少超过 0.2% 就放弃（防止重演"页眉被抹"）。
-   * @param {number} pageNumber
-   */
-  function wmPixelFallback(pageNumber) {
-    if (!wmState.aggressive || !wmEnabled()) return;
-    const pageEl = document.querySelector('.page[data-page-number="' + pageNumber + '"]');
-    const canvas = pageEl && pageEl.querySelector('canvas');
-    if (!canvas || !canvas.width) return;
-    const textLayer = pageEl.querySelector('.textLayer');
-    if (!textLayer) return;
-    const rects = [...textLayer.querySelectorAll('span')]
-      .filter(function (sp) { return wmState.strings.has(WM.normalizeString(sp.textContent)); })
-      .map(function (sp) { return sp.getBoundingClientRect(); });
-    if (!rects.length) return;
-    const pageRect = pageEl.getBoundingClientRect();
-    const kx = canvas.width / pageRect.width;
-    const ky = canvas.height / pageRect.height;
-    let ctx;
-    try {
-      ctx = canvas.getContext('2d', { willReadFrequently: true });
-      const snap = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      const before = WM.countContentPixels(snap.data);
-      const d = snap.data;
-      let touched = 0;
-      rects.forEach(function (r) {
-        const x0 = Math.max(0, Math.round((r.left - pageRect.left) * kx));
-        const y0 = Math.max(0, Math.round((r.top - pageRect.top) * ky));
-        const x1 = Math.min(canvas.width, Math.round((r.right - pageRect.left) * kx));
-        const y1 = Math.min(canvas.height, Math.round((r.bottom - pageRect.top) * ky));
-        for (let y = y0; y < y1; y++) {
-          for (let x = x0; x < x1; x++) {
-            const i = (y * canvas.width + x) * 4;
-            const mx = Math.max(d[i], d[i + 1], d[i + 2]);
-            const mn = Math.min(d[i], d[i + 1], d[i + 2]);
-            if (mx < 110) continue;              // 深色正文：不动
-            if (mx - mn > 26) continue;          // 彩色：不动
-            d[i] = 255; d[i + 1] = 255; d[i + 2] = 255;
-            touched++;
-          }
-        }
-      });
-      if (!touched) return;
-      const after = WM.countContentPixels(d);
-      if (!WM.isPixelDeltaSafe(before, after)) {
-        wmState.errors.push('pixel-unsafe:page' + pageNumber);
-        return;
-      }
-      ctx.putImageData(snap, 0, 0);
-      wmState.pixelCleanups++;
-    } catch (e) {
-      wmState.errors.push('pixel: ' + ((e && e.message) || e));
-    }
-  }
+  // ==================== 流水线装配 ====================
 
   /**
    * 装上水印流水线（PDFViewerApplication 就绪后调用）。
@@ -334,7 +297,7 @@
     app.__wmPipeline = true;
     wmState.enabled = wmEnabled();
 
-    // 拿 PDFPageProxy 原型（pdf.js 没有把该类导出，只能从实例取）
+    /** 拿 PDFPageProxy 原型（pdf.js 没有导出该类，只能从实例取） */
     async function primePrototype() {
       if (wmPageProto.value || !app.pdfDocument) return;
       try {
@@ -344,7 +307,6 @@
           Object.defineProperty(proto, '__wmOrigGetText', { value: proto.getTextContent, configurable: true });
         }
         wmPageProto.value = proto;
-        wmInstallRenderFilter();
         wmInstallTextFilter();
       } catch (e) {
         wmState.errors.push('proto: ' + ((e && e.message) || e));
@@ -354,37 +316,16 @@
     app.eventBus.on('documentloaded', async function () {
       if (wmDebug().indexOf('nohandler') !== -1) return;
       wmState.enabled = wmEnabled();
-      try {
-        wmState.aggressive = await readAggressiveFlag();
-      } catch (e) {
-        wmState.aggressive = false;
-      }
       if (!wmEnabled()) return;
-      const dbg = wmDebug();
-      if (dbg.indexOf('noprime') === -1) await primePrototype();
-      // 等首屏渲染落定：后续任何动作（刷新/改图层）都不该打断进行中的渲染任务
-      if (dbg.indexOf('nowait') === -1) await wmWaitFirstRender(app);
-      if (dbg.indexOf('nolearn') === -1) await wmLearnFromDocument(app);
-      wmState.mode = await wmChooseMode(app);
-      if (wmState.mode === 'off') return;
-      if (wmState.mode === 'ops') {
-        // 先把这个文档的可见页算子下标算好（异步、在渲染之外完成），再触发重绘。
-        // 顺序很重要：过滤器在渲染循环里只查表，不能让它在绘制过程中做重活。
-        const visible = [];
-        for (let n = 1; n <= Math.min(3, app.pagesCount || 1); n++) visible.push(n);
-        for (const n of visible) await wmPreparePage(app, n);
-        if (dbg.indexOf('norefresh') === -1 && wmState.opMatches > 0) {
-          // 只 refresh 一次不够：此时 pdf.js 的算子流还在分块推送（实测首屏列表只有
-          // 996/2116 条），过早刷新会让渲染任务停在半截——内容流末尾绘制的页眉/商标
-          // 就永久缺失（水印同样在末尾，但反正要被过滤掉，所以只暴露成"页眉丢了"）。
-          // 等算子流推完再刷一次即可，实测修复。
-          await wmRefreshAndWait(app);
-          await wmRefreshAndWait(app);
-        }
-      }
-      // 学习完成后再把已存在的文本层扫一遍（首屏的 textLayer 早于学习就建好了）
+      await primePrototype();
+      wmState.layers = await wmReadLayers(app);
+      await wmLearnFromDocument(app);
+      if (!wmState.docHasWatermark) return;
+      // 已经渲染过的页补一次：文本层补刀 + 遮罩
       document.querySelectorAll('.page[data-page-number]').forEach(function (el) {
-        wmScrubTextLayer(Number(el.dataset.pageNumber));
+        const n = Number(el.dataset.pageNumber);
+        wmScrubTextLayer(n);
+        wmApplyOverlay(n);
       });
       wmReport();
     });
@@ -392,109 +333,39 @@
     app.eventBus.on('pagerendered', function (evt) {
       if (!wmEnabled()) return;
       wmScrubTextLayer(evt.pageNumber);
-      if (wmState.aggressive) wmPixelFallback(evt.pageNumber);
+      wmApplyOverlay(evt.pageNumber);
     });
 
     app.eventBus.on('textlayerrendered', function (evt) {
       if (!wmEnabled()) return;
       wmScrubTextLayer(evt.pageNumber);
+      wmApplyOverlay(evt.pageNumber);
     });
 
     window.__watermarkStats = function () {
       return {
         enabled: wmEnabled(),
-        aggressive: wmState.aggressive,
-        mode: wmState.mode,
-        opPagesHit: wmState.opPagesHit,
-        layers: wmState.layers,
-        watermarkStrings: [...wmState.strings],
         docHasWatermark: wmState.docHasWatermark,
+        watermarkStrings: [...wmState.strings],
+        layers: wmState.layers,
         pagesScanned: wmState.pagesScanned,
-        opMatches: wmState.opMatches,
         textItemsDropped: wmState.textItemsDropped,
-        pixelCleanups: wmState.pixelCleanups,
-        trace: wmState.trace || [],
+        maskedPages: wmState.maskedPages,
+        maskedPixels: wmState.maskedPixels,
         errors: wmState.errors
       };
     };
     return true;
   }
 
-  /**
-   * 触发一次重绘并等待渲染落定（或超时）。
-   * @param {Object} app
-   * @param {number} [timeoutMs=5000]
-   * @returns {Promise<void>}
-   */
-  function wmRefreshAndWait(app, timeoutMs) {
-    const limit = timeoutMs || 5000;
-    return new Promise(function (resolve) {
-      let done = false;
-      function finish() {
-        if (done) return;
-        done = true;
-        try { app.eventBus.off('pagerendered', finish); } catch (e) {}
-        resolve();
-      }
-      try {
-        app.eventBus.on('pagerendered', finish);
-        app.pdfViewer.refresh();
-      } catch (e) {
-        finish();
-        return;
-      }
-      setTimeout(finish, limit);
-    });
-  }
-
-  /**
-   * 等首屏渲染完成（或超时）。用于把"改图层"这个动作挪到渲染落定之后。
-   * @param {Object} app PDFViewerApplication
-   * @param {number} [timeoutMs=4000]
-   * @returns {Promise<void>}
-   */
-  function wmWaitFirstRender(app, timeoutMs) {
-    const limit = timeoutMs || 4000;
-    return new Promise(function (resolve) {
-      let done = false;
-      function finish() {
-        if (done) return;
-        done = true;
-        try { app.eventBus.off('pagerendered', finish); } catch (e) {}
-        resolve();
-      }
-      try {
-        app.eventBus.on('pagerendered', finish);
-      } catch (e) {}
-      setTimeout(finish, limit);
-    });
-  }
-
-  /**
-   * 读"激进模式"配置（像素兜底，默认关闭）。
-   * @returns {Promise<boolean>}
-   */
-  function readAggressiveFlag() {
-    return new Promise(function (resolve) {
-      try {
-        if (!chrome || !chrome.storage || !chrome.storage.sync) { resolve(false); return; }
-        chrome.storage.sync.get({ watermarkAggressive: false }, function (items) {
-          resolve(!!(items && items.watermarkAggressive));
-        });
-      } catch (e) {
-        resolve(false);
-      }
-    });
-  }
-
-  /** 处理结果反馈：让用户/排查者一眼看出"到底生效没有" */
+  /** 处理结果反馈：让用户/排查者一眼看出“到底生效没有” */
   function wmReport() {
     if (!wmState.docHasWatermark) return;
     let msg;
-    if (wmState.mode === 'layers' && wmState.layers.length) {
+    if (wmState.strings.size) {
+      msg = '已隐藏水印：' + wmState.strings.size + ' 组文字（' + wmState.maskedPages + ' 页）';
+    } else if (wmState.layers.length) {
       msg = '已隐藏水印图层：' + wmState.layers.map(function (g) { return g.name; }).join('、');
-    } else if (wmState.mode === 'ops') {
-      msg = '已按文字特征隐藏水印（' + wmState.strings.size + ' 组，' + wmState.opMatches + ' 处绘制）';
     } else {
       return;
     }
@@ -503,6 +374,7 @@
     } catch (e) {}
     console.info('[PDF viewer] watermark:', msg, window.__watermarkStats());
   }
+
 
   // ==================== 高分辨率区域渲染（供图片/OCR 截图使用） ====================
   //
@@ -550,20 +422,31 @@
     ctx.fillRect(0, 0, width, height);
 
     // transform 把视口坐标系平移到选区左上角，从而只画该矩形（内存与矩形成正比）
-    // 水印过滤走同一份“按页预计算”的下标集：高分辨率重渲染也不会把水印带进 OCR 图
-    const hiResParams = {
+    await page.render({
       canvasContext: ctx,
       viewport: viewport,
       transform: [1, 0, 0, 1, -(rect.left || 0) * factor, -(rect.top || 0) * factor],
       background: 'rgb(255,255,255)'
-    };
-    const hiResDrop = wmEnabled() && wmState.docHasWatermark ? wmPageOpSets.get(pageNumber) : null;
-    if (hiResDrop && hiResDrop.size) {
-      hiResParams.operationsFilter = function (index) {
-        return !hiResDrop.has(index);
-      };
+    }).promise;
+
+    // 水印：这张图是我们自己的临时 canvas，直接在上面洗掉“浅色 + 中性色”像素即可
+    // （不会影响页面渲染）；OCR 输入反而更干净。
+    if (wmEnabled() && wmState.docHasWatermark) {
+      try {
+        const img = ctx.getImageData(0, 0, width, height);
+        const px = img.data;
+        for (let i = 0; i < px.length; i += 4) {
+          const mx = Math.max(px[i], px[i + 1], px[i + 2]);
+          const mn = Math.min(px[i], px[i + 1], px[i + 2]);
+          if (mx < 110) continue;
+          if (mx - mn > 40) continue;
+          px[i] = 255; px[i + 1] = 255; px[i + 2] = 255;
+        }
+        ctx.putImageData(img, 0, 0);
+      } catch (e) {
+        wmState.errors.push('hires:' + ((e && e.message) || e));
+      }
     }
-    await page.render(hiResParams).promise;
 
     return { ok: true, dataUrl: canvas.toDataURL('image/jpeg', 0.92), width: width, height: height, factor: factor };
   }

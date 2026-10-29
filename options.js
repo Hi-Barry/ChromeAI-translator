@@ -33,7 +33,6 @@ const dom = {
   popupBorderWidthValue: document.getElementById('popupBorderWidthValue'),
   showPageTranslateFab: document.getElementById('showPageTranslateFab'),
   autoInterceptPdf: document.getElementById('autoInterceptPdf'),
-  watermarkAggressive: document.getElementById('watermarkAggressive'),
   clearFabCacheBtn: document.getElementById('clearFabCacheBtn'),
   testBtn: document.getElementById('testBtn'),
   saveBtn: document.getElementById('saveBtn'),
@@ -387,7 +386,6 @@ function renderConfig(config) {
   applyText(dom.popupBorderWidthValue, popupBorderWidth + 'px');
   applyChecked(dom.showPageTranslateFab, config.showPageTranslateFab || false);
   applyChecked(dom.autoInterceptPdf, config.autoInterceptPdf !== undefined ? config.autoInterceptPdf : DEFAULT_CONFIG.autoInterceptPdf);
-  applyChecked(dom.watermarkAggressive, config.watermarkAggressive === true);
 
   toggleCustomModelInput();
 }
@@ -440,7 +438,6 @@ async function saveSettings() {
     popupBorderWidth: safeParseInt(dom.popupBorderWidth.value, DEFAULT_CONFIG.popupBorderWidth),
     showPageTranslateFab: dom.showPageTranslateFab.checked,
     autoInterceptPdf: dom.autoInterceptPdf.checked,
-    watermarkAggressive: dom.watermarkAggressive.checked,
     historyLimit: safeParseInt(dom.historyLimit.value, DEFAULT_CONFIG.historyLimit),
   };
 

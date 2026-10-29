@@ -178,13 +178,21 @@ var WatermarkKit = (function () {
         rec.maxPerPage = Math.max(rec.maxPerPage, count);
       });
     });
-    var strings = new Set();
-    var pagesHit = 0;
+    var raw = [];
     perPageCount.forEach(function (rec, key) {
-      if (rec.pages >= 2 || rec.maxPerPage >= 2) {
-        strings.add(key);
-        pagesHit = Math.max(pagesHit, rec.pages);
-      }
+      if (rec.pages >= 2 || rec.maxPerPage >= 2) raw.push(key);
+    });
+    // 过滤碎片：水印文字常被分成很多短 item（实测原理图会学到 "a"/"r"/"e"）。
+    // 太短的键会在文本层剔除/strictly 匹配时误伤正文，所以：① 至少 4 个字符；
+    // ② 被更长键包含的也丢掉（只保留最长的那一份）。
+    var filtered = raw.filter(function (k) { return k.length >= 4; });
+    var strings = new Set(filtered.filter(function (k) {
+      return !filtered.some(function (o) { return o !== k && o.length > k.length && o.indexOf(k) !== -1; });
+    }));
+    var pagesHit = 0;
+    strings.forEach(function (k) {
+      var rec = perPageCount.get(k);
+      if (rec) pagesHit = Math.max(pagesHit, rec.pages);
     });
     return { strings: strings, pagesHit: pagesHit, totalMatches: totalMatches };
   }

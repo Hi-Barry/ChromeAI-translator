@@ -79,21 +79,33 @@ test('PDF：高分辨率截图走主世界桥（不再受当前画布分辨率�
   assert.match(viewer, /HIRES_MAX_DIM/, '必须有长边上限，避免巨型图');
 });
 
-test('去水印：按图层/算子结构删除，且只在开关打开时生效', () => {
+test('去水印：结构识别 + 遮罩层，不改写页面 canvas', () => {
   const src = read('pdf-viewer-init.js');
-  // L1 图层优先：水印在可选内容图层里时一个像素都不碰
-  assert.match(src, /findWatermarkLayers/, '必须走 OCG 图层识别');
-  assert.match(src, /setVisibility\(/, '必须调用官方 setVisibility');
-  assert.match(src, /dispatch\('optionalcontentconfig'/, '必须走官方刷新通道');
-  // L2 算子过滤：命中水印的 showText 直接不画
-  assert.match(src, /operationsFilter/, '必须用 pdf.js 官方算子过滤器');
-  assert.match(src, /opWatermarkIndices/, '必须用算子走查判定水印');
-  // 文本层同步剔除（否则仍有幽灵选区方块 + 复制带水印字）
+  // 识别：文本特征 + 图层名（仅作证据，不改可见性）
+  assert.match(src, /learnWatermarkStrings/, '必须用跨页重复度学习水印字符串');
+  assert.match(src, /findWatermarkLayers/, '必须把命名像水印的图层当作证据');
+  assert.doesNotMatch(src, /setVisibility\(/, '不得关图层（实测页眉就在那个图层里）');
+  // 渲染：不得改写页面 canvas，只能在自己的遮罩层上做事
+  assert.match(src, /function wmApplyOverlay/, '必须用遮罩层实现');
+  assert.match(src, /canvas\.ai-wm-overlay/, '遮罩层必须是独立 canvas 节点');
+  assert.match(src, /pointer-events', 'none'/, '遮罩层不能拦截交互');
+  assert.doesNotMatch(src, /operationsFilter\s*[:,=]/, '不得再用算子过滤器（实测会弄丢页眉）');
+  // 水印区域内只能刷浅色中性像素
+  assert.match(src, /if \(mx < 110\) continue/, '深色正文必须保留');
+  assert.match(src, /if \(mx - mn > 40\) continue/, '彩色（商标/图片）必须保留');
+  // 文本层也要剔除，否则仍有幽灵选区方块 + 复制带水印字
   assert.match(src, /getTextContent/, '必须过滤文本层');
   assert.match(src, /window\.__pdfRemoveWatermark/, '必须受去水印开关控制');
-  // 旧实现是"整页刷浅色像素"，实测会抹掉页眉（暗像素 9904→6161），必须已删除
+  // 旧实现必须彻底消失
   assert.doesNotMatch(src, /WATERMARK_LUMA_THRESHOLD/, '不得回到整页亮度阈值刷白');
-  assert.doesNotMatch(src, /removeWatermarkFromCanvas/, '不得回到整页像素刷白');
+  assert.doesNotMatch(src, /canvas[^\n]*putImageData|putImageData[^\n]*canvas/, '不得对页面 canvas 写回（只允许写遮罩层）');
+});
+
+test('去水印：vendor 里不得有跳过 /Artifact 的补丁（页眉/页脚就是 Artifact）', () => {
+  const pdf = read('vendor/pdfjs/build/pdf.mjs');
+  assert.doesNotMatch(pdf, /__pdfRemoveWatermark/,
+    '开关打开时跳过 /Artifact，会连页眉、页脚、页码一起弄丢（实测 CRPS 规格书整个页眉块都是 Artifact）');
+  assert.match(pdf, /if \(tag === "OC"\)/, '只应按 OC 图层控制可见性');
 });
 
 test('去水印：vendored pdf.js 打了 operationsFilter 双参数补丁（对齐上游 #21868）', () => {

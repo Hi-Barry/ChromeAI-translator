@@ -320,3 +320,22 @@ test('算子走查：透明组（beginGroup/endGroup）内的水印不得污染�
   const last = fn.findLastIndex(() => true);
   assert.ok(!res.indices.includes(fn.length - 2), '组后的正文 showText 不得被命中');
 });
+
+test('跨页学习：水印被切成碎片时只保留最长键（不学 "a"/"r"/"e" 这种）', () => {
+  const frag = (s, size) => ({ str: s, height: size, width: size, transform: [size * 0.5, -size * 0.866, size * 0.866, size * 0.5, 0, 0] });
+  const page = () => ({
+    items: [
+      { str: 'BODY', height: 10, width: 20, transform: [10, 0, 0, 10, 0, 0] },
+      frag('Alibaba for RD team', 49.7),
+      frag('tea', 49.7),
+      frag('a', 49.7),
+      frag('r', 49.7),
+      frag('eyesonly', 49.7)
+    ]
+  });
+  const res = WM.learnWatermarkStrings([page(), page()]);
+  assert.ok(res.strings.has('Alibaba for RD team'), '应保留完整水印串');
+  assert.ok(res.strings.has('eyesonly'));
+  assert.ok(!res.strings.has('a'), '短碎片必须丢弃');
+  assert.ok(!res.strings.has('tea'), '被长键包含的碎片必须丢弃');
+});
