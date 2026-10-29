@@ -1,6 +1,6 @@
 # 仓库指南
 
-> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.7.0（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
+> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.8.0（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
 
 ---
 
@@ -288,7 +288,8 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | `translator-popup.css` | 弹窗样式：极简圆角、Flex、8 边/角 resize handle |
 | `page-translate.css` | 区块翻译样式：FAB、高亮框、翻译块 |
 | `pdf-viewer.html` | PDF.js 完整 Viewer UI（修改自官方 viewer.html） |
-| `pdf-viewer-init.js` | 初始化：拦截 `?file=`、配置 Worker/路径、加载 PDF、权限检查、去水印（渲染后像素过滤） |
+| `pdf-viewer-init.js` | 初始化：拦截 `?file=`、配置 Worker/路径、加载 PDF、权限检查、去水印（识别 + 遮罩层） |
+| `watermark.js` | 水印识别纯逻辑：图层名匹配、斜角/字号/跨页重复度判定、算子走查、像素安全校验 |
 | `pdf-polyfill.js` | `Math.sumPrecise` polyfill（Kahan 求和） |
 | `README.md` | 英文版 README |
 | `docs/README.zh-CN.md` | 中文版 README |
@@ -328,7 +329,9 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 - **段落模型必须分栏**：规格书多为双栏。用整页宽度判断"上一行是否满行"会永远判成不满行（实测一页切成 87 段），必须先用覆盖直方图找栏间空白沟（相对阈值，因为页眉/表格会横穿整页），再按栏各自串链、按栏各自算障碍物。字号差 >15% 断段并标记标题（浮层按标题字号渲染）；连续项目符号行归为一组翻译（单条只有一行高放不下译文）；一行高的密集表格单元直接跳过并在提示里报数。
 - **图片/OCR 截图走主世界桥**：内容脚本在隔离世界拿不到 `PDFViewerApplication`，只能抠当前 canvas 像素（分辨率=当前缩放，默认视口正文仅 6–10px 高；缩放后立即框选还会抓到重渲染中的低清位图）。改为通过 `documentElement` 的 `data-ai-pdf-hires-*` 属性 + DOM 事件请求主世界用 `page.render({ transform })` 只渲染选区，实测 300×56 的选区拿到 900×168（3×，约 213ms）。
 - **不需要 Vision/OCR**：文本层翻译走普通文本管道（缓存/代际/降级一致）。扫描件无文本层时才回落到图片选区（Vision）。
-- **去水印**：`pdf-viewer-init.js` 在 `pagerendered` 后做像素过滤（浅色 + 中性色 → 白），保留深色正文与彩色图片。`vendor/pdfjs/build/pdf.mjs` 里的 `/Artifact` 分支**实测无效**（开关前后像素一致），保留仅为兼容，不要依赖它。
+- **去水印**：`watermark.js` 用 PDF 结构识别水印（斜角偏离正交 8–82° + 字号 ≥1.8× 正文中位 + 浅色填充/低 alpha + 跨页重复；图层名命中 watermark/confidential 等仅作证据），`pdf-viewer-init.js` 在**页面 canvas 之上叠一层自己的 canvas**，只在识别出的水印文字区域内把“浅色 + 中性色”像素刷白。页面 canvas 一个像素都不动，所以深色正文/彩色商标原理上不可能被误伤。文本层同步剔除水印 span（消除“选区幽灵方块”与“复制带水印字”）。
+- **两条死路（别再走）**：① 整页改写页面 canvas（实测页眉暗像素 9904→6161、彩色像素 10830→3078，且与 pdf.js 分块绘制有竞态：慢机器水印复活、快机器页眉被抹）；② 用 `operationsFilter` 删水印算子（实测页眉块 op 382–439 整块不再绘制）。
+- **vendor 陷阱**：`vendor/pdfjs/build/pdf.mjs` 的 `beginMarkedContentProps` 里**绝不能**按 `window.__pdfRemoveWatermark` 去跳过 `/Artifact` 内容块 —— Word 导出的规格书把**页眉、页脚、页码全部标成 Artifact**，那样会让它们随开关一起消失（实测整个页眉块 + 页脚 “1 / 59” 都没了）。这条已有守卫测试。
 - 验证语料：TI NE555 数据手册（39 页文本型）、ESP32 数据手册、以及 `artifact.pdf`/`plain.pdf` 两份合成水印 PDF（`~/.pdftest` 生成器脚本不做入库）。
 
 ## 测试与 QA

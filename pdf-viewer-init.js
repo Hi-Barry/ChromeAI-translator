@@ -14,75 +14,367 @@
       window.__pdfRemoveWatermark = true;
     }
   } catch (e) {}
-
-  // ==================== 去水印（渲染后处理） ====================
+  // ==================== 水印处理（识别 + 遮罩，不碰 pdf.js 的 canvas） ====================
   //
-  // 背景：早前尝试在 vendored pdf.mjs 里跳过 /Artifact 标记内容，但实测（同一页开关前后
-  // 非白像素数完全一致）证明该分支在真实渲染路径上没有生效，且只覆盖"规范打标"的水印；
-  // 规格书里更常见的是普通灰色斜排水印（无任何标记）。
+  // 历史教训（都是实测踩出来的，别再回到"改写页面 canvas"的路子）：
+  //   1. 整页刷浅色像素会误伤：规格书页眉暗像素 9904 → 6161、彩色像素 10830 → 3078。
+  //   2. 在 pagerendered 之后改写可见 canvas 有竞态：水印与页眉都排在内容流末尾绘制，
+  //      慢机器上随后重绘会让水印"复活"，快机器上则把页眉抹掉。
+  //   3. 用 pdf.js 的 operationsFilter 删水印算子也不稳：这份文件（CRPS 规格书）的
+  //      页眉块（op 382���439：logo 图片 + 三行文字）在开关打开后整块不再绘制，
+  //      而同一时刻算子列表、OCG 可见性、执行下标全部核对一致（实测 maxIdx=2115，
+  //      2116 个算子全执行）。这条路依赖 pdf.js 的内部绘制语义，不可控，已放弃。
   //
-  // 现在的做法：在页面渲染完成后对 canvas 做一次像素过滤 —— 把"足够浅且接近中性色"的
-  // 像素刷白。正文是深色、图片是彩色，都会被保留；浅灰水印/表格细线会淡出。
-  const WATERMARK_LUMA_THRESHOLD = 186;   // 0-255：高于此亮度才考虑是水印
-  const WATERMARK_MAX_CHROMA = 26;        // RGB 最大通道差：越大越"彩色"，彩色不动
+  // 现在的做法：**页面 canvas 一个像素都不动**，而是在其上方叠一层"我们自己的"canvas：
+  //   - 把页面像素 drawImage 到遮罩层；
+  //   - 只在识别出的水印文字区域内，把"浅色 + 中性色"像素刷白；
+  //   - 遮罩层 pointer-events:none，排在 textLayer 之前（不影响选中高亮）。
+  // 底层只可能是"深色正文 / 彩色图"，原理上不可能被抹掉；判断错最多多盖一点浅色。
+  // 识别依据是 PDF 结构（斜角 + 大字号 + 跨页重复的文字 / 名字像水印的图层），
+  // 不再依赖任何亮度阈值。
+  const WM = window.WatermarkKit;
 
-  function removeWatermarkFromCanvas(canvas) {
-    if (!canvas || !canvas.width || !canvas.height) return 0;
-    let ctx;
+  const wmState = {
+    enabled: false,
+    strings: new Set(),     // 学到的水印字符串
+    bodyMedian: 0,          // 正文中位字号（pt）
+    docHasWatermark: false,
+    layers: [],             // 名字像水印的图层（只作为"这份文档有水印"的证据）
+    pagesScanned: 0,
+    textItemsDropped: 0,
+    maskedPages: 0,
+    maskedPixels: 0,
+    errors: []
+  };
+  const wmPageProto = { value: null };
+
+  /** 调试开关（sessionStorage.__wmDebug，逗号分隔） */
+  function wmDebug() {
+    try { return sessionStorage.getItem('__wmDebug') || ''; } catch (e) { return ''; }
+  }
+
+  function wmEnabled() {
+    return !!window.__pdfRemoveWatermark && !!WM;
+  }
+
+  // ==================== 遮罩层 ====================
+
+  /**
+   * 给某一页准备遮罩层（复用同一个 canvas 节点）。
+   * @param {HTMLElement} pageEl
+   * @param {HTMLCanvasElement} pageCanvas
+   * @returns {HTMLCanvasElement}
+   */
+  function wmEnsureOverlay(pageEl, pageCanvas) {
+    let overlay = pageEl.querySelector('canvas.ai-wm-overlay');
+    if (!overlay) {
+      overlay = document.createElement('canvas');
+      overlay.className = 'ai-wm-overlay';
+      // 挂在 canvasWrapper 里：textLayer 是它的兄弟且排在其后，选中高亮不会被挡住
+      const wrapper = pageCanvas.parentElement || pageEl;
+      overlay.style.setProperty('position', 'absolute', 'important');
+      overlay.style.setProperty('left', '0', 'important');
+      overlay.style.setProperty('top', '0', 'important');
+      overlay.style.setProperty('width', '100%', 'important');
+      overlay.style.setProperty('height', '100%', 'important');
+      overlay.style.setProperty('pointer-events', 'none', 'important');
+      overlay.style.setProperty('z-index', '1', 'important');
+      wrapper.appendChild(overlay);
+    }
+    if (overlay.width !== pageCanvas.width || overlay.height !== pageCanvas.height) {
+      overlay.width = pageCanvas.width;
+      overlay.height = pageCanvas.height;
+    }
+    return overlay;
+  }
+
+  /**
+   * 收集该页水印文字的区域（换算到页面 canvas 的像素坐标）。
+   * @param {HTMLElement} pageEl
+   * @param {HTMLCanvasElement} pageCanvas
+   * @returns {Array<{x0:number,y0:number,x1:number,y1:number}>}
+   */
+  function wmWatermarkRegions(pageEl, pageCanvas) {
+    const textLayer = pageEl.querySelector('.textLayer');
+    if (!textLayer) return [];
+    const keys = [...wmState.strings].filter(Boolean);
+    if (!keys.length) return [];
+    const pageRect = pageEl.getBoundingClientRect();
+    if (!pageRect.width || !pageRect.height) return [];
+    const kx = pageCanvas.width / pageRect.width;
+    const ky = pageCanvas.height / pageRect.height;
+    const regions = [];
+    textLayer.querySelectorAll('span').forEach(function (sp) {
+      const text = WM.normalizeString(sp.textContent);
+      if (!text) return;
+      const hit = keys.some(function (k) { return text === k || text.indexOf(k) !== -1; });
+      if (!hit) return;
+      const r = sp.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      regions.push({
+        x0: Math.max(0, Math.round((r.left - pageRect.left) * kx)),
+        y0: Math.max(0, Math.round((r.top - pageRect.top) * ky)),
+        x1: Math.min(pageCanvas.width, Math.round((r.right - pageRect.left) * kx)),
+        y1: Math.min(pageCanvas.height, Math.round((r.bottom - pageRect.top) * ky))
+      });
+    });
+    return regions;
+  }
+
+  /**
+   * 在遮罩层上把水印区域内的"浅色 + 中性色"像素刷白。页面 canvas 不受影响。
+   *
+   * 阈值取 110：实测两类水印分别是 alpha 0.2 的黑字（渲染成 luma 204）与实心浅灰
+   * #85878b（luma 135）；正文/线条是 0–60，抗锯齿过渡带在 60–110，取 110 两边都安全。
+   *
+   * @param {number} pageNumber
+   * @returns {number} 被刷白的像素数
+   */
+  function wmApplyOverlay(pageNumber) {
+    if (!wmEnabled() || !wmState.docHasWatermark) return 0;
+    const pageEl = document.querySelector('.page[data-page-number="' + pageNumber + '"]');
+    if (!pageEl) return 0;
+    const pageCanvas = pageEl.querySelector('canvas:not(.ai-wm-overlay)');
+    if (!pageCanvas || !pageCanvas.width || !pageCanvas.height) return 0;
+    const regions = wmWatermarkRegions(pageEl, pageCanvas);
+    const overlay = wmEnsureOverlay(pageEl, pageCanvas);
+    const ctx = overlay.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return 0;
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+    if (!regions.length) return 0;
     try {
-      ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(pageCanvas, 0, 0);
+      const img = ctx.getImageData(0, 0, overlay.width, overlay.height);
+      const d = img.data;
+      const W = overlay.width;
+      let changed = 0;
+      regions.forEach(function (r) {
+        for (let y = r.y0; y < r.y1; y++) {
+          for (let x = r.x0; x < r.x1; x++) {
+            const i = (y * W + x) * 4;
+            const mx = Math.max(d[i], d[i + 1], d[i + 2]);
+            const mn = Math.min(d[i], d[i + 1], d[i + 2]);
+            if (mx < 110) continue;                       // 深色正文/线条：保留
+            if (mx - mn > 40) continue;                   // 彩色（商标/图片）：保留
+            if (d[i] === 255 && d[i + 1] === 255 && d[i + 2] === 255) continue;
+            d[i] = 255; d[i + 1] = 255; d[i + 2] = 255;
+            changed++;
+          }
+        }
+      });
+      if (!changed) {
+        ctx.clearRect(0, 0, overlay.width, overlay.height);
+        return 0;
+      }
+      ctx.putImageData(img, 0, 0);
+      wmState.maskedPages++;
+      wmState.maskedPixels += changed;
+      return changed;
     } catch (e) {
+      wmState.errors.push('overlay:' + pageNumber + ' ' + ((e && e.message) || e));
       return 0;
     }
-    if (!ctx) return 0;
-    let imageData;
-    try {
-      imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    } catch (e) {
-      return 0; // 跨域污染画布等：静默跳过，不影响阅读
-    }
-    const d = imageData.data;
-    let changed = 0;
-    for (let i = 0; i < d.length; i += 4) {
-      const r = d[i], g = d[i + 1], b = d[i + 2];
-      const max = Math.max(r, g, b);
-      const min = Math.min(r, g, b);
-      if (max < WATERMARK_LUMA_THRESHOLD) continue;         // 深色正文/线条：保留
-      if (max - min > WATERMARK_MAX_CHROMA) continue;       // 彩色（图片/Logo）：保留
-      d[i] = 255; d[i + 1] = 255; d[i + 2] = 255;
-      changed++;
-    }
-    if (changed) ctx.putImageData(imageData, 0, 0);
-    return changed;
   }
 
-  function applyWatermarkFilterToPage(pageNumber) {
-    if (!window.__pdfRemoveWatermark) return;
-    const page = document.querySelector('.page[data-page-number="' + pageNumber + '"]');
-    const canvas = page && page.querySelector('canvas');
-    if (!canvas) return;
-    const changed = removeWatermarkFromCanvas(canvas);
-    if (changed) console.info('[PDF viewer] watermark pixels cleared:', changed);
-  }
+  // ==================== 文本层剔除（幽灵选区方块 / 复制带水印字） ====================
 
-  function hookWatermarkFilter() {
-    const app = window.PDFViewerApplication;
-    if (!app || !app.eventBus) return false;
-    app.eventBus.on('pagerendered', function (evt) {
-      if (!window.__pdfRemoveWatermark) return;
-      // 渲染完成后再处理，避免被后续重绘覆盖
-      setTimeout(function () {
-        applyWatermarkFilterToPage(evt.pageNumber);
-      }, 0);
-    });
-    // 已经在屏幕上的页（开关后刷新时首屏可能已渲染完）
-    if (window.__pdfRemoveWatermark) {
-      document.querySelectorAll('.page[data-page-number] canvas').forEach(function (_, idx) {
-        applyWatermarkFilterToPage(idx + 1);
+  /**
+   * 文本层剔除：命中水印特征的文字不再生成 span。
+   */
+  function wmInstallTextFilter() {
+    const proto = wmPageProto.value;
+    if (!proto || proto.__wmTextPatched) return;
+    const origGetText = proto.__wmOrigGetText || proto.getTextContent;
+    proto.getTextContent = function (opts) {
+      const promise = origGetText.call(this, opts);
+      if (!wmEnabled()) return promise;
+      return promise.then(function (content) {
+        if (!content || !Array.isArray(content.items)) return content;
+        let dropped = 0;
+        const items = content.items.filter(function (it) {
+          if (!it || !it.str) return true;
+          const key = WM.normalizeString(it.str);
+          const learned = key && wmState.strings.has(key);
+          const geometric = WM.isWatermarkTextItem(it, wmState.bodyMedian);
+          if (!learned && !(wmState.docHasWatermark && geometric)) return true;
+          dropped++;
+          return false;
+        });
+        wmState.textItemsDropped += dropped;
+        return Object.assign({}, content, { items: items });
       });
+    };
+    proto.__wmTextPatched = true;
+  }
+
+  /**
+   * 已经渲染好的文本层补刀：把命中水印字符串的 span 隐藏。
+   * 必要性：pdf.js 在页面首次绘制时就把 textLayer 建好了，之后再改 getTextContent 不会重建。
+   * @param {number} pageNumber
+   */
+  function wmScrubTextLayer(pageNumber) {
+    if (!wmEnabled() || !wmState.docHasWatermark) return;
+    const pageEl = document.querySelector('.page[data-page-number="' + pageNumber + '"]');
+    if (!pageEl) return;
+    const keys = [...wmState.strings].filter(Boolean);
+    if (!keys.length) return;
+    let hidden = 0;
+    pageEl.querySelectorAll('.textLayer span').forEach(function (sp) {
+      const key = WM.normalizeString(sp.textContent);
+      if (!key) return;
+      const hit = keys.some(function (k) { return key === k || key.indexOf(k) !== -1; });
+      if (!hit) return;
+      // 用 visibility 而不是 display：保留几何信息，遮罩层还要用它算水印区域
+      if (sp.style.visibility !== 'hidden') {
+        sp.style.visibility = 'hidden';
+        hidden++;
+      }
+    });
+    if (hidden) wmState.textItemsDropped += hidden;
+  }
+
+  // ==================== 文档级识别 ====================
+
+  /**
+   * 读 optionalContent 配置里"名字像水印"的图层（只作为证据，绝不改可见性 ——
+   * 实测这份文档的页眉就在那个图层里，关掉图层会连红色商标一起消失）。
+   * @param {Object} app
+   * @returns {Promise<Array<{id: string, name: string}>>}
+   */
+  async function wmReadLayers(app) {
+    try {
+      const cfg = await app.pdfViewer.optionalContentConfigPromise;
+      return cfg ? WM.findWatermarkLayers(cfg) : [];
+    } catch (e) {
+      wmState.errors.push('ocg: ' + ((e && e.message) || e));
+      return [];
     }
+  }
+
+  /**
+   * 扫描样张页，学习水印字符串与正文中位字号。
+   * @param {Object} app
+   */
+  async function wmLearnFromDocument(app) {
+    const doc = app.pdfDocument;
+    if (!doc) return;
+    const total = doc.numPages || 1;
+    const picks = [];
+    const sampleCount = Math.min(4, total);
+    for (let i = 0; i < sampleCount; i++) {
+      picks.push(1 + Math.floor((total - 1) * (i / Math.max(1, sampleCount))));
+    }
+    const pages = [];
+    for (const n of picks) {
+      try {
+        const page = await doc.getPage(n);
+        const proto = wmPageProto.value || Object.getPrototypeOf(page);
+        const content = await (proto.__wmOrigGetText || proto.getTextContent).call(page, { disableCombineTextItems: false });
+        pages.push({ items: content.items || [] });
+      } catch (e) {
+        wmState.errors.push('learn:' + n + ' ' + ((e && e.message) || e));
+      }
+    }
+    wmState.pagesScanned = pages.length;
+    if (!pages.length) return;
+    const learned = WM.learnWatermarkStrings(pages);
+    wmState.strings = learned.strings;
+    wmState.bodyMedian = WM.bodyMedianSize(pages[0].items);
+    wmState.docHasWatermark = learned.strings.size > 0 || wmState.layers.length > 0;
+    if (wmState.docHasWatermark) wmInstallTextFilter();
+  }
+
+  // ==================== 流水线装配 ====================
+
+  /**
+   * 装上水印流水线（PDFViewerApplication 就绪后调用）。
+   * @returns {boolean} 是否已就绪
+   */
+  function installWatermarkPipeline() {
+    const app = window.PDFViewerApplication;
+    if (!app || !app.eventBus || !WM) return false;
+    if (app.__wmPipeline) return true;
+    app.__wmPipeline = true;
+    wmState.enabled = wmEnabled();
+
+    /** 拿 PDFPageProxy 原型（pdf.js 没有导出该类，只能从实例取） */
+    async function primePrototype() {
+      if (wmPageProto.value || !app.pdfDocument) return;
+      try {
+        const page = await app.pdfDocument.getPage(1);
+        const proto = Object.getPrototypeOf(page);
+        if (!proto.__wmOrigGetText) {
+          Object.defineProperty(proto, '__wmOrigGetText', { value: proto.getTextContent, configurable: true });
+        }
+        wmPageProto.value = proto;
+        wmInstallTextFilter();
+      } catch (e) {
+        wmState.errors.push('proto: ' + ((e && e.message) || e));
+      }
+    }
+
+    app.eventBus.on('documentloaded', async function () {
+      if (wmDebug().indexOf('nohandler') !== -1) return;
+      wmState.enabled = wmEnabled();
+      if (!wmEnabled()) return;
+      await primePrototype();
+      wmState.layers = await wmReadLayers(app);
+      await wmLearnFromDocument(app);
+      if (!wmState.docHasWatermark) return;
+      // 已经渲染过的页补一次：文本层补刀 + 遮罩
+      document.querySelectorAll('.page[data-page-number]').forEach(function (el) {
+        const n = Number(el.dataset.pageNumber);
+        wmScrubTextLayer(n);
+        wmApplyOverlay(n);
+      });
+      wmReport();
+    });
+
+    app.eventBus.on('pagerendered', function (evt) {
+      if (!wmEnabled()) return;
+      wmScrubTextLayer(evt.pageNumber);
+      wmApplyOverlay(evt.pageNumber);
+    });
+
+    app.eventBus.on('textlayerrendered', function (evt) {
+      if (!wmEnabled()) return;
+      wmScrubTextLayer(evt.pageNumber);
+      wmApplyOverlay(evt.pageNumber);
+    });
+
+    window.__watermarkStats = function () {
+      return {
+        enabled: wmEnabled(),
+        docHasWatermark: wmState.docHasWatermark,
+        watermarkStrings: [...wmState.strings],
+        layers: wmState.layers,
+        pagesScanned: wmState.pagesScanned,
+        textItemsDropped: wmState.textItemsDropped,
+        maskedPages: wmState.maskedPages,
+        maskedPixels: wmState.maskedPixels,
+        errors: wmState.errors
+      };
+    };
     return true;
   }
+
+  /** 处理结果反馈：让用户/排查者一眼看出“到底生效没有” */
+  function wmReport() {
+    if (!wmState.docHasWatermark) return;
+    let msg;
+    if (wmState.strings.size) {
+      msg = '已隐藏水印：' + wmState.strings.size + ' 组文字（' + wmState.maskedPages + ' 页）';
+    } else if (wmState.layers.length) {
+      msg = '已隐藏水印图层：' + wmState.layers.map(function (g) { return g.name; }).join('、');
+    } else {
+      return;
+    }
+    try {
+      if (window.Toast && typeof window.Toast.show === 'function') window.Toast.show(msg, 'info');
+    } catch (e) {}
+    console.info('[PDF viewer] watermark:', msg, window.__watermarkStats());
+  }
+
 
   // ==================== 高分辨率区域渲染（供图片/OCR 截图使用） ====================
   //
@@ -137,9 +429,25 @@
       background: 'rgb(255,255,255)'
     }).promise;
 
-    if (window.__pdfRemoveWatermark) {
-      try { removeWatermarkFromCanvas(canvas); } catch (e) {}
+    // 水印：这张图是我们自己的临时 canvas，直接在上面洗掉“浅色 + 中性色”像素即可
+    // （不会影响页面渲染）；OCR 输入反而更干净。
+    if (wmEnabled() && wmState.docHasWatermark) {
+      try {
+        const img = ctx.getImageData(0, 0, width, height);
+        const px = img.data;
+        for (let i = 0; i < px.length; i += 4) {
+          const mx = Math.max(px[i], px[i + 1], px[i + 2]);
+          const mn = Math.min(px[i], px[i + 1], px[i + 2]);
+          if (mx < 110) continue;
+          if (mx - mn > 40) continue;
+          px[i] = 255; px[i + 1] = 255; px[i + 2] = 255;
+        }
+        ctx.putImageData(img, 0, 0);
+      } catch (e) {
+        wmState.errors.push('hires:' + ((e && e.message) || e));
+      }
     }
+
     return { ok: true, dataUrl: canvas.toDataURL('image/jpeg', 0.92), width: width, height: height, factor: factor };
   }
 
@@ -161,9 +469,9 @@
     document.dispatchEvent(new Event(HIRES_EVENT_OUT));
   });
 
-  // PDFViewerApplication 就绪时间不定：轮询到 hook 装上为止（最多 ~10s）
+  // PDFViewerApplication 就绪时间不定：轮询到流水线装上为止（最多 ~10s）
   (function waitForViewer(tries) {
-    if (hookWatermarkFilter()) return;
+    if (installWatermarkPipeline()) return;
     if (tries <= 0) return;
     setTimeout(function () { waitForViewer(tries - 1); }, 200);
   })(50);
