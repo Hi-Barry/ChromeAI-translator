@@ -10785,7 +10785,10 @@ class CanvasGraphics {
           continue;
         }
       }
-      if (!operationsFilter || operationsFilter(i)) {
+      // 本项目补丁（对齐上游 mozilla/pdf.js PR #21868）：把算子列表本身一并传给过滤器。
+      // 否则过滤器只拿到下标，而 getOperatorList() 的结果与 render 内部使用的列表并不相同
+      // （intent/annotationMode 不同，见上游 issue #20399），按下标过滤会错位。
+      if (!operationsFilter || operationsFilter(i, operatorList)) {
         fnId = fnArray[i];
         fnArgs = argsArray[i] ?? null;
         if (fnId !== OPS.dependency) {

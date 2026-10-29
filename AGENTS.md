@@ -1,6 +1,6 @@
 # 仓库指南
 
-> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.7.0（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
+> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.8.0（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
 
 ---
 

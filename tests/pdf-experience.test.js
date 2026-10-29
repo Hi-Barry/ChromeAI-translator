@@ -79,15 +79,35 @@ test('PDF：高分辨率截图走主世界桥（不再受当前画布分辨率�
   assert.match(viewer, /HIRES_MAX_DIM/, '必须有长边上限，避免巨型图');
 });
 
-test('去水印：实现为渲染后像素过滤，且只在开关打开时生效', () => {
+test('去水印：按图层/算子结构删除，且只在开关打开时生效', () => {
   const src = read('pdf-viewer-init.js');
-  assert.match(src, /function removeWatermarkFromCanvas/, '缺少像素过滤实现');
-  assert.match(src, /pagerendered/, '必须在页面渲染完成后处理');
-  assert.match(src, /WATERMARK_LUMA_THRESHOLD/, '阈值必须是可读常量');
+  // L1 图层优先：水印在可选内容图层里时一个像素都不碰
+  assert.match(src, /findWatermarkLayers/, '必须走 OCG 图层识别');
+  assert.match(src, /setVisibility\(/, '必须调用官方 setVisibility');
+  assert.match(src, /dispatch\('optionalcontentconfig'/, '必须走官方刷新通道');
+  // L2 算子过滤：命中水印的 showText 直接不画
+  assert.match(src, /operationsFilter/, '必须用 pdf.js 官方算子过滤器');
+  assert.match(src, /opWatermarkIndices/, '必须用算子走查判定水印');
+  // 文本层同步剔除（否则仍有幽灵选区方块 + 复制带水印字）
+  assert.match(src, /getTextContent/, '必须过滤文本层');
   assert.match(src, /window\.__pdfRemoveWatermark/, '必须受去水印开关控制');
-  // 过滤只允许动"浅色 + 中性色"像素，避免抹掉正文/彩色图片
-  assert.match(src, /max - min > WATERMARK_MAX_CHROMA/, '必须保留彩色像素');
-  assert.match(src, /max < WATERMARK_LUMA_THRESHOLD\) continue/, '必须保留深色像素');
+  // 旧实现是"整页刷浅色像素"，实测会抹掉页眉（暗像素 9904→6161），必须已删除
+  assert.doesNotMatch(src, /WATERMARK_LUMA_THRESHOLD/, '不得回到整页亮度阈值刷白');
+  assert.doesNotMatch(src, /removeWatermarkFromCanvas/, '不得回到整页像素刷白');
+});
+
+test('去水印：vendored pdf.js 打了 operationsFilter 双参数补丁（对齐上游 #21868）', () => {
+  const pdf = read('vendor/pdfjs/build/pdf.mjs');
+  assert.match(pdf, /operationsFilter\(i, operatorList\)/,
+    '过滤器必须能拿到算子列表，否则下标与 getOperatorList() 错位（上游 issue #20399）');
+});
+
+test('去水印：watermark.js 在 pdf-viewer.html 中先于 pdf-viewer-init.js 加载', () => {
+  const html = read('pdf-viewer.html');
+  const wm = html.indexOf('watermark.js');
+  const init = html.indexOf('pdf-viewer-init.js');
+  assert.ok(wm > 0, '必须加载 watermark.js');
+  assert.ok(wm < init, 'watermark.js 必须先于 pdf-viewer-init.js 加载');
 });
 
 test('本地模式在扩展页面给出准确提示（不再让用户"打开一个网页"）', () => {
