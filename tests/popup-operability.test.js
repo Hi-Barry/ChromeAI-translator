@@ -21,24 +21,6 @@ function ruleBody(css, selector) {
   return css.slice(start, close);
 }
 
-/** 读取某类按钮在 header 块中声明的 right 偏移（px）——跳过只声明尺寸的分组选择器块 */
-function headerRightOffset(css, cls) {
-  const selector = '.ai-translator-popup .translator-header .' + cls;
-  let from = 0;
-  while (true) {
-    const start = css.indexOf(selector, from);
-    if (start < 0) break;
-    const open = css.indexOf('{', start);
-    const close = css.indexOf('}', open);
-    const body = css.slice(open, close);
-    const m = body.match(/right:\s*(\d+)px/);
-    if (m) return Number(m[1]);
-    from = start + selector.length;
-  }
-  assert.fail(`${cls} 缺少声明 right 偏移的 header 规则`);
-  return -1;
-}
-
 test('弹窗必须提供关闭按钮与对话框语义', () => {
   const src = readSource('content.js');
   assert.match(src, /translator-close-btn/, '弹窗必须包含关闭按钮');
@@ -71,16 +53,17 @@ test('缩放手柄命中厚度不小于 8px（可点得到）', () => {
   });
 });
 
-test('三个工具按钮由同一处声明位置，且右偏移互不相同（不重叠）', () => {
-  const css = readSource('translator-popup.css');
-  const offsets = ['translator-pin-btn', 'translator-copy-btn', 'translator-close-btn']
-    .map((cls) => headerRightOffset(css, cls));
-  assert.strictEqual(new Set(offsets).size, 3, `三个按钮的 right 偏移必须互不相同: ${offsets.join(', ')}`);
-
-  ['translator-pin-btn', 'translator-copy-btn', 'translator-close-btn'].forEach((cls) => {
-    const base = ruleBody(css, `.ai-translator-popup .${cls} {`);
-    assert.ok(!/position:\s*absolute/.test(base), `${cls} 的位置应只在 header 块声明`);
+test('三个工具按钮走 flex 文档流，不用绝对定位（天然不重叠）', () => {
+  const src = readSource('content.js');
+  ['id="translator-pin-btn"', 'id="translator-copy-btn"', 'id="translator-close-btn"'].forEach((needle) => {
+    assert.ok(src.includes(needle), `弹窗缺少 ${needle}`);
   });
+  // 旧布局曾用绝对 right 偏移摆放三按钮，偏移算错就会互相叠压；
+  // 软糖主题改为 flex 文档流（关闭在顶栏、固定/复制在底部胶囊区），从机制上杜绝重叠
+  const css = readSource('translator-popup.css');
+  const offenders = css.match(/\.translator-(?:pin|copy|close)-btn[^{]*\{[^}]*position:\s*absolute/g) || [];
+  assert.deepStrictEqual(offenders, [], '工具按钮不得使用绝对定位');
+  assert.match(css, /\.ai-translator-popup \.translator-acts\s*\{[^}]*display:\s*flex/, '底部操作区必须是 flex 布局');
 });
 
 test('焦点只在需要时抢入弹窗（避免抢走页面输入框焦点）', () => {

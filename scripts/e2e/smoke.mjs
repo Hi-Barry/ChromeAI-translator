@@ -246,12 +246,24 @@ async function main() {
 
   } finally {
     try {
+      // 先走 CDP 优雅关闭：浏览器主进程会脱离启动器，kill()/按树杀都摸不到它
+      await Promise.race([cdp?.send('Browser.close'), sleep(800)]);
+    } catch {
+      /* 已关闭 */
+    }
+    try {
       cdp?.close();
     } catch {
       /* 已关闭 */
     }
     try {
-      chromeProc.kill();
+      if (process.platform === 'win32') {
+        // 兜底：Windows 上 kill() 只结束启动器进程——按树强杀残余
+        spawn('taskkill', ['/PID', String(chromeProc.pid), '/T', '/F'], { stdio: 'ignore' });
+        await sleep(300);
+      } else {
+        chromeProc.kill();
+      }
     } catch {
       /* 已退出 */
     }

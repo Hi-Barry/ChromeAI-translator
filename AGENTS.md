@@ -282,11 +282,11 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | `sidepanel.js` | 侧边栏：双视图切换、翻译调用、localStorage 历史（上限可配，按天分组） |
 | `sidepanel.html` | 侧边栏 UI：主视图（输入+结果）+ 历史视图 |
 | `sidepanel.css` | 侧边栏样式（`sp-*` 前缀，CSS 变量体系） |
-| `options.js` | 设置页：配置 CRUD、语言包检测、API 测试、UI 绑定 |
-| `options.html` | 设置页 HTML：两列卡片布局，5 个配置分区 |
-| `options.css` | 设置页样式：极简风格，CSS 变量体系 |
-| `translator-popup.css` | 弹窗样式：极简圆角、Flex、8 边/角 resize handle |
-| `page-translate.css` | 区块翻译样式：FAB、高亮框、翻译块 |
+| `options.js` | 设置页：配置 CRUD、语言包检测、API 测试、UI 绑定、胶囊标签页切换 |
+| `options.html` | 设置页 HTML：胶囊标签页（引擎/文本/图片/界面/快捷键），软糖大卡片布局 |
+| `options.css` | 设置页样式：软糖主题，CSS 变量体系 |
+| `translator-popup.css` | 弹窗样式：软糖主题（聊天气泡 + 胶囊按钮）、Flex、8 边/角 resize handle |
+| `page-translate.css` | 区块翻译样式：软糖 FAB 圆球 + 托盘菜单、高亮框、翻译块 |
 | `pdf-viewer.html` | PDF.js 完整 Viewer UI（修改自官方 viewer.html） |
 | `pdf-viewer-init.js` | 初始化：拦截 `?file=`、配置 Worker/路径、加载 PDF、权限检查、去水印（识别 + 遮罩层） |
 | `watermark.js` | 水印识别纯逻辑：图层名匹配、斜角/字号/跨页重复度判定、算子走查、像素安全校验 |

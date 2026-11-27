@@ -1,26 +1,33 @@
 /**
- * Translator Popup Styles - 极简圆角矩形
+ * Translator Popup Styles — 软糖主题（Candy）
+ *
+ * 奶油底、糖果色、大圆角，弹窗像一小段聊天：
+ *   顶部拖动条 + 语言标签 → 右上「原文气泡」→ 左下带小头像的「译文气泡」→ 胶囊操作按钮。
+ * 结构与行为的契约不变：
+ *   - 挂 documentElement、z-index 2147483647、flex 列布局、.translated-text 独立滚动
+ *   - .translated-text / .translator-src 内的文字可选中，其余区域按下即拖动
+ *   - content.js 只改 inline 字体大小；正文颜色统一由这里管（含深色主题）
  */
 
-/* 弹窗容器 — 仅一个圆角矩形 */
+/* 弹窗容器 — 奶油色圆角卡片，边框颜色/宽度由用户设置 inline 覆盖 */
 .ai-translator-popup {
   position: fixed;
   top: 12px;
   right: 12px;
-  width: 280px;
+  width: 372px;
   max-width: 90vw;
   background: #ffffff;
-  border: 2px solid #1a365d; /* 默认边框：很细的圆角矩形，颜色与文字一致 */
-  border-radius: 10px;
-  box-shadow: 0 2px 16px rgba(0, 0, 0, 0.15);
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  border: 2px solid #FFE3D3;
+  border-radius: 24px;
+  box-shadow: 0 22px 48px -16px rgba(255, 138, 61, 0.45), 0 4px 12px rgba(43, 45, 66, 0.06);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
   font-size: 14px;
   line-height: 1.6;
-  color: #333333;
+  color: #2B2D42;
   z-index: 2147483647 !important;
   overflow: hidden;
   animation: translator-fade-in 0.2s ease-out;
-  /* flex 布局：让 .translated-text 占据剩余空间，内容超出时独立滚动 */
+  /* flex 布局：.translator-body 占据剩余空间，内容超出时独立滚动 */
   display: flex;
   flex-direction: column;
   /* 限制弹窗最大高度，防止内容过多撑满视口（与 JS 缩放上限一致） */
@@ -32,50 +39,151 @@
   to   { opacity: 1; transform: scale(1); }
 }
 
-/* 复制按钮 */
-.ai-translator-popup .translator-copy-btn {
-  width: 26px;
+/* ==================== 顶部拖动条（软糖提手） ==================== */
+.ai-translator-popup .translator-header {
+  flex: none;
+  padding: 8px 14px 0;
+  cursor: move;
+  display: flex;
+  justify-content: center;
+}
+
+.ai-translator-popup .translator-drag-indicator {
+  width: 40px;
+  height: 5px;
+  border-radius: 999px;
+  background: #F1E9E2;
+  transition: background 0.15s;
+}
+
+.ai-translator-popup .translator-header:hover .translator-drag-indicator {
+  background: #FFD0B5;
+}
+
+/* ==================== 语言标签 + 关闭 ==================== */
+.ai-translator-popup .translator-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px 10px;
+}
+
+.ai-translator-popup .translator-langchip {
+  display: inline-flex;
+  align-items: center;
   height: 26px;
-  border: none;
-  border-radius: 6px;
-  background: rgba(0, 0, 0, 0.06);
-  color: #555;
-  font-size: 13px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  background: #FFF0E6;
+  color: #D9621A;
+  user-select: none;
+}
+
+.ai-translator-popup .translator-close-btn {
+  width: 30px;
+  height: 30px;
+  margin-left: auto;
+  border: 0;
+  border-radius: 50%;
+  padding: 0;
   cursor: pointer;
+  background: #F7F3EF;
+  color: #8D99AE;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: background 0.15s, transform 0.15s;
-  z-index: 1;
-  padding: 0;
-  line-height: 1;
+  transition: background 0.15s, color 0.15s, transform 0.15s;
 }
 
-.ai-translator-popup .translator-copy-btn:hover {
-  background: rgba(0, 0, 0, 0.12);
+.ai-translator-popup .translator-close-btn:hover {
+  background: #FFE3EC;
+  color: #FF5D8F;
 }
 
-.ai-translator-popup .translator-copy-btn:active {
+.ai-translator-popup .translator-close-btn:active {
   transform: scale(0.9);
 }
 
-.ai-translator-popup .translator-copy-btn.copied {
-  background: #d4edda;
-  color: #155724;
-}
-
-/* 翻译结果 */
-.ai-translator-popup .translated-text {
-  padding: 36px 16px 12px;
-  font-size: 14px;
-  line-height: 1.7;
-  color: #1a365d;
-  word-wrap: break-word;
-  overflow-y: auto;
-  cursor: text;
-  /* flex:1 占据弹窗剩余空间；min-height:0 允许缩小到内容以下，使 overflow-y:auto 生效 */
+/* ==================== 聊天主体：原文气泡 + 译文气泡 ==================== */
+.ai-translator-popup .translator-body {
   flex: 1;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 14px;
+}
+
+/* 原文气泡（右对齐，靠上；两行截断由 content.js 按宽度截好，这里不 clamp） */
+.ai-translator-popup .translator-src {
+  flex: none;
+  margin-left: 36px;
+  padding: 8px 14px;
+  border-radius: 18px;
+  border-bottom-right-radius: 6px;
+  background: #F7F3EF;
+  color: #6B7280;
+  font-size: 12.5px;
+  line-height: 1.55;
+  cursor: text;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.ai-translator-popup .translator-src[hidden] {
+  display: none !important;
+}
+
+.ai-translator-popup .translator-row-out {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 8px;
+}
+
+/* 译文小头像（贴底） */
+.ai-translator-popup .translator-avatar {
+  flex: none;
+  align-self: flex-end;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
+  background: linear-gradient(135deg, #FF8A3D, #FF5D8F);
+  box-shadow: 0 6px 12px -4px rgba(255, 138, 61, 0.8);
+  user-select: none;
+}
+
+/* 翻译结果（译文气泡；fixed 高度时在此独立滚动，滚轮接管逻辑依赖它） */
+.ai-translator-popup .translated-text {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 10px 14px;
+  border-radius: 18px;
+  border-bottom-left-radius: 6px;
+  background: #FFF4EC;
+  color: #2B2D42;
+  font-size: 15px;
+  line-height: 1.7;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  overflow-y: auto;
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
   /* font-size 由 content.js 通过 inline style 动态设置 */
 }
 
@@ -87,30 +195,63 @@
 }
 
 .ai-translator-popup .translated-text code {
-  background: rgba(102, 126, 234, 0.1);
+  background: rgba(255, 138, 61, 0.12);
   padding: 1px 4px;
-  border-radius: 3px;
+  border-radius: 4px;
   font-family: 'SF Mono', 'Fira Code', 'Consolas', monospace;
   font-size: 12px;
 }
 
-/* 加载状态 */
+/* ==================== 加载态：三颗弹跳软糖 ==================== */
+.ai-translator-popup .translator-dots {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  margin-right: 8px;
+  vertical-align: middle;
+}
+
+.ai-translator-popup .translator-dots i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #FF8A3D;
+  animation: translator-dot-bounce 1.2s ease-in-out infinite;
+}
+
+.ai-translator-popup .translator-dots i:nth-child(2) {
+  background: #FF5D8F;
+  animation-delay: 0.15s;
+}
+
+.ai-translator-popup .translator-dots i:nth-child(3) {
+  background: #FFB86B;
+  animation-delay: 0.3s;
+}
+
+@keyframes translator-dot-bounce {
+  0%, 60%, 100% { transform: translateY(0); }
+  30%           { transform: translateY(-6px); }
+}
+
 .ai-translator-popup .translator-loading {
-  font-size: 11px;
-  /* 原 #667eea 在白底仅 3.66:1，加深后 6.49:1 */
-  color: #4C51BF;
-  animation: translator-pulse 1.5s ease-in-out infinite;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #8D99AE;
 }
 
-@keyframes translator-pulse {
-  0%, 100% { opacity: 1; }
-  50%      { opacity: 0.5; }
-}
-
-/* 错误信息 */
+/* 错误信息（译文气泡内的粉色提示块） */
 .ai-translator-popup .translator-error {
-  color: #dc3545;
-  font-size: 12px;
+  display: block;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: #FFF0F4;
+  border: 2px solid #FFD6E2;
+  color: #D6336C;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.55;
+  word-break: break-word;
 }
 
 /* 滚动条 */
@@ -123,8 +264,84 @@
 }
 
 .ai-translator-popup ::-webkit-scrollbar-thumb {
-  background: #d0d0d0;
+  background: #EBD8CB;
   border-radius: 2px;
+}
+
+/* ==================== 底部胶囊操作 ==================== */
+.ai-translator-popup .translator-acts {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 14px 6px;
+}
+
+.ai-translator-popup .translator-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 2px solid #F1E9E2;
+  background: #fff;
+  color: #4A4E69;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s, background 0.15s, color 0.15s, box-shadow 0.15s, transform 0.15s;
+}
+
+.ai-translator-popup .translator-pill:hover {
+  border-color: #FFD0B5;
+  background: #FFF8F3;
+}
+
+.ai-translator-popup .translator-pill:active {
+  transform: scale(0.96);
+}
+
+.ai-translator-popup .translator-pill--fill {
+  border-color: transparent;
+  color: #fff;
+  background: linear-gradient(135deg, #FF8A3D, #FF5D8F);
+  box-shadow: 0 8px 18px -8px rgba(255, 93, 143, 0.9);
+}
+
+.ai-translator-popup .translator-pill--fill:hover {
+  border-color: transparent;
+  background: linear-gradient(135deg, #FF8A3D, #FF5D8F);
+  box-shadow: 0 10px 22px -8px rgba(255, 93, 143, 1);
+}
+
+/* 已复制：变绿收起阴影 */
+.ai-translator-popup .translator-pill.copied {
+  border-color: transparent;
+  color: #1F9D6B;
+  background: #EFFFF6;
+  box-shadow: none;
+}
+
+/* 已固定：变糖果渐变 */
+.ai-translator-popup .translator-pill.pinned {
+  border-color: transparent;
+  color: #fff;
+  background: linear-gradient(135deg, #FF8A3D, #FF5D8F);
+  box-shadow: 0 8px 18px -8px rgba(255, 93, 143, 0.9);
+}
+
+.ai-translator-popup .translator-pill svg {
+  flex: none;
+}
+
+/* 操作按钮共享焦点环 */
+.ai-translator-popup .translator-pill:focus-visible,
+.ai-translator-popup .translator-close-btn:focus-visible {
+  outline: 2px solid #FF8A3D;
+  outline-offset: 1px;
 }
 
 /* ==================== 8 边/角缩放 handle ==================== */
@@ -166,49 +383,51 @@
 .ai-translator-popup .translator-resize-handle[data-edge="se"]::after {
   content: '';
   position: absolute;
-  right: 3px;
-  bottom: 3px;
+  right: 4px;
+  bottom: 4px;
   width: 8px;
   height: 8px;
-  border-right: 2px solid rgba(26, 54, 93, 0.35);
-  border-bottom: 2px solid rgba(26, 54, 93, 0.35);
+  border-right: 2px solid rgba(217, 98, 26, 0.4);
+  border-bottom: 2px solid rgba(217, 98, 26, 0.4);
   border-bottom-right-radius: 3px;
   pointer-events: none;
 }
 
 .ai-translator-popup .translator-resize-handle:hover {
-  background: rgba(102, 126, 234, 0.22);
+  background: rgba(255, 138, 61, 0.18);
 }
 
 .ai-translator-popup .translator-resize-handle:hover::after {
-  border-color: rgba(74, 108, 247, 0.9);
+  border-color: rgba(255, 93, 143, 0.9);
 }
 
-/* ==================== 选择图标 ==================== */
+/* ==================== 划词后的小圆钮（软糖色） ==================== */
 .ai-translator-selection-icon {
   position: fixed;
   width: 32px;
   height: 32px;
-  background: #ffffff;
-  border: 1.5px solid #667eea;
+  background: linear-gradient(135deg, #FF8A3D, #FF5D8F);
+  border: 2px solid #fff;
   border-radius: 50%;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  box-shadow: 0 8px 20px -6px rgba(255, 93, 143, 0.85);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1;
   cursor: pointer;
   z-index: 2147483647 !important;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 16px;
-  line-height: 1;
-  transition: transform 0.15s ease, box-shadow 0.15s ease;
-  animation: ai-translator-icon-pop 0.2s ease-out;
   user-select: none;
   pointer-events: auto;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+  animation: ai-translator-icon-pop 0.2s ease-out;
 }
 
 .ai-translator-selection-icon:hover {
   transform: scale(1.15);
-  box-shadow: 0 4px 14px rgba(102, 126, 234, 0.35);
+  box-shadow: 0 10px 24px -6px rgba(255, 93, 143, 1);
 }
 
 .ai-translator-selection-icon:active {
@@ -226,201 +445,82 @@
   }
 }
 
-/* ==================== 顶部工具按钮（pin / copy / close） ==================== */
-.ai-translator-popup .translator-pin-btn {
-  width: 26px;
-  height: 26px;
-  border: none;
-  border-radius: 6px;
-  background: rgba(0, 0, 0, 0.06);
-  color: #555;
-  font-size: 13px;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: background 0.15s, transform 0.15s, opacity 0.15s ease;
-  z-index: 1;
-  padding: 0;
-  line-height: 1;
-  opacity: 0;
-}
-
-.ai-translator-popup:hover .translator-pin-btn {
-  opacity: 1;
-}
-
-.ai-translator-popup .translator-pin-btn:hover {
-  background: rgba(0, 0, 0, 0.12);
-}
-
-.ai-translator-popup .translator-pin-btn:active {
-  transform: scale(0.9);
-}
-
-.ai-translator-popup .translator-pin-btn.pinned {
-  background: #dce3f8;
-  color: #4a6cf7;
-  box-shadow: 0 0 0 1px rgba(74, 108, 247, 0.25);
-}
-
-/* ==================== 复制按钮 hover / 聚焦显示 ==================== */
-.ai-translator-popup .translator-copy-btn {
-  opacity: 0;
-  transition: background 0.15s, transform 0.15s, opacity 0.15s ease;
-}
-
-.ai-translator-popup:hover .translator-copy-btn,
-.ai-translator-popup .translator-copy-btn:focus-visible,
-.ai-translator-popup .translator-copy-btn:focus {
-  opacity: 1;
-}
-
-/* 键盘聚焦时 pin 同样可见（避免“焦点消失”） */
-.ai-translator-popup .translator-pin-btn:focus-visible,
-.ai-translator-popup .translator-pin-btn:focus {
-  opacity: 1;
-}
-
-/* ==================== 关闭按钮（常态可见） ==================== */
-.ai-translator-popup .translator-close-btn {
-  width: 26px;
-  height: 26px;
-  border: none;
-  border-radius: 6px;
-  background: rgba(0, 0, 0, 0.06);
-  color: #555;
-  font-size: 12px;
-  line-height: 1;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  z-index: 1;
-  opacity: 1;
-  transition: background 0.15s, transform 0.15s, color 0.15s;
-}
-
-.ai-translator-popup .translator-close-btn:hover {
-  background: rgba(229, 62, 62, 0.14);
-  color: #c53030;
-}
-
-.ai-translator-popup .translator-close-btn:active {
-  transform: scale(0.9);
-}
-
-/* 三个工具按钮共享焦点环 */
-.ai-translator-popup .translator-pin-btn:focus-visible,
-.ai-translator-popup .translator-copy-btn:focus-visible,
-.ai-translator-popup .translator-close-btn:focus-visible {
-  outline: 2px solid #4a6cf7;
-  outline-offset: 1px;
-}
-
-/* ==================== 顶部拖拽 header ==================== */
-.ai-translator-popup .translator-header {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 28px;
-  z-index: 2;
-  cursor: move;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  pointer-events: auto;
-}
-
-.ai-translator-popup .translator-drag-indicator {
-  width: 36px;
-  height: 4px;
-  border-radius: 2px;
-  background: rgba(0, 0, 0, 0.12);
-  transition: background 0.15s;
-}
-
-.ai-translator-popup .translator-header:hover .translator-drag-indicator {
-  background: rgba(0, 0, 0, 0.28);
-}
-
-/* 顶部三个控件的唯一位置来源：pin | copy | close（右对齐，互不重叠） */
-.ai-translator-popup .translator-header .translator-pin-btn,
-.ai-translator-popup .translator-header .translator-copy-btn,
-.ai-translator-popup .translator-header .translator-close-btn {
-  position: absolute;
-  top: 6px;
-  z-index: 3;
-  width: 26px;
-  height: 26px;
-}
-
-.ai-translator-popup .translator-header .translator-pin-btn {
-  right: 66px;
-}
-
-.ai-translator-popup .translator-header .translator-copy-btn {
-  right: 36px;
-}
-
-.ai-translator-popup .translator-header .translator-close-btn {
-  right: 6px;
-}
-
 /* ==================== 深色主题 ==================== */
-/* 注入到第三方页面，故继续用 !important 守住着色（也压过 content.js 设置的
-   inline border-color / text color：用户配置的深色边框与文字在深色底上不可读）。
-   弹窗底色 #1B2330，正文 #E8EDF5（13.43:1），边框 #667C9C（3.71:1）
+/* 注入到第三方页面，故继续用 !important 守住着色（压过用户配置的浅色边框：
+   深色底上奶油边框不可读）。弹窗底色 #1B2330，正文 #E8EDF5（13.43:1），边框 #667C9C（3.71:1）
    注意：不动 display:flex 与 z-index 契约。 */
 @media (prefers-color-scheme: dark) {
   .ai-translator-popup {
     background: #1B2330 !important;
     border-color: #667C9C !important;
     color: #E8EDF5 !important;
-    box-shadow: 0 2px 16px rgba(0, 0, 0, 0.55) !important;
+    box-shadow: 0 22px 48px -16px rgba(0, 0, 0, 0.6) !important;
     /* 仅作用于本元素：让滚动条等原生 UI 跟随深色 */
     color-scheme: dark;
   }
 
-  .ai-translator-popup .translated-text {
-    color: #E8EDF5 !important;
+  .ai-translator-popup .translator-langchip {
+    background: rgba(255, 138, 61, 0.16) !important;
+    color: #FFB86B !important;
   }
 
-  .ai-translator-popup .translated-text code {
-    background: rgba(165, 180, 252, 0.16) !important;
-    color: #E8EDF5 !important;
-  }
-
-  .ai-translator-popup .translator-copy-btn,
-  .ai-translator-popup .translator-pin-btn {
+  .ai-translator-popup .translator-close-btn {
     background: rgba(255, 255, 255, 0.10) !important;
     color: #CBD5E1 !important;
   }
 
-  .ai-translator-popup .translator-copy-btn:hover,
-  .ai-translator-popup .translator-pin-btn:hover {
-    background: rgba(255, 255, 255, 0.18) !important;
+  .ai-translator-popup .translator-close-btn:hover {
+    background: rgba(255, 93, 143, 0.28) !important;
+    color: #FFC2D4 !important;
   }
 
-  .ai-translator-popup .translator-copy-btn.copied {
-    background: #16321F !important;
-    color: #BBF7D0 !important;
+  .ai-translator-popup .translator-src {
+    background: rgba(255, 255, 255, 0.08) !important;
+    color: #AAB6C8 !important;
   }
 
-  .ai-translator-popup .translator-pin-btn.pinned {
-    background: #1E3A5F !important;
-    color: #BFDBFE !important;
-    box-shadow: 0 0 0 1px rgba(191, 219, 254, 0.35) !important;
+  .ai-translator-popup .translated-text {
+    color: #E8EDF5 !important;
+    background: #243040 !important;
+  }
+
+  .ai-translator-popup .translated-text code {
+    background: rgba(255, 138, 61, 0.22) !important;
+    color: #E8EDF5 !important;
   }
 
   .ai-translator-popup .translator-loading {
-    color: #A5B4FC !important;
+    color: #AAB6C8 !important;
   }
 
   .ai-translator-popup .translator-error {
-    color: #FCA5A5 !important;
+    background: #3A2027 !important;
+    border-color: #742A2A !important;
+    color: #FFB3C6 !important;
+  }
+
+  .ai-translator-popup .translator-pill {
+    background: rgba(255, 255, 255, 0.08) !important;
+    border-color: rgba(255, 255, 255, 0.14) !important;
+    color: #CBD5E1 !important;
+  }
+
+  .ai-translator-popup .translator-pill:hover {
+    background: rgba(255, 255, 255, 0.16) !important;
+    border-color: rgba(255, 177, 132, 0.4) !important;
+  }
+
+  .ai-translator-popup .translator-pill--fill,
+  .ai-translator-popup .translator-pill.pinned {
+    background: linear-gradient(135deg, #E8742E, #E84D7C) !important;
+    border-color: transparent !important;
+    color: #fff !important;
+  }
+
+  .ai-translator-popup .translator-pill.copied {
+    background: #16321F !important;
+    border-color: transparent !important;
+    color: #BBF7D0 !important;
   }
 
   .ai-translator-popup .translator-drag-indicator {
@@ -436,9 +536,9 @@
   }
 
   .ai-translator-selection-icon {
-    background: #1B2330 !important;
-    border-color: #A5B4FC !important;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55) !important;
+    background: linear-gradient(135deg, #E8742E, #E84D7C) !important;
+    border-color: #2A3442 !important;
+    box-shadow: 0 8px 20px -6px rgba(0, 0, 0, 0.6) !important;
   }
 }
 
@@ -446,9 +546,9 @@
 @media (prefers-reduced-motion: reduce) {
   .ai-translator-popup,
   .ai-translator-selection-icon,
-  .ai-translator-popup .translator-loading,
-  .ai-translator-popup .translator-copy-btn,
-  .ai-translator-popup .translator-pin-btn,
+  .ai-translator-popup .translator-dots i,
+  .ai-translator-popup .translator-pill,
+  .ai-translator-popup .translator-close-btn,
   .ai-translator-popup .translator-drag-indicator,
   .ai-translator-popup .translator-resize-handle {
     animation: none !important;
@@ -457,8 +557,8 @@
 
   .ai-translator-selection-icon:hover,
   .ai-translator-selection-icon:active,
-  .ai-translator-popup .translator-copy-btn:active,
-  .ai-translator-popup .translator-pin-btn:active {
+  .ai-translator-popup .translator-pill:active,
+  .ai-translator-popup .translator-close-btn:active {
     transform: none !important;
   }
 }

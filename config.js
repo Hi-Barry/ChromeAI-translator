@@ -52,12 +52,12 @@ const DEFAULT_CONFIG = {
   // ==================== UI 配置 ====================
   // 翻译弹窗字体大小（px）
   fontSize: 14,
-  // 翻译弹窗宽度（px）
-  popupWidth: 280,
+  // 翻译弹窗宽度（px）— 软糖主题（气泡布局）需要更宽的弹窗
+  popupWidth: 372,
   // 翻译弹窗高度（px）— 阶段2新增，0 = 自适应内容
   popupHeight: 0,
-  // 翻译弹窗边框颜色（默认与翻译文字颜色一致#1a365d）
-  popupBorderColor: '#1a365d',
+  // 翻译弹窗边框颜色（软糖主题默认奶油橙，与弹窗圆角边框一致）
+  popupBorderColor: '#FFE3D3',
   // 翻译弹窗边框宽度（px）
   popupBorderWidth: 2,
   // FAB 位置 {x,y}（px，相对视口左上）— null = 默认右下 24/24

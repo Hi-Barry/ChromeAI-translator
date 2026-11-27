@@ -17,8 +17,10 @@ function read(file) {
 test('弹窗正文颜色不再由边框颜色决定', () => {
   const src = read('content.js');
   assert.ok(!/style\.color\s*=\s*userConfig\.popupBorderColor/.test(src), '不得用边框色作为正文色');
-  assert.ok(!/setProperty\('color',\s*userConfig\.popupBorderColor\)/.test(src), '不得用边框色作为正文色');
-  assert.ok(/setProperty\('color',\s*'#1A202C'/.test(src), '正文必须使用固定高对比色');
+  // 软糖主题起正文色统一由 translator-popup.css 管理（含深色主题），content.js 不再写 inline color
+  assert.ok(!/setProperty\('color'/.test(src), '正文色不得通过 inline style 设置');
+  const css = read('translator-popup.css');
+  assert.match(css, /\.ai-translator-popup \.translated-text\s*\{[^}]*color:\s*#2B2D42/, '正文必须使用固定高对比色');
 });
 
 test('FAB 菜单由点击打开，且 Esc 可关闭', () => {

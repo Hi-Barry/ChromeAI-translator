@@ -116,7 +116,10 @@ if (window.translatorContentScriptLoaded) {
       userConfig.fontSize = Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, result.fontSize));
       userConfig.popupWidth = Math.max(MIN_POPUP_WIDTH, Math.min(MAX_POPUP_WIDTH, result.popupWidth));
       userConfig.popupHeight = result.popupHeight || 0;
-      userConfig.popupBorderColor = result.popupBorderColor || DEFAULT_CONFIG.popupBorderColor;
+      // 软糖主题迁移：v1.8 及以前的默认深蓝边框在新主题里太突兀，
+      // 没自定义过边框色的用户跟随新默认奶油色（改过其他颜色的用户不受影响）
+      if (result.popupBorderColor === '#1a365d') result.popupBorderColor = DEFAULT_CONFIG.popupBorderColor;
+      userConfig.popupBorderColor = result.popupBorderColor;
       userConfig.popupBorderWidth = result.popupBorderWidth || DEFAULT_CONFIG.popupBorderWidth;
       userConfig.popupPos = local.popupPos || null;
       // 同步翻译模式相关字段，使 currentEffectiveMode() 实时反映用户设置
@@ -141,9 +144,12 @@ if (window.translatorContentScriptLoaded) {
       if (textEl) {
         textEl.style.fontSize = userConfig.fontSize + 'px';
         textEl.style.lineHeight = '1.7';
-        textEl.style.setProperty('color', '#1A202C', 'important'); // 正文色与边框色解耦
+        // 正文色不再走 inline style：软糖主题的正文色/深色主题切换统一由
+        // translator-popup.css 管理（此前 inline important 会压过深色主题规则）
       }
     }
+    // 弹窗外的语言标签跟随设置变化（弹窗不存在时也要更新，下次打开直接正确）
+    updateLangChip();
   }
 
   // 监听 storage 变化（用户在设置页修改后实时生效）
@@ -163,6 +169,9 @@ if (window.translatorContentScriptLoaded) {
       }
       if (changes.popupBorderWidth) {
         userConfig.popupBorderWidth = changes.popupBorderWidth.newValue;
+      }
+      if (changes.targetLanguage) {
+        userConfig.targetLanguage = changes.targetLanguage.newValue || DEFAULT_CONFIG.targetLanguage;
       }
       if (changes.translationMode) {
         userConfig.translationMode = changes.translationMode.newValue || DEFAULT_CONFIG.translationMode;
@@ -195,8 +204,8 @@ if (window.translatorContentScriptLoaded) {
     if (!popup) return;
     // 点到 resize handle 由 handle 自己处理
     if (e.target.classList.contains('translator-resize-handle')) return;
-    // 点到译文文本区域允许选择文本，不触发拖动
-    if (e.target.closest('.translated-text')) return;
+    // 点到译文/原文文本区域允许选择文本，不触发拖动
+    if (e.target.closest('.translated-text, .translator-src')) return;
     if (e.button !== 0) return;
 
     const rect = popup.getBoundingClientRect();
@@ -404,7 +413,10 @@ if (window.translatorContentScriptLoaded) {
 
     const icon = document.createElement('div');
     icon.className = 'ai-translator-selection-icon';
-    icon.textContent = '📖';
+    icon.textContent = '译';
+    icon.setAttribute('title', '翻译这段');
+    icon.setAttribute('role', 'button');
+    icon.setAttribute('aria-label', '翻译选中的文字');
 
     // 检测 fixed 定位是否可靠（PDF.js viewer 的 transform 会破坏 fixed）
     const fixedReliable = isFixedPositionReliable();
@@ -532,7 +544,14 @@ if (window.translatorContentScriptLoaded) {
 
     const textEl = popup.querySelector('.translated-text');
     if (textEl) {
-      textEl.textContent = '正在翻译...';
+      textEl.innerHTML = popupLoadingHTML();
+    }
+
+    // 同步刷新原文气泡（新选区的内容）
+    const srcEl = popup.querySelector('.translator-src');
+    if (srcEl) {
+      srcEl.hidden = false;
+      srcEl.textContent = truncateForSrcBubble(text, userConfig.popupWidth);
     }
 
     startLoadingWatchdog();
@@ -606,6 +625,66 @@ if (window.translatorContentScriptLoaded) {
     popupReturnFocusEl = null;
   }
 
+  // ==================== 弹窗内联图标 / 文案（软糖主题） ====================
+  // 图标用内联 SVG（此前是 emoji，Windows/macOS 渲染差异大）；按钮文案由 JS 切换
+  const POPUP_ICONS = {
+    close: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+    copy: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="3"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>',
+    check: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
+    pin: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l1 7 3 3H5l3-3z"/></svg>'
+  };
+
+  // 目标语言代码 → 展示名（与设置页下拉一致的九种语言）
+  const LANG_NAMES = {
+    'zh-CN': '简体中文', 'zh-TW': '繁體中文', 'en': 'English', 'ja': '日本語',
+    'ko': '한국어', 'fr': 'Français', 'de': 'Deutsch', 'es': 'Español', 'ru': 'Русский'
+  };
+
+  /**
+   * 更新语言标签文字。
+   * @param {ParentNode} [root] - 传弹窗元素时查它内部（弹窗尚未挂进 DOM 时 getElementById 查不到）
+   */
+  function updateLangChip(root) {
+    const chip = root
+      ? root.querySelector('#translator-langchip')
+      : document.getElementById('translator-langchip');
+    if (chip) {
+      const name = LANG_NAMES[userConfig.targetLanguage] || userConfig.targetLanguage;
+      chip.textContent = '→ ' + name;
+    }
+  }
+
+  /**
+   * 加载态内容：三颗弹跳软糖 + 文字。
+   * 用 innerHTML 而非 textContent 写入（textContent 会把点点元素一并抹掉）；
+   * 文字部分保持「正在翻译...」原样——8 秒耗时提示依赖 textContent 判断，不受影响。
+   */
+  function popupLoadingHTML(label) {
+    return '<span class="translator-dots"><i></i><i></i><i></i></span>' +
+      '<span class="translator-loading">' + (label || '正在翻译...') + '</span>';
+  }
+
+  /**
+   * 原文气泡的截断：最多两行，按可视宽度估算（CJK/全角 = 2 个半角单位）。
+   * 不用 -webkit-line-clamp——实测本机 Chromium 会把第 3 行的残影画进气泡。
+   * @param {string} text - 原始选中文本
+   * @param {number} popupWidth - 弹窗宽度（px），气泡内宽随它变化
+   */
+  function truncateForSrcBubble(text, popupWidth) {
+    var clean = String(text).replace(/\s+/g, ' ').trim();
+    // 气泡内宽 = 弹窗宽 - 弹窗左右 padding 28 - 气泡 margin-left 36 - 气泡左右 padding 28 - 边框 4
+    var innerWidth = Math.max(80, popupWidth - 96);
+    // 半角字符平均按 6.5px 估（12.5px 字号），偏保守只会截早不会截漏
+    var unitsPerLine = Math.max(12, Math.floor(innerWidth / 6.5));
+    var maxUnits = unitsPerLine * 2 - 2; // 两行，末尾留省略号
+    var units = 0;
+    for (var i = 0; i < clean.length; i++) {
+      units += clean.charCodeAt(i) > 0x2E7F ? 2 : 1;
+      if (units > maxUnits) return clean.slice(0, i) + '…';
+    }
+    return clean;
+  }
+
   // ==================== 弹窗创建与管理 ====================
   function createTranslatorPopup(originalText, options) {
     const shouldFocus = !!(options && options.focus);
@@ -629,16 +708,27 @@ if (window.translatorContentScriptLoaded) {
     }
 
     // 注意：不使用内联 style 属性（违反 chrome-extension:// 页面的 CSP style-src 'self'）
-    // 字体大小/颜色等动态样式通过 createTranslatorPopup 后的 setProperty 设置
+    // 字体大小等动态样式通过 createTranslatorPopup 后的 setProperty 设置
     popup.innerHTML = `
       ${handlesHtml}
-      <div class="translator-header">
-        <div class="translator-drag-indicator" title="拖动移动"></div>
-        <button class="translator-pin-btn" id="translator-pin-btn" title="固定弹窗" aria-label="固定弹窗" aria-pressed="false">📌</button>
-        <button class="translator-copy-btn" id="translator-copy-btn" title="复制翻译结果" aria-label="复制翻译结果">📋</button>
-        <button class="translator-close-btn" id="translator-close-btn" title="关闭（Esc）" aria-label="关闭翻译窗口">✕</button>
+      <div class="translator-header" title="按住拖动">
+        <span class="translator-drag-indicator"></span>
       </div>
-      <div class="translator-text translated-text" aria-live="polite" aria-atomic="true">正在翻译...</div>
+      <div class="translator-bar">
+        <span class="translator-langchip" id="translator-langchip"></span>
+        <button class="translator-close-btn" id="translator-close-btn" title="关闭（Esc）" aria-label="关闭翻译窗口">${POPUP_ICONS.close}</button>
+      </div>
+      <div class="translator-body">
+        <div class="translator-src" id="translator-src" hidden></div>
+        <div class="translator-row-out">
+          <span class="translator-avatar" aria-hidden="true">译</span>
+          <div class="translator-text translated-text" aria-live="polite" aria-atomic="true">${popupLoadingHTML()}</div>
+        </div>
+      </div>
+      <div class="translator-acts">
+        <button class="translator-pill translator-pill--fill" id="translator-copy-btn" title="复制翻译结果" aria-label="复制翻译结果">${POPUP_ICONS.copy}<span class="translator-pill-t">复制</span></button>
+        <button class="translator-pill" id="translator-pin-btn" title="固定弹窗" aria-label="固定弹窗" aria-pressed="false">${POPUP_ICONS.pin}<span class="translator-pill-t">固定</span></button>
+      </div>
     `;
 
     // 对话框语义：读屏软件识别为对话框，译文区 aria-live 播报更新
@@ -646,15 +736,26 @@ if (window.translatorContentScriptLoaded) {
     popup.setAttribute('aria-label', '翻译结果');
     popup.setAttribute('tabindex', '-1');
 
+    // 原文气泡：图片翻译等场景传入的是功能标签（🖼️ 开头），不当作原文展示
+    const srcEl = popup.querySelector('.translator-src');
+    if (srcEl) {
+      const isLabel = typeof originalText === 'string' && originalText.indexOf('🖼️') === 0;
+      if (originalText && !isLabel) {
+        srcEl.hidden = false;
+        srcEl.textContent = truncateForSrcBubble(originalText, userConfig.popupWidth);
+      } else {
+        srcEl.hidden = true;
+      }
+    }
+
     // 通过 setProperty 设置动态样式（CSP 允许 JS 设置的 inline style，禁止 HTML 属性中的 inline style）
     const textEl = popup.querySelector('.translated-text');
     if (textEl) {
       textEl.style.setProperty('font-size', userConfig.fontSize + 'px');
       textEl.style.setProperty('line-height', '1.7');
-      // 正文颜色与边框颜色解耦：边框色可自由取色，正文始终使用高对比语义色
-      // （暗色主题由 translator-popup.css 的 !important 覆盖）
-      textEl.style.setProperty('color', '#1A202C', 'important');
     }
+    // 语言标签：跟随设置里的目标语言（弹窗未挂进 DOM，须传 root）
+    updateLangChip(popup);
 
     // 挂到 documentElement（html）而非 body：
     // PDF.js 的 #outerContainer 完全覆盖 body 且有独立 stacking context，
@@ -751,53 +852,52 @@ if (window.translatorContentScriptLoaded) {
     // 弹窗本身 mousedown 启动拖动
     popup.addEventListener('mousedown', handlePopupMouseDown);
 
-    // 固定按钮
+    // 固定按钮（软糖胶囊：固定 ↔ 已固定）
     const pinBtn = popup.querySelector('#translator-pin-btn');
     if (pinBtn) {
       pinBtn.addEventListener('mousedown', e => e.stopPropagation());
-      pinBtn.setAttribute('aria-pressed', isPinned ? 'true' : 'false');
-      if (isPinned) {
-        pinBtn.classList.add('pinned');
-        pinBtn.title = '取消固定';
-        pinBtn.textContent = '📍';
-        pinBtn.setAttribute('aria-label', '取消固定');
-      }
+      const pinLabel = pinBtn.querySelector('.translator-pill-t');
+      const renderPin = function () {
+        pinBtn.classList.toggle('pinned', isPinned);
+        if (pinLabel) pinLabel.textContent = isPinned ? '已固定' : '固定';
+        pinBtn.title = isPinned ? '取消固定' : '固定弹窗';
+        pinBtn.setAttribute('aria-pressed', isPinned ? 'true' : 'false');
+        pinBtn.setAttribute('aria-label', pinBtn.title);
+      };
+      if (isPinned) renderPin();
       pinBtn.addEventListener('click', function (e) {
         e.stopPropagation();
         isPinned = !isPinned;
-        pinBtn.classList.toggle('pinned');
-        pinBtn.textContent = isPinned ? '📍' : '📌';
-        pinBtn.title = isPinned ? '取消固定' : '固定弹窗';
-        pinBtn.setAttribute('aria-pressed', isPinned ? 'true' : 'false');
-        pinBtn.setAttribute('aria-label', isPinned ? '取消固定' : '固定弹窗');
+        renderPin();
       });
     }
 
-    // 复制按钮
+    // 复制按钮（软糖胶囊：复制 → 已复制）
     const copyBtn = popup.querySelector('#translator-copy-btn');
     if (copyBtn) {
       copyBtn.addEventListener('mousedown', e => e.stopPropagation());
+      const copyLabel = copyBtn.querySelector('.translator-pill-t');
+      const flashCopied = function () {
+        copyBtn.classList.add('copied');
+        if (copyLabel) copyLabel.textContent = '已复制';
+      };
+      const resetCopy = function () {
+        copyBtn.classList.remove('copied');
+        if (copyLabel) copyLabel.textContent = '复制';
+      };
       copyBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         const textEl = popup.querySelector('.translated-text');
         if (textEl) {
           navigator.clipboard.writeText(textEl.textContent).then(() => {
-            copyBtn.textContent = '✓';
-            copyBtn.classList.add('copied');
-            setTimeout(() => {
-              copyBtn.textContent = '📋';
-              copyBtn.classList.remove('copied');
-            }, 1200);
+            flashCopied();
+            setTimeout(resetCopy, 1200);
           }).catch(() => {
             const text = textEl.textContent;
             const blob = new Blob([text], { type: 'text/plain' });
             navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]).then(() => {
-              copyBtn.textContent = '✓';
-              copyBtn.classList.add('copied');
-              setTimeout(() => {
-                copyBtn.textContent = '📋';
-                copyBtn.classList.remove('copied');
-              }, 1200);
+              flashCopied();
+              setTimeout(resetCopy, 1200);
             }).catch(() => {
               const range = document.createRange();
               range.selectNodeContents(textEl);
@@ -806,8 +906,8 @@ if (window.translatorContentScriptLoaded) {
               sel.addRange(range);
               document.execCommand('copy');
               sel.removeAllRanges();
-              copyBtn.textContent = '✓';
-              setTimeout(() => { copyBtn.textContent = '📋'; }, 1200);
+              flashCopied();
+              setTimeout(resetCopy, 1200);
             });
           });
         }
@@ -1130,7 +1230,7 @@ if (window.translatorContentScriptLoaded) {
       popup.style.setProperty('z-index', '2147483647', 'important');
       const textEl = popup.querySelector('.translated-text');
       if (textEl) {
-        textEl.innerHTML = '🖼️ 正在识别图片并翻译...';
+        textEl.innerHTML = popupLoadingHTML('🖼️ 正在识别图片并翻译...');
       }
       debugLog('[AI Translator] Loading popup shown immediately, isImageTranslating:', isImageTranslating);
     }

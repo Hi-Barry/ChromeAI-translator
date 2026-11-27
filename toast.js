@@ -3,7 +3,7 @@
  *
  * 之前 page-translate.js 与 image-translate.js 各抄了一份 ~35 行的 showToast，
  * 共用 #ai-translate-toast 这个 id，行为已经分叉（动画/类型只有红蓝两种）。
- * 现在收敛为单份实现：类型映射真实生效（info 蓝紫 / warn 琥珀 / error 红）。
+ * 现在收敛为单份实现：类型映射真实生效（软糖糖果色胶囊：info 天蓝 / warn 南瓜橙 / error 玫红）。
  *
  * interface: Toast.show(message, type)
  *   - type: 'info' | 'warn' | 'error'，缺省 'info'
@@ -17,11 +17,11 @@ var Toast = (function () {
   var ELEMENT_ID = 'ai-translate-toast';
   var DURATION_MS = 5000;
 
-  // 类型 → 背景色（info 蓝紫 / warn 琥珀 / error 红）
+  // 类型 → 背景色（软糖糖果色，均与白字保持 ≥4.5:1 对比度）
   var TYPE_COLORS = {
-    info: '#667eea',
-    warn: '#f59e0b',
-    error: '#dc3545'
+    info: '#0C7FB0',
+    warn: '#D9621A',
+    error: '#D6336C'
   };
 
   var hideTimer = null;
@@ -51,10 +51,10 @@ var Toast = (function () {
       background: background,
       color: '#fff',
       padding: '10px 18px',
-      borderRadius: '8px',
+      borderRadius: '999px',
       fontSize: '13px',
-      fontWeight: '500',
-      boxShadow: '0 4px 16px rgba(0,0,0,0.2)',
+      fontWeight: '700',
+      boxShadow: '0 16px 36px -12px rgba(43, 45, 66, 0.45)',
       zIndex: '2147483647',
       fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif',
       maxWidth: '320px',

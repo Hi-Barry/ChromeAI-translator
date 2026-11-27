@@ -378,7 +378,12 @@ function renderConfig(config) {
   const popupHeight = config.popupHeight !== undefined ? config.popupHeight : DEFAULT_CONFIG.popupHeight;
   applyValue(dom.popupHeight, popupHeight);
   applyText(dom.popupHeightValue, popupHeight + 'px');
-  const popupBorderColor = config.popupBorderColor || DEFAULT_CONFIG.popupBorderColor;
+  // 软糖主题迁移：v1.8 及以前的默认深蓝边框在新主题里太突兀（content.js 同步迁移），
+  // 没自定义过边框色的用户跟随新默认奶油色
+  const LEGACY_POPUP_BORDER = '#1a365d';
+  const popupBorderColor = (config.popupBorderColor && config.popupBorderColor !== LEGACY_POPUP_BORDER)
+    ? config.popupBorderColor
+    : DEFAULT_CONFIG.popupBorderColor;
   applyValue(dom.popupBorderColor, popupBorderColor);
   applyText(dom.popupBorderColorValue, String(popupBorderColor).toUpperCase());
   const popupBorderWidth = config.popupBorderWidth || DEFAULT_CONFIG.popupBorderWidth;
@@ -548,6 +553,27 @@ function setupApiKeyToggle() {
   });
 }
 
+// ==================== 8.5 软糖标签页 ====================
+
+// 胶囊标签页切换：pane 显隐由 .is-on 类驱动（CSS: .candy-pane{display:none}）
+function setupTabs() {
+  const tabs = document.querySelectorAll('.candy-tab');
+  const panes = document.querySelectorAll('.candy-pane');
+  if (!tabs.length || tabs.length !== panes.length) return;
+
+  tabs.forEach(tab => {
+    tab.addEventListener('click', () => {
+      const key = tab.dataset.tab;
+      tabs.forEach(t => {
+        const on = t === tab;
+        t.classList.toggle('is-on', on);
+        t.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      panes.forEach(p => p.classList.toggle('is-on', p.dataset.pane === key));
+    });
+  });
+}
+
 // ==================== 9. Event Binding ====================
 
 function bindEvents() {
@@ -620,6 +646,7 @@ function renderVersion() {
 function init() {
   renderVersion();
   renderImageModelOptions();
+  setupTabs();
   loadSettings();
   bindPresetUrls();
   bindRangePreviews();

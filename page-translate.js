@@ -1150,6 +1150,18 @@ var fabMenuHideTimer = null;
 
   // ==================== FAB ====================
 
+  // 软糖主题：菜单图标用内联 SVG（白色描边，坐在彩色渐变圆上），替代渲染差异大的 emoji
+  var FAB_MENU_ICONS = {
+    doc: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7z"/><path d="M14 2v5h5"/><path d="M9 13h6M9 17h6"/></svg>',
+    globe: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.5 2.6 3.8 5.7 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></svg>',
+    image: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M4 19l5.5-5.5 3 3L17 12l3 3"/></svg>',
+    revert: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>'
+  };
+
+  function fabMenuIcon(name) {
+    return FAB_MENU_ICONS[name] || '';
+  }
+
   /**
    * 鼠标悬停 FAB 时弹出小菜单，让用户选「文本选区翻译」或「图片选区翻译」
    * 菜单定位在 FAB 上方，鼠标移出 FAB/菜单后约 300ms 自动关闭
@@ -1166,7 +1178,7 @@ var fabMenuHideTimer = null;
     if (isPdfViewerPage()) {
       var pdfItem = document.createElement('div');
       pdfItem.className = 'ai-fab-menu-item';
-      pdfItem.innerHTML = '<span class="ai-fab-menu-icon">📄</span><span>翻译本页</span>';
+      pdfItem.innerHTML = '<span class="ai-fab-menu-icon">' + fabMenuIcon('doc') + '</span><span class="ai-fab-menu-label">翻译本页</span>';
       pdfItem.addEventListener('click', function (e) {
         e.stopPropagation();
         cancelFabMenuHide();
@@ -1177,7 +1189,7 @@ var fabMenuHideTimer = null;
 
       var pdfRevertItem = document.createElement('div');
       pdfRevertItem.className = 'ai-fab-menu-item';
-      pdfRevertItem.innerHTML = '<span class="ai-fab-menu-icon">↩️</span><span>还原 PDF 译文</span>';
+      pdfRevertItem.innerHTML = '<span class="ai-fab-menu-icon">' + fabMenuIcon('revert') + '</span><span class="ai-fab-menu-label">还原 PDF 译文</span>';
       pdfRevertItem.addEventListener('click', function (e) {
         e.stopPropagation();
         cancelFabMenuHide();
@@ -1192,7 +1204,7 @@ var fabMenuHideTimer = null;
     if (!isPdfViewerPage()) {
       var allItem = document.createElement('div');
       allItem.className = 'ai-fab-menu-item';
-      allItem.innerHTML = '<span class="ai-fab-menu-icon">📄</span><span>翻译整页</span>';
+      allItem.innerHTML = '<span class="ai-fab-menu-icon">' + fabMenuIcon('doc') + '</span><span class="ai-fab-menu-label">翻译整页</span>';
       allItem.addEventListener('click', function (e) {
         e.stopPropagation();
         cancelFabMenuHide();
@@ -1205,7 +1217,7 @@ var fabMenuHideTimer = null;
     // 两个选项
     var textItem = document.createElement('div');
     textItem.className = 'ai-fab-menu-item';
-    textItem.innerHTML = '<span class="ai-fab-menu-icon">🌐</span><span>文本选区翻译</span>';
+    textItem.innerHTML = '<span class="ai-fab-menu-icon">' + fabMenuIcon('globe') + '</span><span class="ai-fab-menu-label">文本选区翻译</span>';
     textItem.addEventListener('click', function (e) {
       e.stopPropagation();
       cancelFabMenuHide();
@@ -1215,7 +1227,7 @@ var fabMenuHideTimer = null;
 
     var imageItem = document.createElement('div');
     imageItem.className = 'ai-fab-menu-item';
-    imageItem.innerHTML = '<span class="ai-fab-menu-icon">🖼️</span><span>图片选区翻译</span>';
+    imageItem.innerHTML = '<span class="ai-fab-menu-icon">' + fabMenuIcon('image') + '</span><span class="ai-fab-menu-label">图片选区翻译</span>';
     imageItem.addEventListener('click', function (e) {
       e.stopPropagation();
       cancelFabMenuHide();
