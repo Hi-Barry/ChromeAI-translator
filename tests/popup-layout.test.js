@@ -33,3 +33,15 @@ test('弹窗样式表仍提供 flex 列 + 译文区内部滚动', () => {
   assert.match(css, /\.translated-text\s*\{[^}]*overflow-y:\s*auto/, '译文区必须可滚动');
   assert.match(css, /\.translated-text\s*\{[^}]*min-height:\s*0/, '译文区必须有 min-height:0 才能收缩滚动');
 });
+
+test('译文气泡通铺满宽：无「译」头像、无左侧留白列', () => {
+  // 用户要求去掉聊天气泡左侧的头像列（留白割裂），气泡改为全宽堆叠
+  const src = readSource('content.js');
+  assert.ok(!src.includes('translator-avatar'), '弹窗模板不得再渲染「译」头像');
+  const css = readSource('translator-popup.css');
+  assert.ok(!css.includes('translator-avatar'), '样式表不得残留头像规则（含玻璃/深色覆盖）');
+  const srcRule = css.indexOf('.ai-translator-popup .translator-src {');
+  assert.ok(srcRule >= 0, '缺少原文气泡规则');
+  const srcBody = css.slice(srcRule, css.indexOf('}', srcRule));
+  assert.ok(!/margin-left/.test(srcBody), '原文气泡不得再有左侧缩进');
+});

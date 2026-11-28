@@ -751,8 +751,9 @@ if (window.translatorContentScriptLoaded) {
    */
   function truncateForSrcBubble(text, popupWidth) {
     var clean = String(text).replace(/\s+/g, ' ').trim();
-    // 气泡内宽 = 弹窗宽 - 弹窗左右 padding 28 - 气泡 margin-left 36 - 气泡左右 padding 28 - 边框 4
-    var innerWidth = Math.max(80, popupWidth - 96);
+    // 气泡内宽 = 弹窗宽 - 弹窗左右 padding 28 - 气泡左右 padding 28 - 边框 4；
+    // 估算偏保守（-64 再留余量），宁早截不出第三行
+    var innerWidth = Math.max(80, popupWidth - 64);
     // 半角字符平均按 6.5px 估（12.5px 字号），偏保守只会截早不会截漏
     var unitsPerLine = Math.max(12, Math.floor(innerWidth / 6.5));
     var maxUnits = unitsPerLine * 2 - 2; // 两行，末尾留省略号
@@ -805,7 +806,6 @@ if (window.translatorContentScriptLoaded) {
       <div class="translator-body">
         <div class="translator-src" id="translator-src" hidden></div>
         <div class="translator-row-out">
-          <span class="translator-avatar" aria-hidden="true">译</span>
           <div class="translator-text translated-text" aria-live="polite" aria-atomic="true">${popupLoadingHTML()}</div>
         </div>
       </div>

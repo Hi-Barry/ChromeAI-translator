@@ -118,10 +118,9 @@
   padding: 0 14px;
 }
 
-/* 原文气泡（右对齐，靠上；两行截断由 content.js 按宽度截好，这里不 clamp） */
+/* 原文气泡（通铺满宽；两行截断由 content.js 按宽度截好，这里不 clamp） */
 .ai-translator-popup .translator-src {
   flex: none;
-  margin-left: 36px;
   padding: 8px 14px;
   border-radius: 18px;
   border-bottom-right-radius: 6px;
@@ -144,26 +143,6 @@
   flex: 1;
   min-height: 0;
   display: flex;
-  gap: 8px;
-}
-
-/* 译文小头像（贴底） */
-.ai-translator-popup .translator-avatar {
-  flex: none;
-  align-self: flex-end;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #fff;
-  font-size: 13px;
-  font-weight: 800;
-  line-height: 1;
-  background: linear-gradient(135deg, #FF8A3D, #FF5D8F);
-  box-shadow: 0 6px 12px -4px rgba(255, 138, 61, 0.8);
-  user-select: none;
 }
 
 /* 翻译结果（译文气泡；fixed 高度时在此独立滚动，滚轮接管逻辑依赖它） */
@@ -509,11 +488,6 @@
   background: rgba(99, 102, 241, 0.08);
   color: #5B5E7D;
   border-radius: 14px;
-}
-
-.ai-translator-popup[data-theme="glass"] .translator-avatar {
-  background: linear-gradient(135deg, #6366F1, #A855F7);
-  box-shadow: 0 6px 14px -4px rgba(99, 102, 241, 0.7);
 }
 
 .ai-translator-popup[data-theme="glass"] .translated-text {
