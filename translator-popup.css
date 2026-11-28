@@ -445,6 +445,175 @@
   }
 }
 
+/* ==================== 玻璃悬浮主题（data-theme="glass"） ==================== */
+/* 方案 A：磨砂玻璃 + 靛紫青渐变。只换肤不换结构——气泡/胶囊的布局契约与软糖主题一致。
+   注入第三方页面，玻璃属性同样用 !important 守住（backdrop-filter 会被宿主样式覆盖）。 */
+.ai-translator-popup[data-theme="glass"] {
+  background: rgba(255, 255, 255, 0.66) !important;
+  -webkit-backdrop-filter: blur(28px) saturate(180%) !important;
+  backdrop-filter: blur(28px) saturate(180%) !important;
+  border-color: rgba(255, 255, 255, 0.9) !important;
+  border-radius: 20px !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 24px 60px -18px rgba(49, 46, 129, 0.5),
+    0 2px 8px rgba(49, 46, 129, 0.08) !important;
+  color: #1e1b4b;
+  position: fixed;
+}
+
+/* 顶部渐变光条（错误态在下方单独覆盖为红色） */
+.ai-translator-popup[data-theme="glass"]::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 3px;
+  background: linear-gradient(90deg, #6366F1, #A855F7 55%, #22D3EE);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-drag-indicator {
+  background: rgba(99, 102, 241, 0.35);
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-header:hover .translator-drag-indicator {
+  background: rgba(99, 102, 241, 0.6);
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-langchip {
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(99, 102, 241, 0.2);
+  color: #4338CA;
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-close-btn {
+  background: transparent;
+  border-radius: 9px;
+  color: #4B4E6D;
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-close-btn:hover {
+  background: rgba(244, 63, 94, 0.15);
+  color: #E11D48;
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-src {
+  background: rgba(99, 102, 241, 0.08);
+  color: #5B5E7D;
+  border-radius: 14px;
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-avatar {
+  background: linear-gradient(135deg, #6366F1, #A855F7);
+  box-shadow: 0 6px 14px -4px rgba(99, 102, 241, 0.7);
+}
+
+.ai-translator-popup[data-theme="glass"] .translated-text {
+  background: rgba(255, 255, 255, 0.72);
+  color: #1e1b4b;
+  border: 1px solid rgba(99, 102, 241, 0.14);
+}
+
+.ai-translator-popup[data-theme="glass"] .translated-text code {
+  background: rgba(99, 102, 241, 0.12);
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-dots i {
+  background: #6366F1;
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-dots i:nth-child(2) {
+  background: #A855F7;
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-dots i:nth-child(3) {
+  background: #22D3EE;
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-loading {
+  color: #4338CA;
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-error {
+  background: rgba(244, 63, 94, 0.12);
+  border: 1.5px solid rgba(244, 63, 94, 0.35);
+  color: #9F1239;
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-pill {
+  border: 1px solid rgba(99, 102, 241, 0.28);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.88);
+  color: #4338CA;
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-pill:hover {
+  border-color: rgba(99, 102, 241, 0.45);
+  background: #fff;
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-pill--fill {
+  border-color: transparent;
+  color: #fff;
+  background: linear-gradient(135deg, #6366F1, #8B5CF6);
+  box-shadow: 0 10px 24px -10px rgba(99, 102, 241, 0.9);
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-pill--fill:hover {
+  border-color: transparent;
+  background: linear-gradient(135deg, #6366F1, #8B5CF6);
+  filter: brightness(1.06);
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-pill.copied {
+  border-color: transparent;
+  color: #15803D;
+  background: rgba(34, 197, 94, 0.18);
+  box-shadow: none;
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-pill.pinned {
+  border-color: transparent;
+  color: #fff;
+  background: linear-gradient(135deg, #6366F1, #8B5CF6);
+  box-shadow: 0 10px 24px -10px rgba(99, 102, 241, 0.9);
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-pill:focus-visible,
+.ai-translator-popup[data-theme="glass"] .translator-close-btn:focus-visible {
+  outline-color: #6366F1;
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-resize-handle:hover {
+  background: rgba(99, 102, 241, 0.2);
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-resize-handle[data-edge="se"]::after {
+  border-color: rgba(99, 102, 241, 0.55);
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-resize-handle:hover::after {
+  border-color: rgba(99, 102, 241, 0.95);
+}
+
+.ai-translator-popup[data-theme="glass"] ::-webkit-scrollbar-thumb {
+  background: #C7D2FE;
+}
+
+/* 错误态：顶部渐变光条变红 */
+.ai-translator-popup[data-theme="glass"].has-error::before {
+  background: linear-gradient(90deg, #F43F5E, #FB7185);
+}
+
+.ai-translator-selection-icon[data-theme="glass"] {
+  background: linear-gradient(135deg, #6366F1, #A855F7);
+  border-color: #fff;
+  box-shadow: 0 6px 18px -4px rgba(99, 102, 241, 0.7);
+}
+
 /* ==================== 深色主题 ==================== */
 /* 注入到第三方页面，故继续用 !important 守住着色（压过用户配置的浅色边框：
    深色底上奶油边框不可读）。弹窗底色 #1B2330，正文 #E8EDF5（13.43:1），边框 #667C9C（3.71:1）
@@ -560,5 +729,98 @@
   .ai-translator-popup .translator-pill:active,
   .ai-translator-popup .translator-close-btn:active {
     transform: none !important;
+  }
+}
+
+/* ==================== 深色 × 玻璃悬浮 ==================== */
+@media (prefers-color-scheme: dark) {
+  .ai-translator-popup[data-theme="glass"] {
+    background: rgba(17, 21, 38, 0.78) !important;
+    border-color: rgba(255, 255, 255, 0.14) !important;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.12),
+      0 24px 60px -18px rgba(0, 0, 0, 0.65) !important;
+    color: #E8EDF5;
+    color-scheme: dark;
+  }
+
+  .ai-translator-popup[data-theme="glass"] .translator-langchip {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(165, 180, 252, 0.25);
+    color: #A5B4FC;
+  }
+
+  .ai-translator-popup[data-theme="glass"] .translator-close-btn {
+    background: rgba(255, 255, 255, 0.08);
+    color: #CBD5E1;
+  }
+
+  .ai-translator-popup[data-theme="glass"] .translator-close-btn:hover {
+    background: rgba(244, 63, 94, 0.28);
+    color: #FDA4AF;
+  }
+
+  .ai-translator-popup[data-theme="glass"] .translator-src {
+    background: rgba(255, 255, 255, 0.06);
+    color: #AAB6C8;
+  }
+
+  .ai-translator-popup[data-theme="glass"] .translated-text {
+    background: rgba(255, 255, 255, 0.10);
+    border-color: rgba(165, 180, 252, 0.16);
+    color: #E8EDF5;
+  }
+
+  .ai-translator-popup[data-theme="glass"] .translated-text code {
+    background: rgba(165, 180, 252, 0.18);
+    color: #E8EDF5;
+  }
+
+  .ai-translator-popup[data-theme="glass"] .translator-loading {
+    color: #A5B4FC;
+  }
+
+  .ai-translator-popup[data-theme="glass"] .translator-error {
+    background: rgba(244, 63, 94, 0.18);
+    border-color: rgba(244, 63, 94, 0.4);
+    color: #FDA4AF;
+  }
+
+  .ai-translator-popup[data-theme="glass"] .translator-pill {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.16);
+    color: #CBD5E1;
+  }
+
+  .ai-translator-popup[data-theme="glass"] .translator-pill:hover {
+    background: rgba(255, 255, 255, 0.16);
+    border-color: rgba(165, 180, 252, 0.4);
+  }
+
+  .ai-translator-popup[data-theme="glass"] .translator-pill--fill,
+  .ai-translator-popup[data-theme="glass"] .translator-pill.pinned {
+    background: linear-gradient(135deg, #6366F1, #8B5CF6);
+    border-color: transparent;
+    color: #fff;
+  }
+
+  .ai-translator-popup[data-theme="glass"] .translator-pill.copied {
+    background: rgba(34, 197, 94, 0.2);
+    border-color: transparent;
+    color: #86EFAC;
+  }
+
+  .ai-translator-popup[data-theme="glass"] .translator-drag-indicator {
+    background: rgba(255, 255, 255, 0.25);
+  }
+
+  .ai-translator-popup[data-theme="glass"] ::-webkit-scrollbar-thumb {
+    background: rgba(165, 180, 252, 0.4);
+  }
+
+  .ai-translator-selection-icon[data-theme="glass"] {
+    background: linear-gradient(135deg, #6366F1, #A855F7) !important;
+    border-color: rgba(255, 255, 255, 0.35) !important;
+    box-shadow: 0 6px 18px -4px rgba(0, 0, 0, 0.55) !important;
   }
 }

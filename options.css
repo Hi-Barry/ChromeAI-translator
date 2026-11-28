@@ -1132,3 +1132,172 @@ kbd {
     scroll-behavior: auto !important;
   }
 }
+
+/* ===================================================================
+   玻璃悬浮主题（html[data-theme="glass"]）
+   磨砂玻璃卡 + 靛紫青渐变；布局与控件契约不变，仅换肤。
+   =================================================================== */
+html[data-theme="glass"] {
+  --bg: radial-gradient(60% 80% at 12% 6%, #C7D2FE 0, transparent 60%),
+       radial-gradient(50% 70% at 94% 10%, #BAE6FD 0, transparent 60%),
+       radial-gradient(55% 60% at 80% 104%, #FBCFE8 0, transparent 62%), #EEF2FF;
+  --surface: rgba(255, 255, 255, 0.62);
+  --surface-soft: rgba(255, 255, 255, 0.72);
+  --text: #1E1B4B;
+  --text-secondary: #5B5E7D;
+  --text-muted: #6B6E8C;
+  --border: rgba(99, 102, 241, 0.16);
+  --border-strong: rgba(99, 102, 241, 0.3);
+  --primary: #6366F1;
+  --primary-2: #A855F7;
+  --primary-grad: linear-gradient(135deg, #6366F1, #8B5CF6);
+  --primary-hover: #4F46E5;
+  --primary-light: rgba(99, 102, 241, 0.12);
+  --primary-ring: rgba(99, 102, 241, 0.15);
+  --success: #047857;
+  --success-light: rgba(34, 197, 94, 0.12);
+  --warning: #B45309;
+  --warning-light: rgba(245, 158, 11, 0.14);
+  --error: #BE123C;
+  --error-light: rgba(244, 63, 94, 0.12);
+  --radius: 20px;
+  --shadow: 0 18px 44px -20px rgba(49, 46, 129, 0.4);
+  --shadow-lg: 0 24px 60px -18px rgba(49, 46, 129, 0.5);
+}
+
+/* 大卡片 / 标签托盘磨砂 */
+html[data-theme="glass"] .candy-card,
+html[data-theme="glass"] .candy-tabs,
+html[data-theme="glass"] .lang-pack {
+  -webkit-backdrop-filter: blur(26px) saturate(170%);
+  backdrop-filter: blur(26px) saturate(170%);
+  border-color: rgba(255, 255, 255, 0.9);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), var(--shadow);
+}
+
+html[data-theme="glass"] .candy-top {
+  background: rgba(238, 242, 255, 0.82);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.9);
+}
+
+html[data-theme="glass"] .candy-logo {
+  background: var(--primary-grad);
+  box-shadow: 0 6px 14px -4px rgba(99, 102, 241, 0.7);
+}
+
+html[data-theme="glass"] .candy-tab.is-on {
+  background: var(--primary-grad);
+  box-shadow: 0 6px 14px -6px rgba(99, 102, 241, 0.9);
+}
+
+html[data-theme="glass"] .btn-primary {
+  background: var(--primary-grad);
+  box-shadow: 0 10px 24px -10px rgba(99, 102, 241, 0.9);
+}
+
+html[data-theme="glass"] .btn-primary:hover {
+  background: var(--primary-grad);
+  filter: brightness(1.06);
+  box-shadow: 0 12px 28px -10px rgba(99, 102, 241, 1);
+}
+
+html[data-theme="glass"] .mode-card:has(input:checked) {
+  border-color: #6366F1;
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 12px 28px -14px rgba(99, 102, 241, 0.7);
+}
+
+html[data-theme="glass"] .mode-card:has(input:checked) .mode-card__icon {
+  background: var(--primary-grad);
+  box-shadow: 0 0 0 6px var(--primary-light);
+}
+
+html[data-theme="glass"] .mode-card:has(input:checked) .mode-card__check {
+  background: var(--primary-grad);
+}
+
+html[data-theme="glass"] .mode-indicator {
+  color: #4338CA;
+  background: rgba(255, 255, 255, 0.75);
+  border: 1px solid rgba(99, 102, 241, 0.2);
+}
+
+html[data-theme="glass"] .mode-indicator[data-mode="remote"]::before {
+  background: #6366F1;
+}
+
+html[data-theme="glass"] .preset-btn {
+  color: #4338CA;
+  background: rgba(255, 255, 255, 0.7);
+  border: 1px solid rgba(99, 102, 241, 0.22);
+}
+
+html[data-theme="glass"] .preset-btn:hover {
+  color: #fff;
+  background: var(--primary-grad);
+}
+
+html[data-theme="glass"] .checkbox-label input[type="checkbox"] {
+  accent-color: #8B5CF6;
+}
+
+html[data-theme="glass"] .range-wrap input[type="range"]::-webkit-slider-thumb {
+  border-color: #6366F1;
+}
+
+html[data-theme="glass"] .hint a {
+  color: #4338CA;
+}
+
+html[data-theme="glass"] .toast-info {
+  color: #4338CA;
+  background: rgba(255, 255, 255, 0.85);
+  border-color: rgba(99, 102, 241, 0.3);
+}
+
+html[data-theme="glass"] .toast-success {
+  background: rgba(34, 197, 94, 0.14);
+}
+
+html[data-theme="glass"] .toast-error {
+  background: rgba(244, 63, 94, 0.14);
+}
+
+@media (prefers-color-scheme: dark) {
+  html[data-theme="glass"] {
+    --bg: radial-gradient(60% 80% at 12% 6%, #313868 0, transparent 60%),
+         radial-gradient(50% 70% at 94% 10%, #164E63 0, transparent 60%),
+         radial-gradient(55% 60% at 80% 104%, #4A1D3F 0, transparent 62%), #0F1220;
+    --surface: rgba(23, 28, 44, 0.82);
+    --surface-soft: rgba(30, 36, 56, 0.82);
+    --text: #E6E9F8;
+    --text-secondary: #A5AAC8;
+    --text-muted: #7F85A8;
+    --border: rgba(165, 180, 252, 0.16);
+    --border-strong: rgba(165, 180, 252, 0.3);
+    --primary-light: rgba(99, 102, 241, 0.18);
+    --success-light: rgba(34, 197, 94, 0.14);
+    --warning-light: rgba(245, 158, 11, 0.16);
+    --error-light: rgba(244, 63, 94, 0.16);
+    --shadow: 0 18px 44px -20px rgba(0, 0, 0, 0.7);
+    --shadow-lg: 0 24px 60px -18px rgba(0, 0, 0, 0.75);
+  }
+
+  html[data-theme="glass"] .candy-top {
+    background: rgba(15, 18, 32, 0.82);
+    border-bottom-color: rgba(255, 255, 255, 0.08);
+  }
+
+  html[data-theme="glass"] .preset-btn {
+    color: #A5B4FC;
+    background: rgba(99, 102, 241, 0.14);
+    border-color: rgba(165, 180, 252, 0.25);
+  }
+
+  html[data-theme="glass"] .toast-info {
+    color: #A5B4FC;
+    background: rgba(99, 102, 241, 0.14);
+  }
+}

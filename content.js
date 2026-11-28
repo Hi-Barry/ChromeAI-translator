@@ -29,6 +29,7 @@ if (window.translatorContentScriptLoaded) {
   // 用户偏好配置（从 chrome.storage.sync 加载）
   // 包含 apiKey/translationMode 以便实时计算 effectiveMode，避免缓存键过期污染
   let userConfig = {
+    uiTheme: DEFAULT_CONFIG.uiTheme,
     fontSize: DEFAULT_CONFIG.fontSize,
     popupWidth: DEFAULT_CONFIG.popupWidth,
     popupHeight: DEFAULT_CONFIG.popupHeight,
@@ -102,6 +103,7 @@ if (window.translatorContentScriptLoaded) {
   async function loadUIConfig() {
     try {
       const result = await chrome.storage.sync.get({
+        uiTheme: DEFAULT_CONFIG.uiTheme,
         fontSize: DEFAULT_CONFIG.fontSize,
         popupWidth: DEFAULT_CONFIG.popupWidth,
         popupHeight: DEFAULT_CONFIG.popupHeight,
@@ -120,6 +122,8 @@ if (window.translatorContentScriptLoaded) {
       // 没自定义过边框色的用户跟随新默认奶油色（改过其他颜色的用户不受影响）
       if (result.popupBorderColor === '#1a365d') result.popupBorderColor = DEFAULT_CONFIG.popupBorderColor;
       userConfig.popupBorderColor = result.popupBorderColor;
+      // UI 主题（'candy' | 'glass'），脏值归一化避免注入怪主题
+      userConfig.uiTheme = result.uiTheme === 'glass' ? 'glass' : 'candy';
       userConfig.popupBorderWidth = result.popupBorderWidth || DEFAULT_CONFIG.popupBorderWidth;
       userConfig.popupPos = local.popupPos || null;
       // 同步翻译模式相关字段，使 currentEffectiveMode() 实时反映用户设置
@@ -138,7 +142,13 @@ if (window.translatorContentScriptLoaded) {
     const popup = document.getElementById('ai-translator-popup');
     if (popup) {
       popup.style.width = userConfig.popupWidth + 'px';
-      popup.style.borderColor = userConfig.popupBorderColor;
+      // 边框颜色只在软糖主题生效：玻璃主题的白色描边是主题设计的一部分，
+      // 不被用户配置的糖果色边框盖掉（边框宽窄两个主题都生效）
+      if (userConfig.uiTheme === 'glass') {
+        popup.style.removeProperty('border-color');
+      } else {
+        popup.style.borderColor = userConfig.popupBorderColor;
+      }
       popup.style.borderWidth = userConfig.popupBorderWidth + 'px';
       const textEl = popup.querySelector('.translated-text');
       if (textEl) {
@@ -150,6 +160,15 @@ if (window.translatorContentScriptLoaded) {
     }
     // 弹窗外的语言标签跟随设置变化（弹窗不存在时也要更新，下次打开直接正确）
     updateLangChip();
+  }
+
+  /**
+   * 把主题应用到已存在的弹窗/划词圆钮上（设置页切主题时不用重开弹窗）
+   */
+  function applyPopupTheme() {
+    const popup = document.getElementById('ai-translator-popup');
+    if (popup) popup.setAttribute('data-theme', userConfig.uiTheme);
+    if (selectionIcon) selectionIcon.setAttribute('data-theme', userConfig.uiTheme);
   }
 
   // 监听 storage 变化（用户在设置页修改后实时生效）
@@ -172,6 +191,10 @@ if (window.translatorContentScriptLoaded) {
       }
       if (changes.targetLanguage) {
         userConfig.targetLanguage = changes.targetLanguage.newValue || DEFAULT_CONFIG.targetLanguage;
+      }
+      if (changes.uiTheme) {
+        userConfig.uiTheme = changes.uiTheme.newValue === 'glass' ? 'glass' : 'candy';
+        applyPopupTheme();
       }
       if (changes.translationMode) {
         userConfig.translationMode = changes.translationMode.newValue || DEFAULT_CONFIG.translationMode;
@@ -414,6 +437,7 @@ if (window.translatorContentScriptLoaded) {
     const icon = document.createElement('div');
     icon.className = 'ai-translator-selection-icon';
     icon.textContent = '译';
+    icon.setAttribute('data-theme', userConfig.uiTheme);
     icon.setAttribute('title', '翻译这段');
     icon.setAttribute('role', 'button');
     icon.setAttribute('aria-label', '翻译选中的文字');
@@ -510,6 +534,9 @@ if (window.translatorContentScriptLoaded) {
   // ==================== 弹窗固定 + 原地更新 ====================
   function reusePopupForNewTranslation(text) {
     selectedText = text;
+    // 新翻译开始：清掉上一轮的错误标记（玻璃主题顶部红条）
+    const existingPopup = document.getElementById('ai-translator-popup');
+    if (existingPopup) existingPopup.classList.remove('has-error');
     // 新选区立即推进代际：旧请求（无论成功或失败）都不能再改写弹窗
     const token = popupGeneration.begin();
 
@@ -697,7 +724,12 @@ if (window.translatorContentScriptLoaded) {
     if (userConfig.popupHeight && userConfig.popupHeight > 0) {
       popup.style.height = userConfig.popupHeight + 'px';
     }
-    popup.style.borderColor = userConfig.popupBorderColor;
+    // 边框颜色跟随主题：玻璃主题用主题白描边（同 applyPopupStyles 的注释）
+    if (userConfig.uiTheme === 'glass') {
+      popup.style.removeProperty('border-color');
+    } else {
+      popup.style.borderColor = userConfig.popupBorderColor;
+    }
     popup.style.borderWidth = userConfig.popupBorderWidth + 'px';
 
     // 8 个 resize handle
@@ -735,6 +767,8 @@ if (window.translatorContentScriptLoaded) {
     popup.setAttribute('role', 'dialog');
     popup.setAttribute('aria-label', '翻译结果');
     popup.setAttribute('tabindex', '-1');
+    // 主题皮肤（translator-popup.css 按 [data-theme="glass"] 覆盖软糖默认）
+    popup.setAttribute('data-theme', userConfig.uiTheme);
 
     // 原文气泡：图片翻译等场景传入的是功能标签（🖼️ 开头），不当作原文展示
     const srcEl = popup.querySelector('.translator-src');
@@ -1003,6 +1037,7 @@ if (window.translatorContentScriptLoaded) {
     const popup = document.getElementById('ai-translator-popup');
     if (!popup) return;
 
+    popup.classList.remove('has-error');
     const translatedTextEl = popup.querySelector('.translated-text');
     if (translatedTextEl) {
       translatedTextEl.innerHTML = safeFormatText(translation);
@@ -1019,6 +1054,8 @@ if (window.translatorContentScriptLoaded) {
     const popup = document.getElementById('ai-translator-popup');
     if (!popup) return;
 
+    // 玻璃主题的顶部光条随错误变红（软糖主题无此元素，类名不影响）
+    popup.classList.add('has-error');
     const translatedTextEl = popup.querySelector('.translated-text');
     if (translatedTextEl) {
       translatedTextEl.innerHTML = `<span class="translator-error">❌ ${safeFormatText(error.message)}</span>`;

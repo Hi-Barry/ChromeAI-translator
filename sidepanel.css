@@ -459,3 +459,95 @@ body {
     scroll-behavior: auto !important;
   }
 }
+
+/* =================================================================
+   玻璃悬浮主题（html[data-theme="glass"]）
+   渐变底 + 磨砂玻璃卡片 + 靛紫渐变主按钮。
+   ================================================================= */
+html[data-theme="glass"] {
+  --bg: linear-gradient(160deg, #EEF2FF 0%, #FDF2F8 60%, #ECFEFF 100%);
+  --surface: rgba(255, 255, 255, 0.62);
+  --surface-soft: rgba(255, 255, 255, 0.72);
+  --primary: #4338CA;
+  --primary-grad: linear-gradient(135deg, #6366F1, #8B5CF6);
+  --primary-2: #A855F7;
+  --text: #1E1B4B;
+  --text-secondary: #5B5E7D;
+  --text-muted: #6B6E8C;
+  --border: rgba(99, 102, 241, 0.16);
+  --border-strong: rgba(99, 102, 241, 0.3);
+  --border-strong: rgba(99, 102, 241, 0.3);
+  --error: #BE123C;
+  --error-light: rgba(244, 63, 94, 0.12);
+  --success: #047857;
+  --radius: 18px;
+}
+
+html[data-theme="glass"] .sp-input-area,
+html[data-theme="glass"] .sp-result-area,
+html[data-theme="glass"] .sp-history-item {
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
+  backdrop-filter: blur(22px) saturate(170%);
+  border-color: rgba(255, 255, 255, 0.9);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 14px 34px -18px rgba(49, 46, 129, 0.4);
+}
+
+html[data-theme="glass"] .sp-btn-primary {
+  background: var(--primary-grad);
+  border-color: transparent;
+  box-shadow: 0 10px 24px -10px rgba(99, 102, 241, 0.9);
+}
+
+html[data-theme="glass"] .sp-btn-primary:hover {
+  background: var(--primary-grad);
+  filter: brightness(1.06);
+}
+
+html[data-theme="glass"] .sp-link-btn {
+  color: #4338CA;
+}
+
+html[data-theme="glass"] .sp-engine {
+  background: rgba(255, 255, 255, 0.75);
+  border: 1px solid rgba(99, 102, 241, 0.2);
+}
+
+html[data-theme="glass"] .sp-engine[data-mode="remote"] {
+  --engine-fg: #4338CA;
+}
+
+html[data-theme="glass"] .sp-error {
+  background: rgba(244, 63, 94, 0.12);
+  border: 2px solid rgba(244, 63, 94, 0.3);
+  color: var(--error);
+}
+
+@media (prefers-color-scheme: dark) {
+  html[data-theme="glass"] {
+    --bg: linear-gradient(160deg, #171B2C 0%, #1F1730 60%, #10222B 100%);
+    --surface: rgba(23, 28, 44, 0.82);
+    --surface-soft: rgba(30, 36, 56, 0.82);
+    --primary: #A5B4FC;
+    --primary-2: #C4B5FD;
+    --text: #E6E9F8;
+    --text-secondary: #A5AAC8;
+    --text-muted: #7F85A8;
+    --border: rgba(165, 180, 252, 0.16);
+    --border-strong: rgba(165, 180, 252, 0.3);
+    --error: #FDA4AF;
+    --error-light: rgba(244, 63, 94, 0.16);
+    --success: #6EE7B7;
+  }
+
+  html[data-theme="glass"] .sp-btn-primary {
+    color: #0F1220;
+  }
+
+  html[data-theme="glass"] .sp-link-btn {
+    color: #A5B4FC;
+  }
+
+  html[data-theme="glass"] .sp-engine[data-mode="remote"] {
+    --engine-fg: #A5B4FC;
+  }
+}

@@ -314,6 +314,8 @@ function loadPanelConfig() {
   if (!promise) return;
   Promise.resolve(promise).then(function (config) {
     _historyLimit = (config && config.historyLimit) || 300;
+    // UI 主题：挂在 <html> 上，sidepanel.css 按 [data-theme="glass"] 换肤
+    document.documentElement.dataset.theme = config && config.uiTheme === 'glass' ? 'glass' : 'candy';
     applyEngineConfig(config);
   }).catch(function () {});
 }
@@ -328,6 +330,9 @@ function init() {
     if (area !== 'sync') return;
     if (changes.historyLimit) {
       _historyLimit = changes.historyLimit.newValue || 300;
+    }
+    if (changes.uiTheme) {
+      document.documentElement.dataset.theme = changes.uiTheme.newValue === 'glass' ? 'glass' : 'candy';
     }
     var engineChanged = false;
     ['translationMode', 'apiKey', 'model', 'customModel'].forEach(function (key) {

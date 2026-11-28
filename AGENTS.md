@@ -195,7 +195,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 
 ### 存储策略
 
-- **`chrome.storage.sync`**：用户配置（23 个键，含调试开关 `debugLog`）。`get(DEFAULT_CONFIG)` 自动合并默认值。
+- **`chrome.storage.sync`**：用户配置（24 个键，含 UI 主题 `uiTheme` 与调试开关 `debugLog`）。`get(DEFAULT_CONFIG)` 自动合并默认值。
 - **`chrome.storage.local`**：弹窗位置 `popupPos`（拖动持久化，无需跨设备同步，避开 sync 写入配额）。
 - **`localStorage`**：仅 sidepanel.js 存翻译历史（键 `sidepanel_history`，上限取配置 `historyLimit`，默认 300 条）。
 - **实时同步**：`chrome.storage.onChanged` 监听在 content.js、options.js、sidepanel.js 中都有。
@@ -251,7 +251,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | page-translate.js IIFE 闭包 | `pickerActive`, `currentPick`, `fabDismissed`, `blockCache`, `pageAllTranslating` 等 | page-translate.js |
 | image-translate.js IIFE 闭包 | `pickerActive`, `isDragging` 等 | image-translate.js |
 | sidepanel.js 全局 | `_resultText`, `_resultMode`, `dom` 引用 | sidepanel.js |
-| 持久化配置 | `chrome.storage.sync`（23 个键） | 全局 |
+| 持久化配置 | `chrome.storage.sync`（24 个键） | 全局 |
 | 弹窗位置 | `chrome.storage.local['popupPos']` | content.js |
 | sidepanel 历史 | `localStorage['sidepanel_history']`（上限 `historyLimit`，默认 300） | sidepanel.js |
 

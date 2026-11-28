@@ -39,6 +39,32 @@
   var startX = 0, startY = 0;  // 鼠标按下起点
   var isDragging = false;
 
+  // ==================== UI 主题（'candy' | 'glass'） ====================
+  // 与 page-translate.js 同一隔离世界：config.js 的 loadConfig 直接可用
+  var uiTheme = 'candy';
+
+  function applyImageTheme() {
+    Toast.setTheme(uiTheme);
+    var els = document.querySelectorAll('.ai-image-picker-overlay, .ai-image-selection-box');
+    for (var i = 0; i < els.length; i++) {
+      els[i].setAttribute('data-theme', uiTheme);
+    }
+  }
+
+  if (typeof window.loadConfig === 'function') {
+    window.loadConfig().then(function (config) {
+      uiTheme = config && config.uiTheme === 'glass' ? 'glass' : 'candy';
+      applyImageTheme();
+    }).catch(function () { /* 读不到配置就保持默认软糖 */ });
+  }
+  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener(function (changes, area) {
+      if (area !== 'sync' || !changes.uiTheme) return;
+      uiTheme = changes.uiTheme.newValue === 'glass' ? 'glass' : 'candy';
+      applyImageTheme();
+    });
+  }
+
   // ==================== 进入 / 退出选区模式 ====================
 
   function enterImagePickerMode() {
@@ -52,12 +78,14 @@
     // 且有独立 stacking context，挂到 body 会被遮挡
     overlay = document.createElement('div');
     overlay.className = 'ai-image-picker-overlay';
+    overlay.setAttribute('data-theme', uiTheme);
     document.documentElement.appendChild(overlay);
     debugLog(LOG_PREFIX, 'Overlay created, display:', overlay.style.display, 'size:', overlay.offsetWidth + 'x' + overlay.offsetHeight);
 
     // 创建选区矩形（默认隐藏，拖拽时显示）
     selectionBox = document.createElement('div');
     selectionBox.className = 'ai-image-selection-box';
+    selectionBox.setAttribute('data-theme', uiTheme);
     selectionBox.style.display = 'none';
     // 4 个角点 handle
     var corners = ['nw', 'ne', 'sw', 'se'];

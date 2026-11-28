@@ -15,6 +15,31 @@
 
   var fabDismissed = false;
   var activeMenu = null;   // { el, closeHandler }：菜单唯一出口 hideFabMenu() 的状态
+
+  // ==================== UI 主题（'candy' | 'glass'） ====================
+  // 由 init() 的 loadConfig 赋值；storage 变化时 syncTheme 更新已存在元素
+  var uiTheme = 'candy';
+
+  function normalizeTheme(theme) {
+    return theme === 'glass' ? 'glass' : 'candy';
+  }
+
+  /** 给自建元素打主题标记（CSS 按 [data-theme="glass"] 换肤） */
+  function themeAttr(el) {
+    if (el) el.setAttribute('data-theme', uiTheme);
+  }
+
+  /** 主题变化后同步所有已存在的自建元素（FAB/菜单/遮罩/译文块等） */
+  function syncThemeToExisting() {
+    var els = document.querySelectorAll(
+      '.ai-translate-fab, .ai-fab-menu, .ai-picker-overlay, .ai-image-picker-overlay, ' +
+      '.ai-image-selection-box, .ai-translation, .' + PDF_TRANSLATION_CLASS
+    );
+    for (var i = 0; i < els.length; i++) {
+      els[i].setAttribute('data-theme', uiTheme);
+    }
+  }
+
   // PDF viewer 判定（同一逻辑原先在三处内联，收敛到这里）
   function isPdfViewerPage() {
     return location.protocol === 'chrome-extension:' &&
@@ -229,6 +254,7 @@ var fabMenuHideTimer = null;
 
     wrapper.className = 'ai-translation';
     wrapper.textContent = translation;
+    themeAttr(wrapper);
     wrapper.setAttribute('data-ai-is-translation', 'true');
     blockEl.setAttribute('data-ai-translated', 'true');
 
@@ -300,6 +326,7 @@ var fabMenuHideTimer = null;
     // 创建覆盖层
     overlay = document.createElement('div');
     overlay.className = 'ai-picker-overlay';
+    themeAttr(overlay);
     overlay.style.display = 'none';
     document.documentElement.appendChild(overlay);
 
@@ -720,6 +747,7 @@ var fabMenuHideTimer = null;
 
     var box = document.createElement('div');
     box.className = PDF_TRANSLATION_CLASS;
+    themeAttr(box);
     box.setAttribute('data-ai-is-translation', 'true');
     box.setAttribute('data-key', key);
     box.__aiPara = para;
@@ -1173,6 +1201,7 @@ var fabMenuHideTimer = null;
     var fabRect = fab.getBoundingClientRect();
     var menu = document.createElement('div');
     menu.className = 'ai-fab-menu';
+    themeAttr(menu);
 
     // PDF：文本层整页翻译（文本型 PDF 不需要截图 OCR）
     if (isPdfViewerPage()) {
@@ -1299,8 +1328,10 @@ var fabMenuHideTimer = null;
 
     var fab = document.createElement('div');
     fab.className = 'ai-translate-fab';
-    fab.textContent = '译';
+    // 「译」包一层便于玻璃主题做渐变字（软糖主题继承白色）
+    fab.innerHTML = '<span class="ai-translate-fab-g">译</span>';
     fab.setAttribute('title', '选区翻译（悬停展开菜单，拖动移动位置）');
+    themeAttr(fab);
 
     // 拖动 vs 点击判定
     var mouseDownX = 0, mouseDownY = 0, isDragging = false, moved = false;
@@ -1509,6 +1540,8 @@ var fabMenuHideTimer = null;
     }
 
     window.loadConfig().then(function (config) {
+      uiTheme = normalizeTheme(config && config.uiTheme);
+      Toast.setTheme(uiTheme);
       if (config.showPageTranslateFab || isPdfViewer) {
         // PDF viewer 中延迟创建 FAB，等 PDF.js 完全渲染
         // （PDF.js 可能动态修改 DOM，延迟可避免 FAB 被覆盖）
@@ -1530,6 +1563,16 @@ var fabMenuHideTimer = null;
   }
 
   // 缓存键维度的目标语言/模式同步由 CacheContext 模块内部订阅（storage.onChanged）完成
+
+  // UI 主题切换：设置页改 uiTheme 后，已存在的 FAB/菜单/译文块即时换肤
+  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener(function (changes, area) {
+      if (area !== 'sync' || !changes.uiTheme) return;
+      uiTheme = normalizeTheme(changes.uiTheme.newValue);
+      Toast.setTheme(uiTheme);
+      syncThemeToExisting();
+    });
+  }
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);

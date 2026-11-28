@@ -231,6 +231,47 @@
       <!-- ==================== 界面 ==================== -->
       <section class="candy-pane" data-pane="ui">
         <div class="candy-card">
+          <h2 class="section__title">主题</h2>
+          <div class="mode-grid">
+            <label class="mode-card" id="themeCardCandy">
+              <input type="radio" name="uiTheme" value="candy" id="themeCandy" class="sr-only">
+              <svg class="mode-card__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3a9 9 0 1 0 9 9"/>
+                <circle cx="12" cy="12" r="3.2"/>
+                <circle cx="19" cy="5" r="1.6"/>
+              </svg>
+              <div class="mode-card__body">
+                <div class="mode-card__title">软糖</div>
+                <div class="mode-card__desc">奶油底、糖果色、聊天气泡，亲切圆润</div>
+              </div>
+              <div class="mode-card__check">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="20 6 9 17 4 12"/>
+                </svg>
+              </div>
+            </label>
+            <label class="mode-card" id="themeCardGlass">
+              <input type="radio" name="uiTheme" value="glass" id="themeGlass" class="sr-only">
+              <svg class="mode-card__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4" y="4" width="16" height="16" rx="4"/>
+                <path d="M4 10c4-1 9-1 16 1" opacity="0.7"/>
+                <path d="M8 4c-2 5-2 11 0 16" opacity="0.45"/>
+              </svg>
+              <div class="mode-card__body">
+                <div class="mode-card__title">玻璃悬浮</div>
+                <div class="mode-card__desc">磨砂玻璃、靛紫渐变光，通透现代</div>
+              </div>
+              <div class="mode-card__check">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="20 6 9 17 4 12"/>
+                </svg>
+              </div>
+            </label>
+          </div>
+          <p class="hint hint-info" style="margin-top:12px">切换后这里立刻预览，点「保存设置」后所有网页生效。</p>
+        </div>
+
+        <div class="candy-card">
           <h2 class="section__title">外观</h2>
           <div class="form-row">
             <label class="form-row__label" for="fontSize">字体大小</label>

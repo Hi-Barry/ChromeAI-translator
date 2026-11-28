@@ -33,6 +33,8 @@ const dom = {
   popupBorderWidthValue: document.getElementById('popupBorderWidthValue'),
   showPageTranslateFab: document.getElementById('showPageTranslateFab'),
   autoInterceptPdf: document.getElementById('autoInterceptPdf'),
+  themeCandy: document.getElementById('themeCandy'),
+  themeGlass: document.getElementById('themeGlass'),
   clearFabCacheBtn: document.getElementById('clearFabCacheBtn'),
   testBtn: document.getElementById('testBtn'),
   saveBtn: document.getElementById('saveBtn'),
@@ -345,6 +347,19 @@ function applyModeRadio(mode) {
   if (dom.modeRemote.checked !== !isLocal) dom.modeRemote.checked = !isLocal;
 }
 
+// UI 主题单选 + 本页即时预览（点保存才写入 storage、同步到所有网页）
+function applyThemeRadio(theme) {
+  if (isFocused(dom.themeCandy) || isFocused(dom.themeGlass)) return;
+  const isGlass = theme === 'glass';
+  if (dom.themeCandy.checked !== !isGlass) dom.themeCandy.checked = !isGlass;
+  if (dom.themeGlass.checked !== isGlass) dom.themeGlass.checked = isGlass;
+  updateThemePreview(isGlass ? 'glass' : 'candy');
+}
+
+function updateThemePreview(theme) {
+  document.documentElement.dataset.theme = theme === 'glass' ? 'glass' : 'candy';
+}
+
 // 单一渲染入口：初次加载与外部变更都走这里，派生状态（徽章 / 提示）不重复实现
 function renderConfig(config) {
   // 文本翻译模型
@@ -366,6 +381,7 @@ function renderConfig(config) {
   toggleImageCustomModelInput();
 
   applyModeRadio(config.translationMode || DEFAULT_CONFIG.translationMode);
+  applyThemeRadio(config.uiTheme || DEFAULT_CONFIG.uiTheme);
   updateModeHint();
 
   // UI 设置
@@ -422,6 +438,8 @@ async function saveSettings() {
   const config = {
     // 文本翻译模型
     translationMode,
+    // UI 主题
+    uiTheme: dom.themeGlass.checked ? 'glass' : 'candy',
     apiKey: dom.apiKey.value.trim(),
     apiBaseUrl: dom.apiBaseUrl.value.trim() || DEFAULT_CONFIG.apiBaseUrl,
     model: dom.model.value,
@@ -599,6 +617,13 @@ function bindEvents() {
 
   dom.modeRemote.addEventListener('change', () => {
     if (dom.modeRemote.checked) updateModeHint();
+  });
+
+  // 主题预览：点卡片立即换本页皮肤，保存后同步到内容脚本
+  [dom.themeCandy, dom.themeGlass].forEach(radio => {
+    radio.addEventListener('change', () => {
+      updateThemePreview(dom.themeGlass.checked ? 'glass' : 'candy');
+    });
   });
 
   dom.apiKey.addEventListener('input', updateModeHint);

@@ -391,3 +391,168 @@
 .ai-pdf-translation.is-peek {
   opacity: 0.12 !important;
 }
+
+/* ==================== 玻璃悬浮主题（data-theme="glass"） ==================== */
+/* 方案 A 换肤：靛紫青渐变 + 磨砂玻璃。布局契约（FAB 定位/托盘结构/译文块行为）不变。 */
+
+/* FAB：白底 + 渐变描边玻璃球，「译」用渐变字 */
+.ai-translate-fab[data-theme="glass"] {
+  background:
+    linear-gradient(#fff, #fff) padding-box,
+    linear-gradient(135deg, #6366F1, #A855F7 55%, #22D3EE) border-box !important;
+  border: 2px solid transparent !important;
+  box-shadow: 0 10px 30px -8px rgba(99, 102, 241, 0.6) !important;
+}
+
+.ai-translate-fab[data-theme="glass"]:hover {
+  transform: translateY(-2px) scale(1.05) !important;
+  box-shadow: 0 16px 36px -10px rgba(99, 102, 241, 0.75) !important;
+}
+
+.ai-translate-fab[data-theme="glass"] .ai-translate-fab-g {
+  background: linear-gradient(135deg, #4F46E5, #9333EA 55%, #0891B2);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.ai-translate-fab[data-theme="glass"] .ai-translate-fab-close {
+  background: #fff !important;
+  color: #4B4E6D !important;
+  border-color: rgba(99, 102, 241, 0.35) !important;
+}
+
+.ai-translate-fab[data-theme="glass"] .ai-translate-fab-close:hover {
+  background: #6366F1 !important;
+  color: #fff !important;
+  border-color: #6366F1 !important;
+}
+
+/* 菜单托盘：磨砂玻璃卡 + 图标块按 A 的渐变配色（覆盖软糖 nth-child） */
+.ai-fab-menu[data-theme="glass"] {
+  background: rgba(255, 255, 255, 0.8) !important;
+  -webkit-backdrop-filter: blur(28px) saturate(180%) !important;
+  backdrop-filter: blur(28px) saturate(180%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.92) !important;
+  border-radius: 22px !important;
+  box-shadow: inset 0 1px 0 #fff, 0 24px 60px -18px rgba(49, 46, 129, 0.55) !important;
+}
+
+.ai-fab-menu[data-theme="glass"] .ai-fab-menu-item {
+  color: #3B3E5C !important;
+}
+
+.ai-fab-menu[data-theme="glass"] .ai-fab-menu-item:hover {
+  background: linear-gradient(90deg, rgba(99, 102, 241, 0.16), rgba(34, 211, 238, 0.1)) !important;
+  color: #4338CA !important;
+}
+
+.ai-fab-menu[data-theme="glass"] .ai-fab-menu-item:nth-child(1) .ai-fab-menu-icon {
+  background: linear-gradient(135deg, #6366F1, #A855F7) !important;
+  box-shadow: 0 6px 12px -6px rgba(99, 102, 241, 0.8) !important;
+}
+
+.ai-fab-menu[data-theme="glass"] .ai-fab-menu-item:nth-child(2) .ai-fab-menu-icon {
+  background: linear-gradient(135deg, #0EA5E9, #22D3EE) !important;
+  box-shadow: 0 6px 12px -6px rgba(14, 165, 233, 0.8) !important;
+}
+
+.ai-fab-menu[data-theme="glass"] .ai-fab-menu-item:nth-child(3) .ai-fab-menu-icon {
+  background: linear-gradient(135deg, #F43F5E, #FB923C) !important;
+  box-shadow: 0 6px 12px -6px rgba(244, 63, 94, 0.8) !important;
+}
+
+.ai-fab-menu[data-theme="glass"] .ai-fab-menu-item:nth-child(4) .ai-fab-menu-icon {
+  background: linear-gradient(135deg, #8B5CF6, #6366F1) !important;
+  box-shadow: 0 6px 12px -6px rgba(139, 92, 246, 0.8) !important;
+}
+
+/* 选区高亮框：靛蓝细边 */
+.ai-picker-overlay[data-theme="glass"] {
+  border: 1.5px solid #A5B4FC !important;
+  background: rgba(129, 140, 248, 0.18) !important;
+  border-radius: 12px !important;
+  box-shadow: 0 0 0 9999px rgba(30, 27, 75, 0.42) !important;
+}
+
+/* 图片选区框：靛蓝虚线 + 方形靛蓝 handle */
+.ai-image-selection-box[data-theme="glass"] {
+  border: 2px dashed #A5B4FC !important;
+  border-radius: 12px !important;
+  box-shadow: 0 0 0 9999px rgba(30, 27, 75, 0.48) !important;
+}
+
+.ai-image-selection-handle[data-theme="glass"],
+.ai-image-selection-box[data-theme="glass"] .ai-image-selection-handle {
+  background: #6366F1 !important;
+  border: 2px solid #ffffff !important;
+  border-radius: 3px !important;
+}
+
+/* 区块译文：靛青渐变底 + 左侧靛蓝条 + 内高光 */
+.ai-translation[data-theme="glass"] {
+  background: linear-gradient(90deg, rgba(99, 102, 241, 0.14), rgba(34, 211, 238, 0.07)) !important;
+  border: 1px solid rgba(255, 255, 255, 0.6) !important;
+  border-left: 3px solid #818CF8 !important;
+  border-radius: 12px !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9) !important;
+}
+
+.ai-translation[data-theme="glass"] .ai-translation-cancel {
+  background: rgba(49, 46, 129, 0.12) !important;
+  color: #4338CA !important;
+  box-shadow: none !important;
+}
+
+.ai-translation[data-theme="glass"] .ai-translation-cancel:hover {
+  background: #6366F1 !important;
+  color: #fff !important;
+}
+
+/* PDF 译文浮层：玻璃浅底 + 靛蓝左条 */
+.ai-pdf-translation[data-theme="glass"] {
+  background: rgba(255, 255, 255, 0.88) !important;
+  border: 1px solid rgba(255, 255, 255, 0.9) !important;
+  border-left: 3px solid #818CF8 !important;
+  border-radius: 12px !important;
+  box-shadow: 0 14px 34px -14px rgba(49, 46, 129, 0.5) !important;
+}
+
+.ai-pdf-translation[data-theme="glass"] .ai-pdf-translation-cancel {
+  background: rgba(99, 102, 241, 0.14) !important;
+  color: #4338CA !important;
+}
+
+.ai-pdf-translation[data-theme="glass"] .ai-pdf-translation-cancel:hover {
+  background: #6366F1 !important;
+  color: #fff !important;
+}
+
+@media (prefers-color-scheme: dark) {
+  .ai-translate-fab[data-theme="glass"] {
+    background:
+      linear-gradient(#1B2130, #1B2130) padding-box,
+      linear-gradient(135deg, #6366F1, #A855F7 55%, #22D3EE) border-box !important;
+  }
+
+  .ai-fab-menu[data-theme="glass"] {
+    background: rgba(23, 28, 44, 0.86) !important;
+    border-color: rgba(255, 255, 255, 0.14) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 24px 60px -18px rgba(0, 0, 0, 0.7) !important;
+  }
+
+  .ai-fab-menu[data-theme="glass"] .ai-fab-menu-item {
+    color: #C7CDF0 !important;
+  }
+
+  .ai-translation[data-theme="glass"] {
+    border-color: rgba(255, 255, 255, 0.14) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1) !important;
+  }
+
+  .ai-pdf-translation[data-theme="glass"] {
+    background: rgba(23, 26, 40, 0.9) !important;
+    border-color: rgba(255, 255, 255, 0.14) !important;
+    color: #e8edf5 !important;
+  }
+}

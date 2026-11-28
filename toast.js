@@ -17,14 +17,45 @@ var Toast = (function () {
   var ELEMENT_ID = 'ai-translate-toast';
   var DURATION_MS = 5000;
 
-  // 类型 → 背景色（软糖糖果色，均与白字保持 ≥4.5:1 对比度）
+  // 类型 → 主色（软糖糖果色，均与白字保持 ≥4.5:1 对比度；玻璃主题用作描边/文字色）
   var TYPE_COLORS = {
     info: '#0C7FB0',
     warn: '#D9621A',
     error: '#D6336C'
   };
 
+  // 两套主题的外观：candy 实色胶囊 / glass 白玻璃胶囊（描边用类型主色）
+  var THEME_STYLES = {
+    candy: function (accent) {
+      return {
+        background: accent,
+        color: '#fff',
+        border: 'none',
+        boxShadow: '0 16px 36px -12px rgba(43, 45, 66, 0.45)'
+      };
+    },
+    glass: function (accent) {
+      return {
+        background: 'rgba(255, 255, 255, 0.86)',
+        color: '#1e1b4b',
+        border: '2px solid ' + accent,
+        boxShadow: '0 14px 34px -10px rgba(49, 46, 129, 0.5)',
+        backdropFilter: 'blur(20px) saturate(180%)',
+        WebkitBackdropFilter: 'blur(20px) saturate(180%)'
+      };
+    }
+  };
+
+  var currentTheme = 'candy';
   var hideTimer = null;
+
+  /**
+   * 设置主题（'candy' | 'glass'）；由各内容脚本在读取/监听配置时调用
+   * @param {string} theme
+   */
+  function setTheme(theme) {
+    if (theme === 'glass' || theme === 'candy') currentTheme = theme;
+  }
 
   /**
    * 显示一条提示
@@ -32,7 +63,8 @@ var Toast = (function () {
    * @param {string} [type] - 'info' | 'warn' | 'error'
    */
   function show(message, type) {
-    var background = TYPE_COLORS[type] || TYPE_COLORS.info;
+    var accent = TYPE_COLORS[type] || TYPE_COLORS.info;
+    var themed = (THEME_STYLES[currentTheme] || THEME_STYLES.candy)(accent);
 
     var existing = document.getElementById(ELEMENT_ID);
     if (existing) existing.remove();
@@ -48,19 +80,16 @@ var Toast = (function () {
       position: 'fixed',
       bottom: '80px',
       right: '20px',
-      background: background,
-      color: '#fff',
       padding: '10px 18px',
       borderRadius: '999px',
       fontSize: '13px',
       fontWeight: '700',
-      boxShadow: '0 16px 36px -12px rgba(43, 45, 66, 0.45)',
       zIndex: '2147483647',
       fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif',
       maxWidth: '320px',
       wordBreak: 'break-word',
       animation: 'ai-translate-menu-in 0.2s ease-out'
-    });
+    }, themed);
     document.documentElement.appendChild(toast);
 
     hideTimer = setTimeout(function () {
@@ -71,6 +100,7 @@ var Toast = (function () {
 
   return {
     show: show,
+    setTheme: setTheme,
     TYPE_COLORS: TYPE_COLORS
   };
 })();
