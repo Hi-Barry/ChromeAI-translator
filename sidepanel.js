@@ -9,6 +9,7 @@ var dom = {
   viewHistory: document.getElementById('viewHistory'),
   inputText: document.getElementById('inputText'),
   btnTranslate: document.getElementById('btnTranslate'),
+  btnRetranslate: document.getElementById('btnRetranslate'),
   btnCopy: document.getElementById('btnCopy'),
   btnClear: document.getElementById('btnClear'),
   btnShowHistory: document.getElementById('btnShowHistory'),
@@ -26,6 +27,7 @@ var dom = {
 var MODE_MAP = { local: '\u672C\u5730AI', remote: '\u8FDC\u7A0BAPI' };
 var _resultText = '';
 var _resultMode = '';
+var _lastSource = '';
 var _historyLimit = 300;
 
 // 引擎指示器：配置侧（偏好）+ 响应侧（实际）
@@ -114,6 +116,9 @@ function renderHistory() {
         dom.resultText.textContent = list[idx].target;
         _resultText = list[idx].target;
         _resultMode = list[idx].mode || '';
+        // 历史条目回填后，「重新翻译」对这条历史的原文生效
+        _lastSource = list[idx].source;
+        dom.btnRetranslate.disabled = false;
         dom.resultArea.hidden = false;
         updateMeta();
         showView('main');
@@ -130,7 +135,9 @@ function esc(str) {
 function setLoading(v) {
   dom.loading.hidden = !v;
   dom.btnTranslate.disabled = v;
-  dom.btnTranslate.textContent = v ? '\u7FFB\u8BD1\u4E2D...' : '\u7FFB\u8BD1';
+  dom.btnTranslate.textContent = v ? '翻译中...' : '翻译';
+  // 重新翻译按钮：进行中禁用；空闲时取决于有没有可重试的原文
+  dom.btnRetranslate.disabled = v || !_lastSource;
 }
 
 function showError(msg) {
@@ -162,17 +169,47 @@ function doTranslate() {
       return;
     }
     if (!response || !response.success) {
-      showError(response && response.error ? response.error : '\u7FFB\u8BD1\u5931\u8D25');
+      showError(response && response.error ? response.error : '翻译失败');
       return;
     }
-    dom.resultText.textContent = response.translation;
-    _resultText = response.translation;
-    _resultMode = response.mode || '';
-    // 用后台返回的实际模式刷新指示器（可能与本机配置推导的结果不同）
-    applyEngineOverride(response.mode);
-    dom.resultArea.hidden = false;
-    updateMeta();
-    addHistory(text, response.translation, response.mode || '');
+    applyTranslationResult(text, response);
+  });
+}
+
+// ==================== 结果落盘 ====================
+// 翻译/重新翻译共用的成功路径：更新结果区、指示器、历史，并记录可重试的原文
+function applyTranslationResult(text, response) {
+  dom.resultText.textContent = response.translation;
+  _resultText = response.translation;
+  _resultMode = response.mode || '';
+  // 用后台返回的实际模式刷新指示器（可能与本机配置推导的结果不同）
+  applyEngineOverride(response.mode);
+  dom.resultArea.hidden = false;
+  updateMeta();
+  addHistory(text, response.translation, response.mode || '');
+  _lastSource = text;
+  dom.btnRetranslate.disabled = false;
+}
+
+// ==================== 重新翻译 ====================
+// 对当前结果的原文再翻一次；后台不缓存翻译结果，每次都真实重新请求。
+// 优先用结果对应的原文：用户可能已改动/清空输入框，不能重试错对象
+function doRetranslate() {
+  var text = _lastSource || dom.inputText.value.trim();
+  if (!text) return;
+  hideError();
+  setLoading(true);
+  chrome.runtime.sendMessage({ action: 'translate', text: text }, function (response) {
+    setLoading(false);
+    if (chrome.runtime.lastError) {
+      showError('翻译失败: ' + chrome.runtime.lastError.message);
+      return;
+    }
+    if (!response || !response.success) {
+      showError(response && response.error ? response.error : '翻译失败');
+      return;
+    }
+    applyTranslationResult(text, response);
   });
 }
 
@@ -198,6 +235,8 @@ function doClear() {
   dom.resultArea.hidden = true;
   _resultText = '';
   _resultMode = '';
+  _lastSource = '';
+  dom.btnRetranslate.disabled = true;
   _engineOverride = '';
   renderEngineIndicator();
   hideError();
@@ -356,6 +395,7 @@ function init() {
   dom.error.hidden = true;
 
   dom.btnTranslate.addEventListener('click', doTranslate);
+  dom.btnRetranslate.addEventListener('click', doRetranslate);
   dom.btnCopy.addEventListener('click', doCopy);
   dom.btnClear.addEventListener('click', doClear);
 

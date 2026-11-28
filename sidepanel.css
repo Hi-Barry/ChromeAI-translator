@@ -205,6 +205,7 @@ body {
 }
 .sp-btn:hover { background: #FFF8F3; border-color: var(--border-strong); }
 .sp-btn:active { transform: scale(0.97); }
+.sp-btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
 .sp-btn-primary {
   background: var(--primary-grad);
   color: #fff;

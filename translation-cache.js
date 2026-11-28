@@ -150,6 +150,9 @@ var TranslationCache = (function () {
     chrome.storage.onChanged.addListener(function (changes, areaName) {
       if (areaName !== 'local' || !changes || !changes[storageKey]) return;
       var next = changes[storageKey].newValue;
+      // 自己的防抖回写也会触发 onChanged：内容与当前 mirror 一致时是回声，
+      // 不能清 LRU（否则每写一条缓存就把整个内存层清空）
+      if (next && mirror && JSON.stringify(next) === JSON.stringify(mirror)) return;
       mirror = next && typeof next === 'object' ? next : {};
       map.clear();
     });

@@ -295,6 +295,11 @@
   transition: border-color 0.15s, background 0.15s, color 0.15s, box-shadow 0.15s, transform 0.15s;
 }
 
+/* 隐藏态（图片翻译弹窗无重新翻译按钮）：类的 display 规则优先级高于 UA 的 [hidden]，需显式覆盖 */
+.ai-translator-popup .translator-pill[hidden] {
+  display: none !important;
+}
+
 .ai-translator-popup .translator-pill:hover {
   border-color: #FFD0B5;
   background: #FFF8F3;

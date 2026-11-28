@@ -496,15 +496,19 @@ if (window.translatorContentScriptLoaded) {
   function translateTextDirectly(text) {
     if (!text || text.length < 2) return;
 
-    selectedText = text;
     const cachedResult = popupCache.getCache(text);
     if (cachedResult) {
       createTranslatorPopup(text);
       updateTranslationResult(cachedResult);
+      // createTranslatorPopup 开头的 closeExistingPopup 会清空 selectedText，须在其后补记，
+      // 否则「重新翻译」按钮和同文本去重都会拿到空串
+      selectedText = text;
       return;
     }
 
     createTranslatorPopup(text);
+    // 同上：先建弹窗再记原文（create 开头的关闭逻辑会抹掉此前写入的值）
+    selectedText = text;
     const token = popupGeneration.begin();
     translateWithCache(text)
       .then(({ translation }) => {
@@ -529,6 +533,49 @@ if (window.translatorContentScriptLoaded) {
       return response.translation;
     });
     return { translation, mode };
+  }
+
+  /**
+   * 重新翻译当前内容（弹窗底部「重新翻译」按钮）：
+   * 刻意不走 translateWithCache——缓存命中只会原样返回旧译文；
+   * 直接请求新结果并覆盖写回缓存（同键覆盖），后续选区/刷新都能拿到新译文。
+   * 图片翻译弹窗没有该按钮（原图数据不保留），selectedText 是 🖼️ 标签时直接忽略。
+   */
+  function retranslateCurrent() {
+    const popup = document.getElementById('ai-translator-popup');
+    if (!popup || !selectedText || selectedText.indexOf('🖼️') === 0) return;
+
+    // 推进代际：上一轮在途请求/迟到结果都不能改写本轮
+    const token = popupGeneration.begin();
+    popup.classList.remove('has-error');
+
+    const textEl = popup.querySelector('.translated-text');
+    if (textEl) {
+      textEl.innerHTML = popupLoadingHTML();
+    }
+
+    if (loadingTimer !== null) {
+      clearTimeout(loadingTimer);
+      loadingTimer = null;
+    }
+    startLoadingWatchdog();
+    loadingTimer = setTimeout(() => {
+      const el = popup.querySelector('.translated-text');
+      if (el && el.textContent === '正在翻译...') {
+        el.innerHTML = '⏳ 翻译耗时较长，请耐心等待...';
+      }
+    }, 8000);
+
+    requestTranslation(selectedText)
+      .then((response) => {
+        if (!popupGeneration.isCurrent(token)) return;
+        popupCache.setCache(selectedText, response.translation);
+        updateTranslationResult(response.translation);
+      })
+      .catch(error => {
+        if (!popupGeneration.isCurrent(token)) return;
+        showTranslationError(error);
+      });
   }
 
   // ==================== 弹窗固定 + 原地更新 ====================
@@ -580,6 +627,10 @@ if (window.translatorContentScriptLoaded) {
       srcEl.hidden = false;
       srcEl.textContent = truncateForSrcBubble(text, userConfig.popupWidth);
     }
+
+    // 文本路径恢复重新翻译按钮（图片翻译路径创建时会隐藏它）
+    const retryBtn = popup.querySelector('#translator-retry-btn');
+    if (retryBtn) retryBtn.hidden = false;
 
     startLoadingWatchdog();
 
@@ -658,7 +709,8 @@ if (window.translatorContentScriptLoaded) {
     close: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
     copy: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="3"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>',
     check: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
-    pin: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l1 7 3 3H5l3-3z"/></svg>'
+    pin: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l1 7 3 3H5l3-3z"/></svg>',
+    retry: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.85 1 6.57 2.57L21 8"/><path d="M21 3v5h-5"/></svg>'
   };
 
   // 目标语言代码 → 展示名（与设置页下拉一致的九种语言）
@@ -759,6 +811,7 @@ if (window.translatorContentScriptLoaded) {
       </div>
       <div class="translator-acts">
         <button class="translator-pill translator-pill--fill" id="translator-copy-btn" title="复制翻译结果" aria-label="复制翻译结果">${POPUP_ICONS.copy}<span class="translator-pill-t">复制</span></button>
+        <button class="translator-pill" id="translator-retry-btn" title="对结果不满意？重新翻译" aria-label="重新翻译">${POPUP_ICONS.retry}<span class="translator-pill-t">重新翻译</span></button>
         <button class="translator-pill" id="translator-pin-btn" title="固定弹窗" aria-label="固定弹窗" aria-pressed="false">${POPUP_ICONS.pin}<span class="translator-pill-t">固定</span></button>
       </div>
     `;
@@ -770,17 +823,21 @@ if (window.translatorContentScriptLoaded) {
     // 主题皮肤（translator-popup.css 按 [data-theme="glass"] 覆盖软糖默认）
     popup.setAttribute('data-theme', userConfig.uiTheme);
 
-    // 原文气泡：图片翻译等场景传入的是功能标签（🖼️ 开头），不当作原文展示
+    // 图片翻译等场景传入的是功能标签（🖼️ 开头）：不当作原文展示，也没有可重试的原文数据
+    const isImageLabel = typeof originalText === 'string' && originalText.indexOf('🖼️') === 0;
     const srcEl = popup.querySelector('.translator-src');
     if (srcEl) {
-      const isLabel = typeof originalText === 'string' && originalText.indexOf('🖼️') === 0;
-      if (originalText && !isLabel) {
+      if (originalText && !isImageLabel) {
         srcEl.hidden = false;
         srcEl.textContent = truncateForSrcBubble(originalText, userConfig.popupWidth);
       } else {
         srcEl.hidden = true;
       }
     }
+
+    // 重新翻译按钮：图片翻译没有保留原图，无法原地重试 → 隐藏
+    const retryBtn = popup.querySelector('#translator-retry-btn');
+    if (retryBtn) retryBtn.hidden = isImageLabel;
 
     // 通过 setProperty 设置动态样式（CSP 允许 JS 设置的 inline style，禁止 HTML 属性中的 inline style）
     const textEl = popup.querySelector('.translated-text');
@@ -945,6 +1002,16 @@ if (window.translatorContentScriptLoaded) {
             });
           });
         }
+      });
+    }
+
+    // 重新翻译按钮：绕过缓存再请求一次（结果不理想时换一个）
+    const retryBtnEl = popup.querySelector('#translator-retry-btn');
+    if (retryBtnEl) {
+      retryBtnEl.addEventListener('mousedown', e => e.stopPropagation());
+      retryBtnEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        retranslateCurrent();
       });
     }
 
