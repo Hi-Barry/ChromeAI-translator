@@ -201,9 +201,27 @@ test('PDF.js：pdf-viewer.html 用 vendored 绝对路径加载 build/web，且�
 test('PDF.js：worker/sandbox 仍走 polyfill 包装（不动上游文件本身）', () => {
   const workerWrapper = read('vendor/pdfjs/build/pdf.worker.polyfill.mjs');
   assert.match(workerWrapper, /Math\.sumPrecise/, 'worker 包装必须补 Math.sumPrecise');
-  assert.match(workerWrapper, /import '\.\/pdf\.worker\.mjs'/, '必须再加载真正的 worker');
+  // 必须是动态 import：静态 import 会在包装层顶层代码之前求值，补丁晚于上游模块执行
+  assert.match(workerWrapper, /import\('\.\/pdf\.worker\.mjs'\)/, '必须用动态 import 加载真正的 worker');
+  assert.doesNotMatch(workerWrapper, /^import\s+['"]/m, '不得用顶层静态 import（会把补丁顶到上游模块之后）');
   const init = read('pdf-viewer-init.js');
   assert.match(init, /pdf\.worker\.polyfill\.mjs/, 'workerSrc 必须指向包装文件');
+  assert.match(init, /pdf\.sandbox\.polyfill\.mjs/, 'sandboxBundleSrc 必须指向包装文件');
+});
+
+test('PDF.js：sandbox 包装必须透出 QuickJSSandbox 具名导出（否则表单脚本全废）', () => {
+  const sandboxWrapper = read('vendor/pdfjs/build/pdf.sandbox.polyfill.mjs');
+  // viewer.mjs 的用法：import(sandboxBundleSrc).then(m => m.QuickJSSandbox(wasmUrl))
+  // 只做副作用导入（import './pdf.sandbox.mjs'）会让 m.QuickJSSandbox 为 undefined，
+  // 实测报 "TypeError: pdfjsSandbox.QuickJSSandbox is not a function"（e2e 已覆盖）
+  assert.match(sandboxWrapper, /export\s+(async\s+)?function\s+QuickJSSandbox/,
+    '必须导出一个名为 QuickJSSandbox 的函数（viewer 直接调用它建沙箱）');
+  assert.match(sandboxWrapper, /import\('\.\/pdf\.sandbox\.mjs'\)/, '必须用动态 import 加载上游 sandbox 模块');
+  assert.match(sandboxWrapper, /Math\.sumPrecise/, 'sandbox 包装必须补 Math.sumPrecise');
+  // 上游导出面（6.5.438）目前只有这一个名字，改了这里必须同步
+  const upstream = read('vendor/pdfjs/build/pdf.sandbox.mjs');
+  const exported = [...upstream.matchAll(/export\s*\{([^}]*)\}/g)].flatMap((m) => m[1].split(',')).map((t) => t.trim()).filter(Boolean);
+  assert.deepEqual(exported, ['QuickJSSandbox'], `上游 sandbox 导出面变了：${exported.join(',')}`);
 });
 
 test('PDF.js：中文界面（只打包 zh-CN / zh-TW，且强制 zh-CN）', () => {

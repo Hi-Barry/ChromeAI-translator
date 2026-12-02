@@ -1,6 +1,6 @@
 # 仓库指南
 
-> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.10.1（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
+> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.10.2（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
 
 ---
 
@@ -338,7 +338,11 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 - **vendor 升级流程（PDF.js）**：`vendor/pdfjs/` 是手工 vendored 的官方 `pdfjs-<v>-dist.zip`。
   1) 下载 https://github.com/mozilla/pdf.js/releases/download/v<ver>/pdfjs-<ver>-dist.zip
   2) `build/` 覆盖 `pdf.mjs` `pdf.worker.mjs` `pdf.renderer.mjs` `pdf.sandbox.mjs`（**保留**我们的
-     `pdf.worker.polyfill.mjs` / `pdf.sandbox.polyfill.mjs` 包装，别用上游文件顶掉），删掉 `//# sourceMappingURL` 行
+     `pdf.worker.polyfill.mjs` / `pdf.sandbox.polyfill.mjs` 包装，别用上游文件顶掉），删掉 `//# sourceMappingURL` 行。
+     包装层两个必须守住的点：① 用**动态** import（静态 import 会在包装层顶层代码之前求值，
+     `Math.sumPrecise` 补丁就晚了）；② sandbox 包装必须**透出 `QuickJSSandbox` 具名导出**
+     （viewer 用 `import(bundle).then(m => m.QuickJSSandbox(wasmUrl))`，只做副作用导入会让 PDF 表单
+     脚本初始化报 `TypeError: pdfjsSandbox.QuickJSSandbox is not a function`）
   3) `web/` 覆盖 `viewer.mjs` `viewer.css` + `cmaps/ standard_fonts/ wasm/ images/ iccs/`；
      `locale/` **只打包** `locale.json` + `zh-CN/` `zh-TW/` `en-US/` 三份 FTL（约 130KB，其余 111 种
      语言不要，PDF.js 只按需拉取选中的那一份）；`locale.json` 保持上游原样不裁剪。

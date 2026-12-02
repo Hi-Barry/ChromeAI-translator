@@ -63,10 +63,15 @@ function findChrome() {
 function makeMinimalPdf() {
   const content = 'BT /F1 24 Tf 40 120 Td (Hello PDF.js vendored) Tj ET';
   const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
+    // 关键：必须带一个 AcroForm 文本域。PDFScriptingManager.setDocument 在「无表单字段
+    // 且无 JS 动作」时会提前 return，永远不会去建 QuickJS 沙箱——那样 sandbox 包装丢了
+    // 具名导出也测不出来（表现为 PDF 表单脚本静默坏掉 + 控制台一条 setDocument 报错）。
+    '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >> >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Resources << /Font << /F1 5 0 R /Helv 7 0 R >> >> /Contents 4 0 R /Annots [6 0 R] >>',
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /Type /Annot /Subtype /Widget /FT /Tx /T (smokeField) /Rect [40 40 240 70] /P 3 0 R /F 4 /DA (/Helv 12 Tf 0 g) >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
   ];
   let out = '%PDF-1.7\n';
@@ -331,10 +336,27 @@ async function main() {
     check('弹窗渲染出译文', String(popupText).includes(EXPECTED), String(popupText).slice(0, 120));
 
     // 5) PDF 查看器：vendored PDF.js 能加载文档、跑通 worker、渲染出文本层
-    const pdfTarget = await cdp.send('Target.createTarget', {
-      url: `chrome-extension://${extId}/pdf-viewer.html?file=http://127.0.0.1:${FIXTURE_PORT}/test.pdf`,
-    });
+    // 先开 about:blank 再导航：这样才能在文档加载前就开始收集控制台/网络错误
+    const pdfTarget = await cdp.send('Target.createTarget', { url: 'about:blank' });
     const pdfSession = (await cdp.send('Target.attachToTarget', { targetId: pdfTarget.result.targetId, flatten: true })).result.sessionId;
+
+    // PDF 页的控制台错误收集（升级 PDF.js 最容易「静默坏掉」的地方：
+    // 比如 sandbox 包装丢了 QuickJSSandbox 导出、语言包 404，都只在 console 里冒出来）
+    const pdfConsole = [];
+    cdp.onEvent = (msg) => {
+      if (msg.sessionId !== pdfSession) return;
+      if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
+        pdfConsole.push((msg.params.args || []).map((a) => a.value ?? a.description ?? a.type).join(' '));
+      }
+      if (msg.method === 'Log.entryAdded' && msg.params?.entry?.level === 'error') {
+        pdfConsole.push(msg.params.entry.text || msg.params.entry.url || '');
+      }
+    };
+    await cdp.send('Runtime.enable', {}, pdfSession);
+    await cdp.send('Log.enable', {}, pdfSession);
+    await cdp.send('Page.navigate', {
+      url: `chrome-extension://${extId}/pdf-viewer.html?file=http://127.0.0.1:${FIXTURE_PORT}/test.pdf`,
+    }, pdfSession);
     const pdfEval = async (expression) => {
       const res = await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, pdfSession);
       if (res.result?.exceptionDetails) {
@@ -427,6 +449,12 @@ async function main() {
         }
       }
     }
+    // 控制台不得有 PDF.js 内部错误（sandbox 沙箱创建失败 / 资源 404 都只在这里可见）
+    const pdfErrors = pdfConsole.filter((line) =>
+      /setDocument:|QuickJSSandbox|ERR_FILE_NOT_FOUND|pdfjs-loading-error|failed to (load|fetch)/i.test(line)
+    );
+    check('PDF 页控制台无 PDF.js 内部错误', pdfErrors.length === 0, JSON.stringify(pdfErrors).slice(0, 400));
+
     check('PDF「翻译本页」产出原位浮层（文本层段落模型 + mock API）', pdfOverlays > 0, `overlays=${pdfOverlays}`);
     check('PDF 浮层内含 mock 译文', String(pdfOverlayText).includes('[译]'), String(pdfOverlayText).slice(0, 80));
 
