@@ -32,6 +32,10 @@ See https://github.com/adobe-type-tools/cmap-resources
       content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self'; img-src 'self' blob: data:; media-src blob:; font-src 'self' data:; connect-src * blob: data: file:; base-uri 'none'; form-action 'none';"
     />
 
+  <!-- l10n 资源清单：vendored 只打包了 zh-CN / zh-TW 两份 FTL（共 ~96KB），
+       其余语言保持上游 locale.json 条目不变（PDF.js 只按需拉取选中的那一个） -->
+  <link rel="resource" type="application/l10n" href="vendor/pdfjs/web/locale/locale.json" />
+
   <!-- 旧版 Chrome 没有 Math.sumPrecise：pdf.mjs 与 worker 都会用到，必须先补上 -->
   <script src="pdf-polyfill.js"></script>
 

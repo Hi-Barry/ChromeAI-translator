@@ -358,6 +358,8 @@ async function main() {
           rendererSrc: window.PDFViewerApplicationOptions && window.PDFViewerApplicationOptions.get('rendererSrc'),
           iccUrl: window.PDFViewerApplicationOptions && window.PDFViewerApplicationOptions.get('iccUrl'),
           scripts: typeof Toast === 'object' && typeof CacheContext === 'object',
+          prevTitle: (document.getElementById('previous') || {}).title || '',
+          nextTitle: (document.getElementById('next') || {}).title || '',
         });
       })()`);
       if (typeof raw === 'string' && raw.startsWith('{')) {
@@ -375,6 +377,9 @@ async function main() {
         /^chrome-extension:\/\/.*web\/iccs\/$/.test(pdfState.iccUrl || ''),
       JSON.stringify(pdfState && { w: pdfState.workerSrc, r: pdfState.rendererSrc, i: pdfState.iccUrl }));
     check('PDF 页面内的翻译脚本已就位', !!pdfState && pdfState.scripts === true, String(pdfState && pdfState.scripts));
+    check('PDF 查看器界面为中文（l10n 生效）',
+      !!pdfState && pdfState.prevTitle === '上一页' && pdfState.nextTitle === '下一页',
+      JSON.stringify(pdfState && { prev: pdfState.prevTitle, next: pdfState.nextTitle }));
 
     // 6) PDF「翻译本页」：文本层段落模型 → mock API → 原位浮层（升级 PDF.js 后最容易静默弄坏的一条链路）
     const swTargets = await cdp.send('Target.getTargets');

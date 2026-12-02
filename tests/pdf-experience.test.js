@@ -191,7 +191,9 @@ test('PDF.js：pdf-viewer.html 用 vendored 绝对路径加载 build/web，且�
   assert.match(html, /vendor\/pdfjs\/web\/viewer\.mjs/, '必须加载 vendored viewer.mjs');
   assert.match(html, /vendor\/pdfjs\/web\/viewer\.css/, '必须加载 vendored viewer.css');
   assert.match(html, /pdf-polyfill\.js/, '旧版 Chrome 缺 Math.sumPrecise，必须先加载补丁');
-  assert.doesNotMatch(html, /type="application\/l10n"/, '不打包 locale 目录，不能引 l10n 资源');
+  // l10n：只打包 zh-CN / zh-TW 两份 FTL，必须引 vendored 的 locale.json（引错路径 = 界面退回英文）
+  assert.match(html, /type="application\/l10n" href="vendor\/pdfjs\/web\/locale\/locale\.json"/,
+    'PDF 查看器必须引 vendored locale.json，否则界面拿不到中文串');
   // 上游 6.5 的 DOM：少了签名属性面板，viewer.mjs 会找不到节点
   assert.match(html, /id="signatureProperties"/, 'DOM 未跟随上游 6.5（缺签名属性面板节点）');
 });
@@ -202,4 +204,32 @@ test('PDF.js：worker/sandbox 仍走 polyfill 包装（不动上游文件本身�
   assert.match(workerWrapper, /import '\.\/pdf\.worker\.mjs'/, '必须再加载真正的 worker');
   const init = read('pdf-viewer-init.js');
   assert.match(init, /pdf\.worker\.polyfill\.mjs/, 'workerSrc 必须指向包装文件');
+});
+
+test('PDF.js：中文界面（只打包 zh-CN / zh-TW，且强制 zh-CN）', () => {
+  const localeDir = path.join(ROOT, 'vendor/pdfjs/web/locale');
+  assert.ok(fs.existsSync(path.join(localeDir, 'locale.json')), '缺 locale.json');
+  ['zh-CN', 'zh-TW'].forEach((loc) => {
+    const ftl = path.join(localeDir, loc, 'viewer.ftl');
+    assert.ok(fs.existsSync(ftl), `缺 ${loc}/viewer.ftl`);
+    assert.ok(fs.statSync(ftl).size > 10000, `${loc}/viewer.ftl 体积异常，可能没下载完整`);
+  });
+  // 只打中文：不许把上游 114 种语言一起塞进仓库（体积换不来价值）
+  const locales = fs.readdirSync(localeDir).filter((n) => fs.statSync(path.join(localeDir, n)).isDirectory());
+  assert.deepEqual(locales.sort(), ['zh-CN', 'zh-TW'], `locale 目录应只有中文两份，实际：${locales.join(',')}`);
+  // locale.json 必须能映射到我们打包的两个目录
+  const map = JSON.parse(fs.readFileSync(path.join(localeDir, 'locale.json'), 'utf8'));
+  assert.equal(map['zh-cn'], 'zh-CN/viewer.ftl');
+  assert.equal(map['zh-tw'], 'zh-TW/viewer.ftl');
+  // 强制中文，不跟随浏览器语言（否则中英混搭）
+  assert.match(read('pdf-viewer-init.js'), /locale: 'zh-CN'/, 'AppOptions 未强制中文界面');
+});
+
+test('PDF.js：中文 FTL 关键串齐全（工具栏/侧边栏）', () => {
+  const ftl = read('vendor/pdfjs/web/locale/zh-CN/viewer.ftl');
+  ['pdfjs-previous-button', 'pdfjs-next-button', 'pdfjs-page-input',
+    'pdfjs-zoom-out-button', 'pdfjs-print-button', 'pdfjs-download-button'].forEach((key) => {
+    assert.ok(ftl.includes(key), `zh-CN/viewer.ftl 缺键：${key}`);
+  });
+  assert.match(ftl, /上一页|下一页/, '中文串缺失，可能拿到了英文兜底');
 });

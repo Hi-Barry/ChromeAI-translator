@@ -1,6 +1,6 @@
 # 仓库指南
 
-> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.9.1（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
+> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.10.0（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
 
 ---
 
@@ -328,6 +328,10 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 - **文本型 PDF 优先走文本层**：`page-translate.js` 把 `.textLayer` 的 span 按行聚簇 → 按栏串链成段落（见下）→ 提供两处入口：FAB「翻译本页」与 picker 点段落。译文以**原位浮层**呈现：下方有空白就贴下方，否则原位覆盖该段落（自动缩字号 + 内部滚动），浮层互不重叠；点击浮层可临时隐藏看原文。
 - **段落模型必须分栏**：规格书多为双栏。用整页宽度判断"上一行是否满行"会永远判成不满行（实测一页切成 87 段），必须先用覆盖直方图找栏间空白沟（相对阈值，因为页眉/表格会横穿整页），再按栏各自串链、按栏各自算障碍物。字号差 >15% 断段并标记标题（浮层按标题字号渲染）；连续项目符号行归为一组翻译（单条只有一行高放不下译文）；一行高的密集表格单元直接跳过并在提示里报数。
 - **图片/OCR 截图走主世界桥**：内容脚本在隔离世界拿不到 `PDFViewerApplication`，只能抠当前 canvas 像素（分辨率=当前缩放，默认视口正文仅 6–10px 高；缩放后立即框选还会抓到重渲染中的低清位图）。改为通过 `documentElement` 的 `data-ai-pdf-hires-*` 属性 + DOM 事件请求主世界用 `page.render({ transform })` 只渲染选区，实测 300×56 的选区拿到 900×168（3×，约 213ms）。
+- **界面语言固定中文**：`pdf-viewer-init.js` 在 AppOptions 里写死 `locale: 'zh-CN'`，不跟随
+  `navigator.language`（否则同一台机器上 PDF 工具栏是中文、内置英文兜底混着出现）。vendored 只带
+  `zh-CN` / `zh-TW` 两份 FTL；`pdf-viewer.html` 的 `<link rel="resource" type="application/l10n">`
+  指向 `vendor/pdfjs/web/locale/locale.json`，删掉这行就会退回英文（有守卫测试 + e2e 实测断言）。
 - **不需要 Vision/OCR**：文本层翻译走普通文本管道（缓存/代际/降级一致）。扫描件无文本层时才回落到图片选区（Vision）。
 - **去水印**：`watermark.js` 用 PDF 结构识别水印（斜角偏离正交 8–82° + 字号 ≥1.8× 正文中位 + 浅色填充/低 alpha + 跨页重复；图层名命中 watermark/confidential 等仅作证据），`pdf-viewer-init.js` 在**页面 canvas 之上叠一层自己的 canvas**，只在识别出的水印文字区域内把“浅色 + 中性色”像素刷白。页面 canvas 一个像素都不动，所以深色正文/彩色商标原理上不可能被误伤。文本层同步剔除水印 span（消除“选区幽灵方块”与“复制带水印字”）。
 - **两条死路（别再走）**：① 整页改写页面 canvas（实测页眉暗像素 9904→6161、彩色像素 10830→3078，且与 pdf.js 分块绘制有竞态：慢机器水印复活、快机器页眉被抹）；② 用 `operationsFilter` 删水印算子（实测页眉块 op 382–439 整块不再绘制）。
@@ -335,15 +339,16 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
   1) 下载 https://github.com/mozilla/pdf.js/releases/download/v<ver>/pdfjs-<ver>-dist.zip
   2) `build/` 覆盖 `pdf.mjs` `pdf.worker.mjs` `pdf.renderer.mjs` `pdf.sandbox.mjs`（**保留**我们的
      `pdf.worker.polyfill.mjs` / `pdf.sandbox.polyfill.mjs` 包装，别用上游文件顶掉），删掉 `//# sourceMappingURL` 行
-  3) `web/` 覆盖 `viewer.mjs` `viewer.css` + `cmaps/ standard_fonts/ wasm/ images/ iccs/`（不打包 `locale/`，
-     英文串内置在 viewer.mjs 里）
+  3) `web/` 覆盖 `viewer.mjs` `viewer.css` + `cmaps/ standard_fonts/ wasm/ images/ iccs/`；
+     `locale/` **只打包** `locale.json` + `zh-CN/` `zh-TW/` 两份 FTL（约 96KB，其余 112 种语言不要，
+     PDF.js 只按需拉取选中的那一份）；`locale.json` 保持上游原样不裁剪
   4) **重新打 file:// 放行补丁**（`web/viewer.mjs` 的 `validateFileURL`：`origin === "null"` 且 `file:` 前缀时放行），
      否则扩展页打开本地 PDF 直接报 `pdfjs-loading-error`；有守卫测试
   5) `pdf-viewer-init.js` 的 `webviewerloaded` 里补齐 AppOptions：`workerSrc`（指向 polyfill 包装）、
-     `sandboxBundleSrc`、`rendererSrc`、`wasmUrl`、`cMapUrl`、`standardFontDataUrl`、`iccUrl` ——
+     `sandboxBundleSrc`、`rendererSrc`、`wasmUrl`、`cMapUrl`、`standardFontDataUrl`、`iccUrl`、`locale` ——
      6.5 的默认值是相对文档的 `../build/`，在扩展根目录会解析到不存在的上级目录
   6) `pdf-viewer.html` 从新版 `web/viewer.html` 重新生成后**重新打我们的头部/尾部改动**（CSP 加 `file:`、
-     去掉 l10n link、加 polyfill + 本项目脚本列表）；6.4→6.5 新增了 `#signatureProperties` 等 DOM 节点，
+     l10n link 改指 `vendor/pdfjs/web/locale/locale.json`、加 polyfill + 本项目脚本列表）；6.4→6.5 新增了 `#signatureProperties` 等 DOM 节点，
      漏了会让 viewer 找不到节点报错
   7) 跑 `node --test` + `node scripts/e2e/smoke.mjs`（后者含 PDF 加载/文本层/翻译本页整条链路）
   8) 同步各处版本号：`AGENTS.md` / `README.md` / `docs/README.zh-CN.md` / `pdf-polyfill.js` 注释（有守卫测试比对 `pdf.mjs` 里的真实版本）
