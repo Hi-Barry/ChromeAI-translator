@@ -34,8 +34,9 @@ jobs:
     runs-on: ubuntu-latest
     needs: unit
     continue-on-error: true # 先观察稳定性，稳定后改为阻断
-    # 冒烟测试脚本随 PR #61 引入；合并前该 job 自动跳过，避免无关分支变红
-    if: ${{ hashFiles('scripts/e2e/smoke.mjs') != '' }}
+    # 注意：不要在 job 级 if 里用 hashFiles()——该函数只在 step 级可用，
+    # 写在 job 级会让整个 workflow 直接判为无效（表现为每次 push 都 0s 失败、
+    # 不产生任何 job，报 "workflow file issue"）。smoke.mjs 已在主干，无需条件跳过。
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
