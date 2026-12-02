@@ -358,8 +358,6 @@ async function main() {
           rendererSrc: window.PDFViewerApplicationOptions && window.PDFViewerApplicationOptions.get('rendererSrc'),
           iccUrl: window.PDFViewerApplicationOptions && window.PDFViewerApplicationOptions.get('iccUrl'),
           scripts: typeof Toast === 'object' && typeof CacheContext === 'object',
-          prevTitle: (document.getElementById('previous') || {}).title || '',
-          nextTitle: (document.getElementById('next') || {}).title || '',
         });
       })()`);
       if (typeof raw === 'string' && raw.startsWith('{')) {
@@ -377,9 +375,24 @@ async function main() {
         /^chrome-extension:\/\/.*web\/iccs\/$/.test(pdfState.iccUrl || ''),
       JSON.stringify(pdfState && { w: pdfState.workerSrc, r: pdfState.rendererSrc, i: pdfState.iccUrl }));
     check('PDF 页面内的翻译脚本已就位', !!pdfState && pdfState.scripts === true, String(pdfState && pdfState.scripts));
+    // l10n 是异步的（locale.json → zh-CN/viewer.ftl 两次 fetch），必须轮询等它落地：
+    // 只采样一次会在慢机器/CI 上读到空 title（实测 Ubuntu runner 稳定复现）
+    let pdfL10n = { prev: '', next: '' };
+    for (let i = 0; i < 40; i++) {
+      const raw = await pdfEval(`(function(){
+        return JSON.stringify({
+          prev: (document.getElementById('previous') || {}).title || '',
+          next: (document.getElementById('next') || {}).title || '',
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        pdfL10n = JSON.parse(raw);
+        if (pdfL10n.prev) break;
+      }
+      await sleep(200);
+    }
     check('PDF 查看器界面为中文（l10n 生效）',
-      !!pdfState && pdfState.prevTitle === '上一页' && pdfState.nextTitle === '下一页',
-      JSON.stringify(pdfState && { prev: pdfState.prevTitle, next: pdfState.nextTitle }));
+      pdfL10n.prev === '上一页' && pdfL10n.next === '下一页', JSON.stringify(pdfL10n));
 
     // 6) PDF「翻译本页」：文本层段落模型 → mock API → 原位浮层（升级 PDF.js 后最容易静默弄坏的一条链路）
     const swTargets = await cdp.send('Target.getTargets');
