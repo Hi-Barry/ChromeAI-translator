@@ -531,10 +531,10 @@
         // PDF.js 6.4+ 内置 ICC 配色（qcms）会去拉 iccs/ 下的配置文件，
         // 不显式给绝对路径会去扩展根目录的上一级找 → 控制台 404 且颜色转换失效
         iccUrl: chrome.runtime.getURL('vendor/pdfjs/web/iccs/'),
-        // 界面语言：扩展自己的 UI（设置页/侧边栏/弹窗）全中文，PDF 查看器保持一致。
-        // 不跟随 navigator.language——否则同一台机器上会变成中英混搭。
-        // 只打包了 zh-CN / zh-TW 两份 FTL，其它值会回落到 viewer.mjs 内置的英文串。
-        locale: 'zh-CN',
+        // 界面语言：PDF.js 6.5 的 l10n 语言只认 localeProperties.lang（不是 locale！），
+        // 默认值是 navigator.language。这里强制中文，避免英文环境拿到不存在的 en-US
+        // 语言包（我们只 vendored zh-CN / zh-TW）导致所有按钮 label/title 变成空串。
+        localeProperties: { lang: 'zh-CN' },
         disablePreferences: true,
         defaultUrl: '',
       });

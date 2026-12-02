@@ -221,8 +221,10 @@ test('PDF.js：中文界面（只打包 zh-CN / zh-TW，且强制 zh-CN）', () 
   const map = JSON.parse(fs.readFileSync(path.join(localeDir, 'locale.json'), 'utf8'));
   assert.equal(map['zh-cn'], 'zh-CN/viewer.ftl');
   assert.equal(map['zh-tw'], 'zh-TW/viewer.ftl');
-  // 强制中文，不跟随浏览器语言（否则中英混搭）
-  assert.match(read('pdf-viewer-init.js'), /locale: 'zh-CN'/, 'AppOptions 未强制中文界面');
+  // 强制中文，不跟随浏览器语言；注意 PDF.js 6.5 只认 localeProperties.lang（locale 是无效键）
+  const init = read('pdf-viewer-init.js');
+  assert.match(init, /localeProperties: \{ lang: 'zh-CN' \}/, 'AppOptions 未强制中文界面');
+  assert.doesNotMatch(init, /^\s*locale: '/m, 'locale 不是 PDF.js 6.5 的界面语言开关，写了也是空转');
 });
 
 test('PDF.js：中文 FTL 关键串齐全（工具栏/侧边栏）', () => {
