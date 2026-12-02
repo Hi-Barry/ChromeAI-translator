@@ -209,18 +209,21 @@ test('PDF.js：worker/sandbox 仍走 polyfill 包装（不动上游文件本身�
 test('PDF.js：中文界面（只打包 zh-CN / zh-TW，且强制 zh-CN）', () => {
   const localeDir = path.join(ROOT, 'vendor/pdfjs/web/locale');
   assert.ok(fs.existsSync(path.join(localeDir, 'locale.json')), '缺 locale.json');
-  ['zh-CN', 'zh-TW'].forEach((loc) => {
+  ['zh-CN', 'zh-TW', 'en-US'].forEach((loc) => {
     const ftl = path.join(localeDir, loc, 'viewer.ftl');
     assert.ok(fs.existsSync(ftl), `缺 ${loc}/viewer.ftl`);
     assert.ok(fs.statSync(ftl).size > 10000, `${loc}/viewer.ftl 体积异常，可能没下载完整`);
   });
   // 只打中文：不许把上游 114 种语言一起塞进仓库（体积换不来价值）
   const locales = fs.readdirSync(localeDir).filter((n) => fs.statSync(path.join(localeDir, n)).isDirectory());
-  assert.deepEqual(locales.sort(), ['zh-CN', 'zh-TW'], `locale 目录应只有中文两份，实际：${locales.join(',')}`);
+  assert.deepEqual(locales.sort(), ['en-US', 'zh-CN', 'zh-TW'],
+    `locale 目录应只有中文两份 + en-US 兜底，实际：${locales.join(',')}`);
   // locale.json 必须能映射到我们打包的两个目录
   const map = JSON.parse(fs.readFileSync(path.join(localeDir, 'locale.json'), 'utf8'));
   assert.equal(map['zh-cn'], 'zh-CN/viewer.ftl');
   assert.equal(map['zh-tw'], 'zh-TW/viewer.ftl');
+  // en-US 是上游兜底语言：少了它，非中文环境会拿到空串界面（实测 CI 复现）
+  assert.equal(map['en-us'], 'en-US/viewer.ftl');
   // 强制中文，不跟随浏览器语言；注意 PDF.js 6.5 只认 localeProperties.lang（locale 是无效键）
   const init = read('pdf-viewer-init.js');
   assert.match(init, /localeProperties: \{ lang: 'zh-CN' \}/, 'AppOptions 未强制中文界面');

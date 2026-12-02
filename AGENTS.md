@@ -1,6 +1,6 @@
 # 仓库指南
 
-> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.10.0（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
+> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.10.1（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
 
 ---
 
@@ -340,8 +340,9 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
   2) `build/` 覆盖 `pdf.mjs` `pdf.worker.mjs` `pdf.renderer.mjs` `pdf.sandbox.mjs`（**保留**我们的
      `pdf.worker.polyfill.mjs` / `pdf.sandbox.polyfill.mjs` 包装，别用上游文件顶掉），删掉 `//# sourceMappingURL` 行
   3) `web/` 覆盖 `viewer.mjs` `viewer.css` + `cmaps/ standard_fonts/ wasm/ images/ iccs/`；
-     `locale/` **只打包** `locale.json` + `zh-CN/` `zh-TW/` 两份 FTL（约 96KB，其余 112 种语言不要，
-     PDF.js 只按需拉取选中的那一份）；`locale.json` 保持上游原样不裁剪
+     `locale/` **只打包** `locale.json` + `zh-CN/` `zh-TW/` `en-US/` 三份 FTL（约 130KB，其余 111 种
+     语言不要，PDF.js 只按需拉取选中的那一份）；`locale.json` 保持上游原样不裁剪。
+     `en-US` 必须带上：它是上游的兜底语言，缺了以后任何非中文环境都会因为 404 得到**空串界面**
   4) **重新打 file:// 放行补丁**（`web/viewer.mjs` 的 `validateFileURL`：`origin === "null"` 且 `file:` 前缀时放行），
      否则扩展页打开本地 PDF 直接报 `pdfjs-loading-error`；有守卫测试
   5) `pdf-viewer-init.js` 的 `webviewerloaded` 里补齐 AppOptions：`workerSrc`（指向 polyfill 包装）、
