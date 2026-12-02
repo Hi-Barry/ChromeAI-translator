@@ -29,3 +29,15 @@ Thumbs.db
 .workflow/wiki-index.json
 .workflow/*.lock
 .workflow/tmp/
+
+# 凭据与打包私钥（提交即泄露：CRX 私钥、OAuth/上传凭据、环境变量文件）
+*.pem
+key.pem
+*.p12
+*.pfx
+*.crx
+*.jks
+.env
+.env.*
+client_secret*.json
+token*.json
