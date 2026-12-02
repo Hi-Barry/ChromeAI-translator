@@ -1,6 +1,6 @@
 # 仓库指南
 
-> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.9.0（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
+> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.9.1（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
 
 ---
 
@@ -18,7 +18,7 @@
 - **本地离线 AI**：基于 Chrome 内置的 TranslateKit API (`window.Translator` / `window.ai.translator`)，无需网络。
 - **远程 LLM API**：兼容 OpenAI 的任意 API（DeepSeek、智谱 GLM、Kimi、MiniMax、阶跃星辰、Qwen、豆包、混元、OpenRouter、OpenCode 等，其余走「自定义模型」），支持思考模式流式输出。
 
-纯原生 JS，零构建步骤，无任何 npm 依赖。PDF.js v6.1.200（手动 vendored）实现 PDF 查看与翻译。
+纯原生 JS，零构建步骤，无任何 npm 依赖。PDF.js v6.5.438（手动 vendored）实现 PDF 查看与翻译。
 
 ---
 
@@ -137,7 +137,7 @@ manifest.json
 |------|------|
 | `./` | 所有源文件在根目录，无 src/ 分层 |
 | `icons/` | PNG 图标 (16/48/128) + HTML5 Canvas 生成器 |
-| `vendor/pdfjs/` | PDF.js v6.1.200 手动 vendored（build/ + web/ + wasm/） |
+| `vendor/pdfjs/` | PDF.js v6.5.438 手动 vendored（build/ + web/ + wasm/ + iccs/） |
 | `docs/` | README.zh-CN.md（中文版 README，英文版在根目录 README.md） |
 | `.github/workflows/` | CRX 发布工作流 |
 
@@ -293,7 +293,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | `pdf-polyfill.js` | `Math.sumPrecise` polyfill（Kahan 求和） |
 | `README.md` | 英文版 README |
 | `docs/README.zh-CN.md` | 中文版 README |
-| `vendor/pdfjs/build/pdf.mjs` | PDF.js 核心库 v6.1.200 |
+| `vendor/pdfjs/build/pdf.mjs` | PDF.js 核心库 v6.5.438（渲染已拆到 `pdf.renderer.mjs`） |
 | `vendor/pdfjs/web/viewer.mjs` | PDF.js Viewer 应用 UI |
 
 ### 配置存储键清单
@@ -317,7 +317,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | **构建** | 无 |
 | **语言** | 纯 JavaScript（ES2020+），无 TypeScript |
 | **排版工具** | 无 Prettier/ESLint |
-| **PDF 库** | PDF.js v6.1.200（vendored 于 `vendor/pdfjs/`） |
+| **PDF 库** | PDF.js v6.5.438（vendored 于 `vendor/pdfjs/`） |
 | **CI** | GitHub Actions（仅 release CRX 打包） |
 | **存储** | `chrome.storage.sync` + `chrome.storage.local` + IndexedDB + localStorage |
 
@@ -331,6 +331,25 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 - **不需要 Vision/OCR**：文本层翻译走普通文本管道（缓存/代际/降级一致）。扫描件无文本层时才回落到图片选区（Vision）。
 - **去水印**：`watermark.js` 用 PDF 结构识别水印（斜角偏离正交 8–82° + 字号 ≥1.8× 正文中位 + 浅色填充/低 alpha + 跨页重复；图层名命中 watermark/confidential 等仅作证据），`pdf-viewer-init.js` 在**页面 canvas 之上叠一层自己的 canvas**，只在识别出的水印文字区域内把“浅色 + 中性色”像素刷白。页面 canvas 一个像素都不动，所以深色正文/彩色商标原理上不可能被误伤。文本层同步剔除水印 span（消除“选区幽灵方块”与“复制带水印字”）。
 - **两条死路（别再走）**：① 整页改写页面 canvas（实测页眉暗像素 9904→6161、彩色像素 10830→3078，且与 pdf.js 分块绘制有竞态：慢机器水印复活、快机器页眉被抹）；② 用 `operationsFilter` 删水印算子（实测页眉块 op 382–439 整块不再绘制）。
+- **vendor 升级流程（PDF.js）**：`vendor/pdfjs/` 是手工 vendored 的官方 `pdfjs-<v>-dist.zip`。
+  1) 下载 https://github.com/mozilla/pdf.js/releases/download/v<ver>/pdfjs-<ver>-dist.zip
+  2) `build/` 覆盖 `pdf.mjs` `pdf.worker.mjs` `pdf.renderer.mjs` `pdf.sandbox.mjs`（**保留**我们的
+     `pdf.worker.polyfill.mjs` / `pdf.sandbox.polyfill.mjs` 包装，别用上游文件顶掉），删掉 `//# sourceMappingURL` 行
+  3) `web/` 覆盖 `viewer.mjs` `viewer.css` + `cmaps/ standard_fonts/ wasm/ images/ iccs/`（不打包 `locale/`，
+     英文串内置在 viewer.mjs 里）
+  4) **重新打 file:// 放行补丁**（`web/viewer.mjs` 的 `validateFileURL`：`origin === "null"` 且 `file:` 前缀时放行），
+     否则扩展页打开本地 PDF 直接报 `pdfjs-loading-error`；有守卫测试
+  5) `pdf-viewer-init.js` 的 `webviewerloaded` 里补齐 AppOptions：`workerSrc`（指向 polyfill 包装）、
+     `sandboxBundleSrc`、`rendererSrc`、`wasmUrl`、`cMapUrl`、`standardFontDataUrl`、`iccUrl` ——
+     6.5 的默认值是相对文档的 `../build/`，在扩展根目录会解析到不存在的上级目录
+  6) `pdf-viewer.html` 从新版 `web/viewer.html` 重新生成后**重新打我们的头部/尾部改动**（CSP 加 `file:`、
+     去掉 l10n link、加 polyfill + 本项目脚本列表）；6.4→6.5 新增了 `#signatureProperties` 等 DOM 节点，
+     漏了会让 viewer 找不到节点报错
+  7) 跑 `node --test` + `node scripts/e2e/smoke.mjs`（后者含 PDF 加载/文本层/翻译本页整条链路）
+  8) 同步各处版本号：`AGENTS.md` / `README.md` / `docs/README.zh-CN.md` / `pdf-polyfill.js` 注释（有守卫测试比对 `pdf.mjs` 里的真实版本）
+- **vendor 陷阱（已随版本变化）**：6.1.200 时我们给 `pdf.mjs` 打过 `operationsFilter(i, operatorList)` 双参补丁
+  （对齐上游 PR #21868）；**6.5.438 上游已自带双参**，升级后不要重复打补丁。反过来 `viewer.mjs` 的
+  file:// 放行补丁上游**仍然没有**，每次升级都必须补回。
 - **vendor 陷阱**：`vendor/pdfjs/build/pdf.mjs` 的 `beginMarkedContentProps` 里**绝不能**按 `window.__pdfRemoveWatermark` 去跳过 `/Artifact` 内容块 —— Word 导出的规格书把**页眉、页脚、页码全部标成 Artifact**，那样会让它们随开关一起消失（实测整个页眉块 + 页脚 “1 / 59” 都没了）。这条已有守卫测试。
 - 验证语料：TI NE555 数据手册（39 页文本型）、ESP32 数据手册、以及 `artifact.pdf`/`plain.pdf` 两份合成水印 PDF（`~/.pdftest` 生成器脚本不做入库）。
 

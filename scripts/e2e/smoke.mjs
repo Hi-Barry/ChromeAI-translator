@@ -58,10 +58,47 @@ function findChrome() {
 }
 
 // ---------- 测试页 + OpenAI 兼容 mock ----------
+
+// 最小合法 PDF（带 xref 偏移）：单页 + Helvetica 文本，用来实测 vendored PDF.js 能否加载/渲染文本层
+function makeMinimalPdf() {
+  const content = 'BT /F1 24 Tf 40 120 Td (Hello PDF.js vendored) Tj ET';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ];
+  let out = '%PDF-1.7\n';
+  const offsets = [];
+  objects.forEach((body, i) => {
+    offsets.push(out.length);
+    out += `${i + 1} 0 obj\n${body}\nendobj\n`;
+  });
+  const xrefStart = out.length;
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  offsets.forEach((off) => {
+    out += String(off).padStart(10, '0') + ' 00000 n \n';
+  });
+  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}
+
 function startFixture() {
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>E2E Fixture</title></head>
 <body style="font:16px system-ui;max-width:720px;margin:40px auto"><p id="target">${SHARED_TEXT}</p></body></html>`;
+  const pdfBytes = makeMinimalPdf();
   const server = createServer((req, res) => {
+    if (req.url === '/test.pdf') {
+      res.writeHead(200, {
+        'Content-Type': 'application/pdf',
+        'Content-Length': pdfBytes.length,
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Headers': '*',
+      });
+      res.end(pdfBytes);
+      return;
+    }
     if (req.url.startsWith('/v1/')) {
       let body = '';
       req.on('data', (c) => (body += c));
@@ -292,6 +329,88 @@ async function main() {
     check('选区翻译返回 mock 译文', translated === EXPECTED, String(translated));
     const popupText = await evalInWorld(`(document.getElementById('ai-translator-popup') || {}).innerText || ''`);
     check('弹窗渲染出译文', String(popupText).includes(EXPECTED), String(popupText).slice(0, 120));
+
+    // 5) PDF 查看器：vendored PDF.js 能加载文档、跑通 worker、渲染出文本层
+    const pdfTarget = await cdp.send('Target.createTarget', {
+      url: `chrome-extension://${extId}/pdf-viewer.html?file=http://127.0.0.1:${FIXTURE_PORT}/test.pdf`,
+    });
+    const pdfSession = (await cdp.send('Target.attachToTarget', { targetId: pdfTarget.result.targetId, flatten: true })).result.sessionId;
+    const pdfEval = async (expression) => {
+      const res = await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, pdfSession);
+      if (res.result?.exceptionDetails) {
+        return `EXCEPTION: ${res.result.exceptionDetails.exception?.description?.slice(0, 200)}`;
+      }
+      return res.result?.result?.value;
+    };
+    // 等文档加载 + 首页渲染 + 文本层建立
+    let pdfState = null;
+    for (let i = 0; i < 40; i++) {
+      await sleep(250);
+      const raw = await pdfEval(`(function(){
+        var app = window.PDFViewerApplication;
+        return JSON.stringify({
+          hasApp: !!app,
+          pages: app && app.pdfDocument ? app.pdfDocument.numPages : 0,
+          spans: document.querySelectorAll('.textLayer span').length,
+          text: (document.querySelector('.textLayer') || {}).textContent || '',
+          fileUrl: window.__pdfExtensionFileUrl || '',
+          workerSrc: window.PDFViewerApplicationOptions && window.PDFViewerApplicationOptions.get('workerSrc'),
+          rendererSrc: window.PDFViewerApplicationOptions && window.PDFViewerApplicationOptions.get('rendererSrc'),
+          iccUrl: window.PDFViewerApplicationOptions && window.PDFViewerApplicationOptions.get('iccUrl'),
+          scripts: typeof Toast === 'object' && typeof CacheContext === 'object',
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        pdfState = JSON.parse(raw);
+        if (pdfState.pages > 0 && pdfState.spans > 0) break;
+      }
+    }
+    check('PDF 文档已加载（1 页）', pdfState && pdfState.pages === 1, JSON.stringify(pdfState));
+    check('PDF 文本层已渲染', !!pdfState && pdfState.spans > 0, JSON.stringify(pdfState && { spans: pdfState.spans }));
+    check('PDF 文本内容正确', !!pdfState && String(pdfState.text).includes('Hello PDF.js'), String(pdfState && pdfState.text).slice(0, 80));
+    check('PDF ?file= 参数被接管', !!pdfState && String(pdfState.fileUrl).includes('/test.pdf'), String(pdfState && pdfState.fileUrl));
+    check('PDF worker/renderer/icc 路径为扩展绝对 URL',
+      !!pdfState && /^chrome-extension:\/\/.*build\/pdf\.worker\.polyfill\.mjs$/.test(pdfState.workerSrc || '') &&
+        /^chrome-extension:\/\/.*build\/pdf\.renderer\.mjs$/.test(pdfState.rendererSrc || '') &&
+        /^chrome-extension:\/\/.*web\/iccs\/$/.test(pdfState.iccUrl || ''),
+      JSON.stringify(pdfState && { w: pdfState.workerSrc, r: pdfState.rendererSrc, i: pdfState.iccUrl }));
+    check('PDF 页面内的翻译脚本已就位', !!pdfState && pdfState.scripts === true, String(pdfState && pdfState.scripts));
+
+    // 6) PDF「翻译本页」：文本层段落模型 → mock API → 原位浮层（升级 PDF.js 后最容易静默弄坏的一条链路）
+    const swTargets = await cdp.send('Target.getTargets');
+    const sw = (swTargets.result?.targetInfos || []).find(
+      (t) => t.type === 'service_worker' && String(t.url || '').includes(extId)
+    );
+    if (sw) {
+      const swSession = (await cdp.send('Target.attachToTarget', { targetId: sw.targetId, flatten: true })).result.sessionId;
+      await cdp.send('Runtime.evaluate', {
+        expression: `chrome.tabs.query({}, function (tabs) {
+          var t = tabs.find(function (x) { return String(x.url || '').indexOf('pdf-viewer.html') >= 0; });
+          if (!t) return;
+          chrome.runtime.sendMessage({ action: 'trigger-page-translate-all', _targetTabId: t.id }, function () {});
+        }); 'sent'`,
+        returnByValue: true,
+      }, swSession);
+    }
+    let pdfOverlays = 0;
+    let pdfOverlayText = '';
+    for (let i = 0; i < 50; i++) {
+      await sleep(300);
+      const raw = await pdfEval(`(function(){
+        var nodes = document.querySelectorAll('.ai-pdf-translation');
+        return JSON.stringify({ n: nodes.length, text: nodes[0] ? (nodes[0].innerText || '') : '' });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        const parsed = JSON.parse(raw);
+        if (parsed.n > 0) {
+          pdfOverlays = parsed.n;
+          pdfOverlayText = parsed.text;
+          break;
+        }
+      }
+    }
+    check('PDF「翻译本页」产出原位浮层（文本层段落模型 + mock API）', pdfOverlays > 0, `overlays=${pdfOverlays}`);
+    check('PDF 浮层内含 mock 译文', String(pdfOverlayText).includes('[译]'), String(pdfOverlayText).slice(0, 80));
 
   } finally {
     try {

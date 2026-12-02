@@ -42,7 +42,7 @@ No key configured = falls back to offline mode automatically.
 
 ## PDF viewer
 
-Powered by PDF.js v6.1.200 (bundled). All cmaps and standard fonts are local, no CDN.
+Powered by PDF.js v6.5.438 (bundled). All cmaps, standard fonts and ICC profiles are local, no CDN.
 
 - Intercepts `.pdf` URLs and `Content-Type: application/pdf`
 - Drag-and-drop local PDF files (requires "Allow access to file URLs" in chrome://extensions)
@@ -78,7 +78,7 @@ Options page covers:
 ├── image-translate.js      OCR / image translation
 ├── tests/                  node --test source-level + pure-logic tests
 ├── icons/
-├── vendor/pdfjs/           PDF.js v6.1.200 (cmaps, fonts, wasm)
+├── vendor/pdfjs/           PDF.js v6.5.438 (cmaps, fonts, wasm, iccs)
 ```
 
 ## License

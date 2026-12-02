@@ -154,3 +154,52 @@ test('PDF：项目符号按组翻译（单条只有一行高，放不下译文�
   assert.match(src, /function groupPdfParagraphs/, '缺少列表分组');
   assert.match(src, /Math\.max\(0, out\.length - 10\)/, '分组需回溯查找同栏同缩进的上一条（双栏交错）');
 });
+
+// ==================== vendored PDF.js 版本与升级守卫 ====================
+// 升级 vendor/pdfjs 时必须同步：文档版本号、file: 白名单补丁、新模块路径。
+
+test('PDF.js：vendor 实际版本与文档/README 标注一致', () => {
+  const pdf = read('vendor/pdfjs/build/pdf.mjs');
+  const m = pdf.match(/version = "(\d+\.\d+\.\d+)"/);
+  assert.ok(m, '无法从 pdf.mjs 读出 PDF.js 版本号');
+  const version = m[1];
+  ['AGENTS.md', 'README.md', 'docs/README.zh-CN.md'].forEach((file) => {
+    assert.ok(read(file).includes(version), `${file} 未同步 PDF.js 版本号 v${version}`);
+  });
+  // 旧版本号不得残留（升级只改一处漏改另一处是最常见的漂移）
+  assert.equal(/v6\.1\.200/.test(read('AGENTS.md')), false, 'AGENTS.md 残留旧 PDF.js 版本号');
+});
+
+test('PDF.js：vendor 的 viewer.mjs 保留 file:// 放行补丁', () => {
+  const src = read('vendor/pdfjs/web/viewer.mjs');
+  // 上游按 origin 相等才放行，扩展页（chrome-extension://）打开 file: PDF 会被判跨源
+  assert.match(src, /fileOrigin === "null"/, 'file: 的 origin 恒为 "null"，必须有专门放行分支');
+  assert.match(src, /file\.startsWith\("file:"\)/, '必须按 file: 前缀放行');
+});
+
+test('PDF.js：6.5 起渲染拆到 pdf.renderer.mjs，必须 vendored 且显式配置路径', () => {
+  assert.ok(fs.existsSync(path.join(ROOT, 'vendor/pdfjs/build/pdf.renderer.mjs')),
+    '缺少 pdf.renderer.mjs（6.5+ 渲染模块）');
+  const init = read('pdf-viewer-init.js');
+  assert.match(init, /rendererSrc:/, '未显式设置 rendererSrc，viewer 会按 ../build/ 相对扩展根目录解析到不存在路径');
+  assert.match(init, /iccUrl:/, '未显式设置 iccUrl，ICC 配色会去扩展根目录上级找 → 404');
+});
+
+test('PDF.js：pdf-viewer.html 用 vendored 绝对路径加载 build/web，且不再引 l10n 资源', () => {
+  const html = read('pdf-viewer.html');
+  assert.match(html, /vendor\/pdfjs\/build\/pdf\.mjs/, '必须加载 vendored pdf.mjs');
+  assert.match(html, /vendor\/pdfjs\/web\/viewer\.mjs/, '必须加载 vendored viewer.mjs');
+  assert.match(html, /vendor\/pdfjs\/web\/viewer\.css/, '必须加载 vendored viewer.css');
+  assert.match(html, /pdf-polyfill\.js/, '旧版 Chrome 缺 Math.sumPrecise，必须先加载补丁');
+  assert.doesNotMatch(html, /type="application\/l10n"/, '不打包 locale 目录，不能引 l10n 资源');
+  // 上游 6.5 的 DOM：少了签名属性面板，viewer.mjs 会找不到节点
+  assert.match(html, /id="signatureProperties"/, 'DOM 未跟随上游 6.5（缺签名属性面板节点）');
+});
+
+test('PDF.js：worker/sandbox 仍走 polyfill 包装（不动上游文件本身）', () => {
+  const workerWrapper = read('vendor/pdfjs/build/pdf.worker.polyfill.mjs');
+  assert.match(workerWrapper, /Math\.sumPrecise/, 'worker 包装必须补 Math.sumPrecise');
+  assert.match(workerWrapper, /import '\.\/pdf\.worker\.mjs'/, '必须再加载真正的 worker');
+  const init = read('pdf-viewer-init.js');
+  assert.match(init, /pdf\.worker\.polyfill\.mjs/, 'workerSrc 必须指向包装文件');
+});

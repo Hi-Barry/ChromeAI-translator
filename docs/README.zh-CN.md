@@ -38,7 +38,7 @@ chrome://extensions → 开发者模式 → 加载已解压的扩展 → 选本�
 
 ## PDF 查看器
 
-基于 PDF.js v6.1.200（全量打包，cmaps、字体、wasm 都在本地）。
+基于 PDF.js v6.5.438（全量打包，cmaps、字体、wasm、ICC 都在本地）。
 
 - 自动拦截 `.pdf` 链接和 `Content-Type: application/pdf`
 - 支持拖拽本地 PDF 文件（需在 chrome://extensions 开启「允许访问文件网址」）
@@ -74,7 +74,7 @@ chrome://extensions → 开发者模式 → 加载已解压的扩展 → 选本�
 ├── image-translate.js     图片 OCR 翻译
 ├── tests/                 node --test 测试（含源码级守卫）
 ├── icons/
-└── vendor/pdfjs/          PDF.js v6.1.200
+└── vendor/pdfjs/          PDF.js v6.5.438
 ```
 
 ## 许可证

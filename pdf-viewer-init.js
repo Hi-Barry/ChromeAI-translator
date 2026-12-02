@@ -521,10 +521,16 @@
       opts.setAll({
         workerSrc: chrome.runtime.getURL('vendor/pdfjs/build/pdf.worker.polyfill.mjs'),
         sandboxBundleSrc: chrome.runtime.getURL('vendor/pdfjs/build/pdf.sandbox.polyfill.mjs'),
+        // pdf.js 6.5 起把渲染拆出独立 renderer 模块（默认 worker 渲染关闭时不加载），
+        // 显式给绝对路径，避免它按「相对本文档」去 ../build/ 解析（扩展根目录没有上一级）
+        rendererSrc: chrome.runtime.getURL('vendor/pdfjs/build/pdf.renderer.mjs'),
         wasmUrl: chrome.runtime.getURL('vendor/pdfjs/web/wasm/'),
         // CMap 和标准字体数据路径（相对于 worker 脚本的 URL）
         cMapUrl: chrome.runtime.getURL('vendor/pdfjs/web/cmaps/'),
         standardFontDataUrl: chrome.runtime.getURL('vendor/pdfjs/web/standard_fonts/'),
+        // PDF.js 6.4+ 内置 ICC 配色（qcms）会去拉 iccs/ 下的配置文件，
+        // 不显式给绝对路径会去扩展根目录的上一级找 → 控制台 404 且颜色转换失效
+        iccUrl: chrome.runtime.getURL('vendor/pdfjs/web/iccs/'),
         disablePreferences: true,
         defaultUrl: '',
       });

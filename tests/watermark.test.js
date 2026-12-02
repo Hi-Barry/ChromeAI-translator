@@ -11,7 +11,7 @@ const assert = require('node:assert');
 
 const WM = require('../watermark.js');
 
-// pdf.js 的算子常量（与 vendored 6.1.200 一致）
+// pdf.js 的算子常量（与 vendored 6.5.438 一致）
 const OPS = {
   save: 10, restore: 11, transform: 12, setGState: 9,
   beginText: 31, setTextMatrix: 34, moveText: 37, setLeadingMoveText: 38,
