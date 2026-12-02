@@ -177,13 +177,62 @@ async function main() {
         translationMode: 'remote',
         apiKey: 'sk-smoke',
         apiBaseUrl: `http://127.0.0.1:${FIXTURE_PORT}/v1`,
-        model: 'gpt-4o-mini',
+        model: 'deepseek-flash',
         targetLanguage: 'zh-CN',
       })}).then(() => 'ok')`,
       awaitPromise: true,
       returnByValue: true,
     }, optSession);
     check('设置页可写入配置', cfg.result?.result?.value === 'ok', JSON.stringify(cfg.result));
+
+    // 2.1) 模型下拉必须由 config.js 清单渲染（唯一数据源），不允许残留死模型
+    await sleep(300);
+    const listProbe = await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+        const sel = document.getElementById('model');
+        const img = document.getElementById('imageModel');
+        const values = [...sel.options].map((o) => o.value);
+        return JSON.stringify({
+          textCount: values.length,
+          imageCount: img.options.length,
+          groups: [...sel.querySelectorAll('optgroup')].map((g) => g.label),
+          selected: sel.value,
+          imageSelected: img.value,
+          chips: document.querySelectorAll('#textPresetChips .preset-btn').length,
+          dead: ['gpt-4o-mini', 'gpt-4o', 'deepseek-chat', 'deepseek-reasoner', 'kimi-k2.6',
+            'Qwen/Qwen3-VL-235B-A22B-Instruct', 'moonshotai/Kimi-K2.6'].filter((v) => values.includes(v)),
+        });
+      })()`,
+      returnByValue: true,
+    }, optSession);
+    const modelList = JSON.parse(listProbe.result?.result?.value || '{}');
+    check('文本模型下拉已渲染（>=20 项）', modelList.textCount >= 20, JSON.stringify(modelList));
+    check('图片模型下拉已渲染（>=8 项）', modelList.imageCount >= 8, JSON.stringify(modelList));
+    check('地址胶囊已渲染（10 个供应商）', modelList.chips === 10, `chips=${modelList.chips}`);
+    check('下拉无死模型（OpenAI / deepseek-chat / kimi-k2.6 / SiliconFlow 中转）',
+      Array.isArray(modelList.dead) && modelList.dead.length === 0, JSON.stringify(modelList.dead));
+    check('翻译专用组存在', Array.isArray(modelList.groups) && modelList.groups.includes('翻译专用（短文本 4K）'), JSON.stringify(modelList.groups));
+    check('当前选中项为写入的 deepseek-flash',
+      modelList.selected === 'deepseek-flash' && modelList.imageSelected === 'deepseek-flash', JSON.stringify(modelList));
+
+    // 2.2) 选中清单内模型应自动回填它的 API 地址（防「模型/地址错配」404）
+    const autofill = await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+        const sel = document.getElementById('model');
+        sel.value = 'kimi-k3.1-pro';
+        sel.dispatchEvent(new Event('change'));
+        const base = document.getElementById('apiBaseUrl').value;
+        const img = document.getElementById('imageModel');
+        img.value = 'qwen3-vl-plus';
+        img.dispatchEvent(new Event('change'));
+        return JSON.stringify({ base, imageBase: document.getElementById('imageApiBaseUrl').value });
+      })()`,
+      returnByValue: true,
+    }, optSession);
+    const filled = JSON.parse(autofill.result?.result?.value || '{}');
+    check('选中 Kimi 模型自动回填 Moonshot 地址', filled.base === 'https://api.moonshot.cn/v1', JSON.stringify(filled));
+    check('选中 Qwen 图片模型自动回填 DashScope 地址',
+      filled.imageBase === 'https://dashscope.aliyuncs.com/compatible-mode/v1', JSON.stringify(filled));
 
     // 3) 打开测试页，确认内容脚本注入
     const pageTarget = await cdp.send('Target.createTarget', { url: `http://127.0.0.1:${FIXTURE_PORT}/` });

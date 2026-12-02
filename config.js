@@ -32,8 +32,8 @@ const DEFAULT_CONFIG = {
   // 翻译模式：用户首选模式，实际使用请调用 getEffectiveMode()
   translationMode: TRANSLATION_MODE.REMOTE,
   apiKey: '',
-  apiBaseUrl: 'https://api.openai.com/v1',
-  model: 'gpt-4o-mini',
+  apiBaseUrl: 'https://api.deepseek.com/v1',
+  model: 'deepseek-flash',
   customModel: '',
   targetLanguage: 'zh-CN',
   systemPrompt: '你是一个专业的翻译助手。请将用户提供的文本翻译成目标语言，只返回翻译结果，保留原文的段落结构和换行，不要添加解释或其他内容。必须翻译全部文本内容，包括单词、短语和列表项，不要原样照搬（专有名词除外）。',
@@ -44,8 +44,8 @@ const DEFAULT_CONFIG = {
   // ==================== 图片翻译模型配置（独立双模型）====================
   // 用于扫描件 PDF / 图片内容的 OCR + 翻译，调用多模态 LLM
   imageApiKey: '',
-  imageApiBaseUrl: 'https://api.moonshot.ai/v1',
-  imageModel: 'kimi-k2.6',
+  imageApiBaseUrl: 'https://api.deepseek.com/v1',
+  imageModel: 'deepseek-flash',
   imageCustomModel: '',
   imageSystemPrompt: '你是一个专业的 OCR + 翻译助手。请识别图片中的所有文字，将其翻译成目标语言，只返回译文，保留原文的段落结构。',
 
@@ -77,38 +77,151 @@ const DEFAULT_CONFIG = {
   debugLog: false
 };
 
-// 图片翻译模型预设列表（已知多模态模型）
-// 唯一数据源：options.js 的 renderImageModelOptions() 据此生成下拉框，
-// options.html 不再手写一份相同的 option（避免两份清单漂移）
-// 用户也可选「自定义模型」手动输入
-// 注意：官方 API 不用 provider/ 前缀，SiliconFlow 中转需要 provider/ 前缀
-const IMAGE_MODEL_OPTIONS = [
-  // Moonshot 官方 API
-  { value: 'kimi-k2.6', label: 'Kimi K2.6 (Moonshot)', group: 'Moonshot (Kimi)' },
-  // MiniMax 官方 API（注意大写 M）
-  { value: 'MiniMax-M3', label: 'MiniMax-M3', group: 'MiniMax' },
-  // Qwen 官方 API（DashScope）
-  { value: 'qwen-vl-max', label: 'Qwen-VL-Max (DashScope)', group: 'Qwen (通义千问)' },
-  { value: 'qwen3-vl-plus', label: 'Qwen3-VL-Plus (DashScope)', group: 'Qwen (通义千问)' },
-  // SiliconFlow 中转（需要 provider/ 前缀）
-  { value: 'Qwen/Qwen3-VL-235B-A22B-Instruct', label: 'Qwen3-VL-235B (SiliconFlow)', group: 'SiliconFlow 中转' },
-  { value: 'Qwen/Qwen3-VL-30B-A3B-Instruct', label: 'Qwen3-VL-30B-A3B (SiliconFlow)', group: 'SiliconFlow 中转' },
-  { value: 'moonshotai/Kimi-K2.6', label: 'Kimi-K2.6 (SiliconFlow)', group: 'SiliconFlow 中转' },
-  // 自定义
-  { value: 'custom', label: '自定义模型', group: '其他' }
+// ==================== 供应商 Base URL（唯一出处）====================
+// 下拉项各自携带所属 baseUrl：选中模型时自动回填 API 地址，避免「模型与地址错配」的 404。
+// 未列入清单的供应商（OpenAI 等）走「自定义模型」，地址手动填写。
+const PROVIDER_BASE_URLS = {
+  deepseek: 'https://api.deepseek.com/v1',
+  bigmodel: 'https://open.bigmodel.cn/api/paas/v4',
+  moonshot: 'https://api.moonshot.cn/v1',
+  minimax: 'https://api.minimax.cn/v1',
+  stepfun: 'https://api.stepfun.com/v1',
+  dashscope: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+  volcengine: 'https://ark.cn-beijing.volces.com/api/v3',
+  hunyuan: 'https://api.hunyuan.cloud.tencent.com/v1',
+  openrouter: 'https://openrouter.ai/api/v1',
+  opencode: 'https://opencode.ai/inference/openai/v1'
+};
+
+// 地址栏预设胶囊（options.js 渲染，options.html 不再手写）
+const PROVIDER_PRESETS = [
+  { label: 'DeepSeek', url: PROVIDER_BASE_URLS.deepseek },
+  { label: '智谱 GLM', url: PROVIDER_BASE_URLS.bigmodel },
+  { label: 'Kimi', url: PROVIDER_BASE_URLS.moonshot },
+  { label: 'MiniMax', url: PROVIDER_BASE_URLS.minimax },
+  { label: '阶跃星辰', url: PROVIDER_BASE_URLS.stepfun },
+  { label: '阿里百炼', url: PROVIDER_BASE_URLS.dashscope },
+  { label: '火山方舟', url: PROVIDER_BASE_URLS.volcengine },
+  { label: '腾讯混元', url: PROVIDER_BASE_URLS.hunyuan },
+  { label: 'OpenRouter', url: PROVIDER_BASE_URLS.openrouter },
+  { label: 'OpenCode', url: PROVIDER_BASE_URLS.opencode }
 ];
 
+// 文本翻译模型预设列表（唯一数据源）
+// options.js 的 renderModelOptions() 据此生成下拉框（optgroup 按 group 首次出现顺序），
+// options.html 不再手写 option（避免两份清单漂移）。
+// 约定：只保留各家当前一代模型；旧模型由 LEGACY_MODEL_MAP 做一次性迁移。
+// 「翻译专用」组的上下文约 4K，只适合短句/段落，不适合整页。
+const TEXT_MODEL_OPTIONS = [
+  // ---- DeepSeek（默认）----
+  { value: 'deepseek-flash', label: 'DeepSeek Flash（默认 · 1M · 视觉）', group: 'DeepSeek', baseUrl: PROVIDER_BASE_URLS.deepseek },
+  { value: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro（1M）', group: 'DeepSeek', baseUrl: PROVIDER_BASE_URLS.deepseek },
+  // ---- 智谱 GLM ----
+  { value: 'glm-5.3-flash', label: 'GLM-5.3-Flash（1M · 视觉）', group: '智谱 GLM', baseUrl: PROVIDER_BASE_URLS.bigmodel },
+  { value: 'glm-5.3', label: 'GLM-5.3（1M · 旗舰）', group: '智谱 GLM', baseUrl: PROVIDER_BASE_URLS.bigmodel },
+  // ---- 月之暗面 Kimi ----
+  { value: 'kimi-k3.1-pro', label: 'Kimi K3.1 Pro（1M · 视觉）', group: '月之暗面 Kimi', baseUrl: PROVIDER_BASE_URLS.moonshot },
+  { value: 'kimi-k3.1-pro-highspeed', label: 'Kimi K3.1 Pro 高速版', group: '月之暗面 Kimi', baseUrl: PROVIDER_BASE_URLS.moonshot },
+  // ---- MiniMax ----
+  { value: 'MiniMax-M3.1-Flash', label: 'MiniMax M3.1 Flash（1M · 视觉）', group: 'MiniMax', baseUrl: PROVIDER_BASE_URLS.minimax },
+  { value: 'MiniMax-M3', label: 'MiniMax M3（1M · 视觉）', group: 'MiniMax', baseUrl: PROVIDER_BASE_URLS.minimax },
+  // ---- 阶跃星辰 ----
+  { value: 'step-3.7-flash', label: 'Step 3.7 Flash（256K · 多模态）', group: '阶跃星辰', baseUrl: PROVIDER_BASE_URLS.stepfun },
+  { value: 'step-5', label: 'Step 5（1M · 多模态）', group: '阶跃星辰', baseUrl: PROVIDER_BASE_URLS.stepfun },
+  // ---- 阿里百炼 ----
+  { value: 'qwen4-max', label: 'Qwen4-Max（1M · 视觉）', group: '阿里百炼', baseUrl: PROVIDER_BASE_URLS.dashscope },
+  { value: 'qwen3.8-flash', label: 'Qwen3.8-Flash（1M · 视觉 · 快）', group: '阿里百炼', baseUrl: PROVIDER_BASE_URLS.dashscope },
+  // ---- 字节火山方舟 ----
+  { value: 'doubao-seed-2-1-pro-260915', label: '豆包 Seed 2.1 Pro（1M · 视觉）', group: '字节火山方舟', baseUrl: PROVIDER_BASE_URLS.volcengine },
+  { value: 'doubao-seed-2-1-lite-260915', label: '豆包 Seed 2.1 Lite（1M · 视觉 · 快）', group: '字节火山方舟', baseUrl: PROVIDER_BASE_URLS.volcengine },
+  // ---- 翻译专用（短文本）----
+  { value: 'qwen-mt-plus', label: 'Qwen-MT Plus（阿里）', group: '翻译专用（短文本 4K）', baseUrl: PROVIDER_BASE_URLS.dashscope },
+  { value: 'qwen-mt-flash', label: 'Qwen-MT Flash（阿里 · 快）', group: '翻译专用（短文本 4K）', baseUrl: PROVIDER_BASE_URLS.dashscope },
+  { value: 'doubao-seed-translation-250915', label: '豆包翻译（字节）', group: '翻译专用（短文本 4K）', baseUrl: PROVIDER_BASE_URLS.volcengine },
+  { value: 'hunyuan-translation', label: '混元翻译（腾讯）', group: '翻译专用（短文本 4K）', baseUrl: PROVIDER_BASE_URLS.hunyuan },
+  // ---- 聚合平台（只保留常用旗舰，其余走自定义）----
+  { value: 'anthropic/claude-sonnet-5.5', label: 'Claude Sonnet 5.5（OpenRouter）', group: '聚合平台', baseUrl: PROVIDER_BASE_URLS.openrouter },
+  { value: 'google/gemini-4-argon', label: 'Gemini 4 Argon（OpenRouter · 多模态）', group: '聚合平台', baseUrl: PROVIDER_BASE_URLS.openrouter },
+  { value: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5（OpenCode）', group: '聚合平台', baseUrl: PROVIDER_BASE_URLS.opencode },
+  { value: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash（OpenCode）', group: '聚合平台', baseUrl: PROVIDER_BASE_URLS.opencode },
+  // ---- 自定义（OpenAI 及其它任意 OpenAI 兼容服务）----
+  { value: 'custom', label: '自定义模型（任意 OpenAI 兼容）', group: '其他', baseUrl: '' }
+];
+
+// 图片翻译模型预设列表（已知多模态模型）
+// 唯一数据源：options.js 的 renderImageModelOptions() 据此生成下拉框。
+// 注意：官方 API 不用 provider/ 前缀；SiliconFlow 等中转已移除，改用「自定义模型」。
+const IMAGE_MODEL_OPTIONS = [
+  { value: 'deepseek-flash', label: 'DeepSeek Flash（默认 · 视觉）', group: 'DeepSeek', baseUrl: PROVIDER_BASE_URLS.deepseek },
+  { value: 'kimi-k3.1-pro', label: 'Kimi K3.1 Pro', group: '月之暗面 Kimi', baseUrl: PROVIDER_BASE_URLS.moonshot },
+  { value: 'MiniMax-M3.1-Flash', label: 'MiniMax M3.1 Flash', group: 'MiniMax', baseUrl: PROVIDER_BASE_URLS.minimax },
+  { value: 'qwen3-vl-plus', label: 'Qwen3-VL-Plus', group: '阿里百炼', baseUrl: PROVIDER_BASE_URLS.dashscope },
+  { value: 'qwen4-max', label: 'Qwen4-Max（视觉理解）', group: '阿里百炼', baseUrl: PROVIDER_BASE_URLS.dashscope },
+  { value: 'glm-5.3-flash', label: 'GLM-5.3-Flash', group: '智谱 GLM', baseUrl: PROVIDER_BASE_URLS.bigmodel },
+  { value: 'step-3.7-flash', label: 'Step 3.7 Flash', group: '阶跃星辰', baseUrl: PROVIDER_BASE_URLS.stepfun },
+  { value: 'doubao-seed-2-1-lite-260915', label: '豆包 Seed 2.1 Lite', group: '字节火山方舟', baseUrl: PROVIDER_BASE_URLS.volcengine },
+  { value: 'custom', label: '自定义模型', group: '其他', baseUrl: '' }
+];
+
+// 旧模型 ID → 新模型 ID（一次性迁移，避免老用户 storage 里的死 ID 直接 404）
+// 'custom' 表示该模型不再进清单，但保留原模型名走「自定义模型」以免打断现有配置
+const LEGACY_MODEL_MAP = {
+  // DeepSeek：官方已下架 chat/reasoner，v4-flash 已退役
+  'deepseek-chat': 'deepseek-flash',
+  'deepseek-reasoner': 'deepseek-v4-pro',
+  'deepseek-v4-flash': 'deepseek-flash',
+  'deepseek-v4-flash-vision-exp': 'deepseek-flash',
+  // OpenAI：不再进清单，只做兼容实现（原样保留可用）
+  'gpt-4o': 'custom',
+  'gpt-4o-mini': 'custom',
+  'gpt-4-turbo': 'custom',
+  'gpt-4-vision-preview': 'custom',
+  // Kimi：k2.x 全线下线
+  'kimi-k2.5': 'kimi-k3.1-pro',
+  'kimi-k2.6': 'kimi-k3.1-pro',
+  'kimi-k2.7-code': 'kimi-k3.1-pro',
+  'kimi-k2.7-code-highspeed': 'kimi-k3.1-pro-highspeed',
+  'kimi-latest': 'kimi-k3.1-pro',
+  'moonshot-v1-8k': 'kimi-k3.1-pro',
+  'moonshot-v1-32k': 'kimi-k3.1-pro',
+  'moonshot-v1-128k': 'kimi-k3.1-pro',
+  'moonshot-v1-auto': 'kimi-k3.1-pro',
+  // 智谱旧版
+  'glm-4.5': 'glm-5.3',
+  'glm-4.5-air': 'glm-5.3-flash',
+  'glm-4.5v': 'glm-5.3-flash',
+  'glm-4.6': 'glm-5.3',
+  'glm-4.6v': 'glm-5.3-flash',
+  'glm-4.7': 'glm-5.3',
+  'glm-4.7-flash': 'glm-5.3-flash',
+  // 视觉旧名
+  'qwen-vl-max': 'qwen3-vl-plus',
+  // MiniMax：M2.x 已下线
+  'MiniMax-M2': 'MiniMax-M3.1-Flash',
+  'MiniMax-M2.1': 'MiniMax-M3.1-Flash',
+  'MiniMax-M2.5': 'MiniMax-M3.1-Flash',
+  'MiniMax-M2.7': 'MiniMax-M3.1-Flash',
+  // SiliconFlow 中转：去列表后保留为自定义（不擅自改 base URL，避免用错 key）
+  'Qwen/Qwen3-VL-235B-A22B-Instruct': 'custom',
+  'Qwen/Qwen3-VL-30B-A3B-Instruct': 'custom',
+  'Qwen/Qwen3-235B-A22B': 'custom',
+  'moonshotai/Kimi-K2.6': 'custom'
+};
+
 // 支持思考模式的模型正则模式
-// 匹配已知会输出 reasoning_content 的推理/思考模型
+// 匹配已知会输出 reasoning_content / 内置推理的模型（命中后走流式 + 长超时）
+// 各家新一代模型多为「默认开启思考」，漏判会导致 30s 非流式超时；新增供应商必须同步此表
 const THINKING_MODEL_PATTERNS = [
-  /qwen3[\.\-]/i,                        // Qwen3-*, Qwen3.5-*
-  /glm[\-\.\/\s]*(4\.[5-9]|5)/i,         // GLM-4.5+, GLM-5（不含 glm-4-9b 等旧模型）
-  /deepseek[\-\.\/\s]*(r1|reasoner)/i,   // DeepSeek-R1, DeepSeek-Reasoner
-  /deepseek[\-\.\/\s]*v3[\.\-]2/i,       // DeepSeek-V3.2
-  /v3[\.\-]1[\-\.]terminus/i,            // V3.1-Terminus
-  /hunyuan[\-\.\/\s]*a13b/i,             // Hunyuan-A13B
-  /\bo1[\-\s\/]/i,                        // OpenAI o1-mini, o1-preview 等
-  /\bo1$/i,                               // OpenAI o1
+  /deepseek[\.\-\/\s]*(flash|v[3-9])/i,   // deepseek-flash / deepseek-v4-pro（默认开思考）
+  /glm[\.\-\/\s]*(4\.[5-9]|5)/i,          // GLM-4.5+ / 5.x（GLM-5.3 起不可关闭）
+  /kimi[\.\-\/\s]*k3/i,                    // Kimi K3 系列（始终推理）
+  /minimax[\.\-\/\s]*m[2-9]/i,             // MiniMax-M3 / M3.1-Flash / M2.x
+  /qwen(3[\.\-]|4[\.\-])/i,                // Qwen3.x / Qwen4（qwen-mt 翻译专用不命中）
+  /step-[3-9]/i,                             // Step-3.5/3.7-flash、Step-5
+  /doubao-seed-(evolving|[2-9])/i,           // 豆包 Seed 2.x（seed-translation 不命中）
+  /hunyuan[\.\-\/\s]*(a13b|hy[0-9])/i,      // 混元混合推理
+  /\bo[1-9][\-\s\/]|\bo[1-9]$/i,             // OpenAI o 系列（自定义模型兜底）
+  /gpt-[5-9]/i,                              // GPT-5+ 内置推理（参数不可关，走流式长超时）
 ];
 
 // 错误消息映射（用户友好的错误提示）
@@ -192,11 +305,73 @@ function modelSupportsThinking(modelName) {
  * 用于决定思考模式参数格式等供应商差异
  */
 function detectProvider(apiBaseUrl) {
-  const url = apiBaseUrl.toLowerCase();
+  const url = (apiBaseUrl || '').toLowerCase();
   if (url.includes('siliconflow')) return 'siliconflow';
   if (url.includes('anthropic')) return 'anthropic';
   if (url.includes('deepseek')) return 'deepseek';
+  if (url.includes('bigmodel') || url.includes('zhipu')) return 'bigmodel';
+  if (url.includes('moonshot') || url.includes('kimi')) return 'moonshot';
+  if (url.includes('minimax')) return 'minimax';
+  if (url.includes('stepfun')) return 'stepfun';
+  if (url.includes('dashscope') || url.includes('aliyuncs')) return 'dashscope';
+  if (url.includes('volces') || url.includes('volcengine')) return 'volcengine';
+  if (url.includes('hunyuan') || url.includes('tencent')) return 'hunyuan';
+  if (url.includes('openrouter')) return 'openrouter';
+  if (url.includes('opencode')) return 'opencode';
   return 'openai-compatible';
+}
+
+/**
+ * 在文本/图片两份清单里按模型 ID 找预设项（拿它的 baseUrl / 分组）
+ */
+function findModelOption(modelName) {
+  if (!modelName) return null;
+  return TEXT_MODEL_OPTIONS.find(function (o) { return o.value === modelName; }) ||
+    IMAGE_MODEL_OPTIONS.find(function (o) { return o.value === modelName; }) ||
+    null;
+}
+
+/**
+ * 旧模型 ID 迁移（纯函数，无 chrome 依赖）
+ *
+ * 规则：
+ *   1. 历史模型名指向新 ID 时，只有「原 base URL 与新模型同一供应商」才替换；
+ *      供应商不同说明用户用的是别家中转/key，替换会 404 —— 退化为「自定义模型」保留原模型名。
+ *   2. 映射到 'custom' 的（OpenAI / SiliconFlow 中转）一律退化为自定义，原模型名与地址都不动。
+ *   3. 迁移不改 base URL：地址是用户 key 的归属，改地址等于让用户的 key 失效。
+ *
+ * @param {Object} config - { model, customModel, apiBaseUrl, imageModel, imageCustomModel, imageApiBaseUrl }
+ * @returns {Object} 迁移后的新对象（不修改入参）
+ */
+function migrateModelConfig(config) {
+  if (!config) return config;
+  const next = Object.assign({}, config);
+
+  function migratePair(modelKey, customKey, baseUrlKey) {
+    const current = next[modelKey];
+    const mapped = LEGACY_MODEL_MAP[current];
+    if (!mapped) return;
+
+    if (mapped === 'custom') {
+      next[modelKey] = 'custom';
+      if (!next[customKey]) next[customKey] = current;
+      return;
+    }
+
+    const option = findModelOption(mapped);
+    if (!option) return;
+    const sameProvider = detectProvider(next[baseUrlKey]) === detectProvider(option.baseUrl);
+    if (sameProvider) {
+      next[modelKey] = mapped;
+    } else {
+      next[modelKey] = 'custom';
+      if (!next[customKey]) next[customKey] = current;
+    }
+  }
+
+  migratePair('model', 'customModel', 'apiBaseUrl');
+  migratePair('imageModel', 'imageCustomModel', 'imageApiBaseUrl');
+  return next;
 }
 
 /**
@@ -249,7 +424,9 @@ function getEffectiveMode(config) {
 async function loadConfig() {
   try {
     const result = await chrome.storage.sync.get(DEFAULT_CONFIG);
-    return result;
+    // 旧模型 ID（deepseek-chat / kimi-k2.6 / gpt-4o 等）读时即迁移，
+    // 老用户不开设置页也不会拿着已下架的模型名去打 API
+    return migrateModelConfig(result);
   } catch (error) {
     console.error('[AI Translator] Failed to load config:', error);
     return { ...DEFAULT_CONFIG };
@@ -297,12 +474,18 @@ if (typeof window !== 'undefined') {
   window.TRANSLATION_MODE = TRANSLATION_MODE;
   window.BUILTIN_AI_LANG_MAP = BUILTIN_AI_LANG_MAP;
   window.DEFAULT_CONFIG = DEFAULT_CONFIG;
+  window.PROVIDER_BASE_URLS = PROVIDER_BASE_URLS;
+  window.PROVIDER_PRESETS = PROVIDER_PRESETS;
+  window.TEXT_MODEL_OPTIONS = TEXT_MODEL_OPTIONS;
   window.IMAGE_MODEL_OPTIONS = IMAGE_MODEL_OPTIONS;
+  window.LEGACY_MODEL_MAP = LEGACY_MODEL_MAP;
   window.THINKING_MODEL_PATTERNS = THINKING_MODEL_PATTERNS;
   window.ERROR_MESSAGES = ERROR_MESSAGES;
   window.BUILTIN_AI_ERRORS = BUILTIN_AI_ERRORS;
   window.getFriendlyErrorMessage = getFriendlyErrorMessage;
   window.modelSupportsThinking = modelSupportsThinking;
+  window.findModelOption = findModelOption;
+  window.migrateModelConfig = migrateModelConfig;
   window.detectProvider = detectProvider;
   window.mapToBuiltInAILanguage = mapToBuiltInAILanguage;
   window.getEffectiveMode = getEffectiveMode;
@@ -319,12 +502,18 @@ if (typeof module !== 'undefined' && module.exports) {
     TRANSLATION_MODE: TRANSLATION_MODE,
     BUILTIN_AI_LANG_MAP: BUILTIN_AI_LANG_MAP,
     DEFAULT_CONFIG: DEFAULT_CONFIG,
+    PROVIDER_BASE_URLS: PROVIDER_BASE_URLS,
+    PROVIDER_PRESETS: PROVIDER_PRESETS,
+    TEXT_MODEL_OPTIONS: TEXT_MODEL_OPTIONS,
     IMAGE_MODEL_OPTIONS: IMAGE_MODEL_OPTIONS,
+    LEGACY_MODEL_MAP: LEGACY_MODEL_MAP,
     THINKING_MODEL_PATTERNS: THINKING_MODEL_PATTERNS,
     ERROR_MESSAGES: ERROR_MESSAGES,
     BUILTIN_AI_ERRORS: BUILTIN_AI_ERRORS,
     getFriendlyErrorMessage: getFriendlyErrorMessage,
     modelSupportsThinking: modelSupportsThinking,
+    findModelOption: findModelOption,
+    migrateModelConfig: migrateModelConfig,
     detectProvider: detectProvider,
     mapToBuiltInAILanguage: mapToBuiltInAILanguage,
     getEffectiveMode: getEffectiveMode,

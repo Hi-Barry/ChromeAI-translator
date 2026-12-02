@@ -9,7 +9,7 @@ const { TRANSLATION_MODE, DEFAULT_CONFIG } = require('../config.js');
 const baseConfig = {
   apiKey: 'sk-test',
   apiBaseUrl: 'https://api.example.com/v1',
-  model: 'deepseek-chat',
+  model: 'gpt-4o',
   customModel: '',
   targetLanguage: 'zh-CN',
   systemPrompt: DEFAULT_CONFIG.systemPrompt,
@@ -22,7 +22,7 @@ test('文本请求：URL/headers/body 形状正确，模型直选', () => {
   const r = RemoteAssembly.buildTextRequest(baseConfig, 'Hello world');
   assert.equal(r.url, 'https://api.example.com/v1/chat/completions');
   assert.equal(r.headers.Authorization, 'Bearer sk-test');
-  assert.equal(r.body.model, 'deepseek-chat');
+  assert.equal(r.body.model, 'gpt-4o');
   assert.equal(r.body.messages[1].content, 'Hello world');
   assert.equal(r.needsStreaming, false);
   assert.equal(r.isThinkingModel, false);
@@ -146,7 +146,7 @@ test('TRANSLATION_MODE 枚举经 require 可见（双模式加载成立）', () 
 
 test('文本请求：思考模型且未关闭思考时，请求体包含 stream: true', () => {
   const r = RemoteAssembly.buildTextRequest(
-    Object.assign({}, baseConfig, { model: 'deepseek-reasoner' }),
+    Object.assign({}, baseConfig, { model: 'deepseek-v4-pro', apiBaseUrl: 'https://api.deepseek.com/v1' }),
     'Hello'
   );
   assert.equal(r.needsStreaming, true);
@@ -155,11 +155,89 @@ test('文本请求：思考模型且未关闭思考时，请求体包含 stream:
 
 test('文本请求：思考模型但关闭思考时，不带 stream 字段', () => {
   const r = RemoteAssembly.buildTextRequest(
-    Object.assign({}, baseConfig, { model: 'deepseek-reasoner', disableThinking: true }),
+    Object.assign({}, baseConfig, {
+      model: 'deepseek-v4-pro',
+      apiBaseUrl: 'https://api.deepseek.com/v1',
+      disableThinking: true
+    }),
     'Hello'
   );
   assert.equal(r.needsStreaming, false);
   assert.equal(Object.prototype.hasOwnProperty.call(r.body, 'stream'), false);
+});
+
+test('默认配置的 deepseek-flash 被识别为思考模型（否则会走 30s 非流式超时）', () => {
+  const r = RemoteAssembly.buildTextRequest(
+    Object.assign({}, baseConfig, {
+      model: DEFAULT_CONFIG.model,
+      apiBaseUrl: DEFAULT_CONFIG.apiBaseUrl,
+      disableThinking: false
+    }),
+    'Hello'
+  );
+  assert.equal(r.isThinkingModel, true);
+  assert.equal(r.needsStreaming, true);
+});
+
+// ==================== 关闭思考：按供应商分支（字段写错 = 白等超时） ====================
+
+function thinkingBodyFor(model, apiBaseUrl, disableThinking) {
+  return RemoteAssembly.buildTextRequest(
+    Object.assign({}, baseConfig, { model: model, apiBaseUrl: apiBaseUrl, disableThinking: disableThinking }),
+    'Hello'
+  ).body;
+}
+
+test('关闭思考：DeepSeek 用 thinking.type', () => {
+  const body = thinkingBodyFor('deepseek-flash', 'https://api.deepseek.com/v1', true);
+  assert.deepEqual(body.thinking, { type: 'disabled' });
+  assert.equal(body.enable_thinking, undefined);
+});
+
+test('关闭思考：火山方舟用 thinking.type', () => {
+  const body = thinkingBodyFor('doubao-seed-2-1-lite-260915', 'https://ark.cn-beijing.volces.com/api/v3', true);
+  assert.deepEqual(body.thinking, { type: 'disabled' });
+});
+
+test('关闭思考：GLM-5.3+ 无法关闭，降为 reasoning_effort=low', () => {
+  const body = thinkingBodyFor('glm-5.3', 'https://open.bigmodel.cn/api/paas/v4', true);
+  assert.equal(body.reasoning_effort, 'low');
+  assert.equal(body.thinking, undefined);
+  assert.equal(body.enable_thinking, undefined);
+});
+
+test('关闭思考：Kimi K3 / MiniMax M3 / Step 同走 reasoning_effort=low', () => {
+  assert.equal(thinkingBodyFor('kimi-k3.1-pro', 'https://api.moonshot.cn/v1', true).reasoning_effort, 'low');
+  assert.equal(thinkingBodyFor('MiniMax-M3', 'https://api.minimax.cn/v1', true).reasoning_effort, 'low');
+  assert.equal(thinkingBodyFor('step-5', 'https://api.stepfun.com/v1', true).reasoning_effort, 'low');
+});
+
+test('关闭思考：OpenRouter 用 reasoning.effort', () => {
+  const body = thinkingBodyFor('deepseek/deepseek-v4.1-flash', 'https://openrouter.ai/api/v1', true);
+  assert.deepEqual(body.reasoning, { effort: 'low' });
+});
+
+test('关闭思考：OpenCode 用 reasoning_effort', () => {
+  const body = thinkingBodyFor('deepseek-v4-pro', 'https://opencode.ai/inference/openai/v1', true);
+  assert.equal(body.reasoning_effort, 'low');
+});
+
+test('关闭思考：腾讯混元用 /no_think 指令', () => {
+  const body = thinkingBodyFor('hunyuan-a13b', 'https://api.hunyuan.cloud.tencent.com/v1', true);
+  assert.equal(body.messages[1].content, '/no_think\nHello');
+});
+
+test('关闭思考：DashScope 仍入 enable_thinking=false（回归保护）', () => {
+  const body = thinkingBodyFor('qwen4-max', 'https://dashscope.aliyuncs.com/compatible-mode/v1', true);
+  assert.equal(body.enable_thinking, false);
+});
+
+test('翻译专用模型（qwen-mt / doubao-seed-translation）不被当作思考模型', () => {
+  assert.equal(thinkingBodyFor('qwen-mt-plus', 'https://dashscope.aliyuncs.com/compatible-mode/v1', false).stream, undefined);
+  assert.equal(
+    thinkingBodyFor('doubao-seed-translation-250915', 'https://ark.cn-beijing.volces.com/api/v3', false).stream,
+    undefined
+  );
 });
 
 test('文本请求：普通模型不带 stream 字段', () => {

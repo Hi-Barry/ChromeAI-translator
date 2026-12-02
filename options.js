@@ -40,6 +40,8 @@ const dom = {
   saveBtn: document.getElementById('saveBtn'),
   resetBtn: document.getElementById('resetBtn'),
   toastHost: document.getElementById('toastHost'),
+  textPresetChips: document.getElementById('textPresetChips'),
+  imagePresetChips: document.getElementById('imagePresetChips'),
   modeLocal: document.getElementById('modeLocal'),
   modeRemote: document.getElementById('modeRemote'),
   modeHint: document.getElementById('modeHint'),
@@ -252,26 +254,85 @@ function toggleImageCustomModelInput() {
 }
 
 /**
- * 渲染图片模型下拉框：唯一数据源为 config.js 的 IMAGE_MODEL_OPTIONS
- * （options.html 不再手写一份相同的 option 列表）
+ * 通用模型下拉渲染：分组按 group 首次出现顺序生成 optgroup
+ * @param {HTMLSelectElement} selectEl
+ * @param {Array<{value:string,label:string,group:string}>} options
  */
-function renderImageModelOptions() {
-  if (typeof IMAGE_MODEL_OPTIONS === 'undefined' || !dom.imageModel) return;
-  dom.imageModel.textContent = '';
+function renderModelSelect(selectEl, options) {
+  if (!selectEl || !Array.isArray(options)) return;
+  selectEl.textContent = '';
   const groupEls = new Map();
-  IMAGE_MODEL_OPTIONS.forEach(function (item) {
+  options.forEach(function (item) {
     let groupEl = groupEls.get(item.group);
     if (!groupEl) {
       groupEl = document.createElement('optgroup');
       groupEl.label = item.group;
       groupEls.set(item.group, groupEl);
-      dom.imageModel.appendChild(groupEl);
+      selectEl.appendChild(groupEl);
     }
     const option = document.createElement('option');
     option.value = item.value;
     option.textContent = item.label;
     groupEl.appendChild(option);
   });
+}
+
+/**
+ * 渲染文本模型下拉框：唯一数据源为 config.js 的 TEXT_MODEL_OPTIONS
+ */
+function renderModelOptions() {
+  if (typeof TEXT_MODEL_OPTIONS === 'undefined') return;
+  renderModelSelect(dom.model, TEXT_MODEL_OPTIONS);
+}
+
+/**
+ * 渲染图片模型下拉框：唯一数据源为 config.js 的 IMAGE_MODEL_OPTIONS
+ * （options.html 不再手写一份相同的 option 列表）
+ */
+function renderImageModelOptions() {
+  if (typeof IMAGE_MODEL_OPTIONS === 'undefined') return;
+  renderModelSelect(dom.imageModel, IMAGE_MODEL_OPTIONS);
+}
+
+/**
+ * 渲染供应商地址胶囊：唯一数据源为 config.js 的 PROVIDER_PRESETS
+ * @param {HTMLElement} container
+ * @param {string} targetId - 点击后要填充的输入框 id
+ */
+function renderPresetChips(container, targetId) {
+  if (!container || typeof PROVIDER_PRESETS === 'undefined') return;
+  container.textContent = '';
+  PROVIDER_PRESETS.forEach(function (preset) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'preset-btn';
+    btn.dataset.url = preset.url;
+    btn.dataset.target = targetId;
+    btn.textContent = preset.label;
+    container.appendChild(btn);
+  });
+}
+
+/**
+ * 选中清单内模型时回填它所属供应商的地址（避免模型与地址错配导致 404）
+ * 自定义模型的地址由用户自己填，不干预。
+ */
+function fillBaseUrlForModel(selectEl, options, baseUrlEl) {
+  if (!selectEl || !baseUrlEl || !Array.isArray(options)) return;
+  const option = options.find(function (item) { return item.value === selectEl.value; });
+  if (!option || !option.baseUrl) return;
+  if (baseUrlEl.value === option.baseUrl) return;
+  baseUrlEl.value = option.baseUrl;
+  toast('已切换 API 地址: ' + option.baseUrl, 'info');
+}
+
+/**
+ * 下拉框只接受清单内的值：历史/手填的未知模型名归入「自定义模型」，
+ * 否则 select 会渲染成空白项（用户看不出当前到底用的哪个模型）。
+ */
+function toSelectableValue(options, value) {
+  if (!Array.isArray(options) || !value) return value;
+  return options.some(function (item) { return item.value === value; }) ? value : 'custom';
 }
 
 async function testApiConnection() {
@@ -328,6 +389,15 @@ function applyValue(el, value) {
   if (el.value !== next) el.value = next;
 }
 
+// 下拉框赋值：值不在选项里时该选项会被渲染成空，故先归一成可显示的值
+function applySelectValue(el, options, value) {
+  if (typeof toSelectableValue === 'function') {
+    applyValue(el, toSelectableValue(options, value));
+    return;
+  }
+  applyValue(el, value);
+}
+
 function applyChecked(el, checked) {
   if (!el || isFocused(el)) return;
   if (el.checked !== !!checked) el.checked = !!checked;
@@ -361,11 +431,17 @@ function updateThemePreview(theme) {
 }
 
 // 单一渲染入口：初次加载与外部变更都走这里，派生状态（徽章 / 提示）不重复实现
-function renderConfig(config) {
+function renderConfig(rawConfig) {
+  // 旧模型 ID 一次性迁移（deepseek-chat → deepseek-flash、gpt-4o → 自定义 等）；
+  // 与 loadConfig() 读时迁移同一实现（config.js 的 migrateModelConfig，纯函数可测）
+  const config = typeof migrateModelConfig === 'function'
+    ? migrateModelConfig(rawConfig || {})
+    : (rawConfig || {});
+
   // 文本翻译模型
   applyValue(dom.apiKey, config.apiKey || '');
   applyValue(dom.apiBaseUrl, config.apiBaseUrl || DEFAULT_CONFIG.apiBaseUrl);
-  applyValue(dom.model, config.model || DEFAULT_CONFIG.model);
+  applySelectValue(dom.model, TEXT_MODEL_OPTIONS, config.model || DEFAULT_CONFIG.model);
   applyValue(dom.customModel, config.customModel || '');
   applyValue(dom.targetLanguage, config.targetLanguage || DEFAULT_CONFIG.targetLanguage);
   applyValue(dom.systemPrompt, config.systemPrompt || DEFAULT_CONFIG.systemPrompt);
@@ -375,7 +451,7 @@ function renderConfig(config) {
   // 图片翻译模型
   applyValue(dom.imageApiKey, config.imageApiKey || '');
   applyValue(dom.imageApiBaseUrl, config.imageApiBaseUrl || DEFAULT_CONFIG.imageApiBaseUrl);
-  applyValue(dom.imageModel, config.imageModel || DEFAULT_CONFIG.imageModel);
+  applySelectValue(dom.imageModel, IMAGE_MODEL_OPTIONS, config.imageModel || DEFAULT_CONFIG.imageModel);
   applyValue(dom.imageCustomModel, config.imageCustomModel || '');
   applyValue(dom.imageSystemPrompt, config.imageSystemPrompt || DEFAULT_CONFIG.imageSystemPrompt);
   toggleImageCustomModelInput();
@@ -599,8 +675,14 @@ function bindEvents() {
   dom.resetBtn.addEventListener('click', resetSettings);
   dom.testBtn.addEventListener('click', testApiConnection);
   dom.clearFabCacheBtn.addEventListener('click', clearFabCache);
-  dom.model.addEventListener('change', toggleCustomModelInput);
-  dom.imageModel.addEventListener('change', toggleImageCustomModelInput);
+  dom.model.addEventListener('change', () => {
+    toggleCustomModelInput();
+    fillBaseUrlForModel(dom.model, TEXT_MODEL_OPTIONS, dom.apiBaseUrl);
+  });
+  dom.imageModel.addEventListener('change', () => {
+    toggleImageCustomModelInput();
+    fillBaseUrlForModel(dom.imageModel, IMAGE_MODEL_OPTIONS, dom.imageApiBaseUrl);
+  });
   dom.installLangPackBtn.addEventListener('click', installLanguagePack);
   dom.checkLangPackBtn.addEventListener('click', checkLanguagePackStatus);
 
@@ -670,7 +752,10 @@ function renderVersion() {
 
 function init() {
   renderVersion();
+  renderModelOptions();
   renderImageModelOptions();
+  renderPresetChips(dom.textPresetChips, 'apiBaseUrl');
+  renderPresetChips(dom.imagePresetChips, 'imageApiBaseUrl');
   setupTabs();
   loadSettings();
   bindPresetUrls();

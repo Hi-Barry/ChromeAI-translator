@@ -1,6 +1,6 @@
 # 仓库指南
 
-> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.8.0（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
+> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.9.0（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
 
 ---
 
@@ -16,7 +16,7 @@
 两种翻译引擎：
 
 - **本地离线 AI**：基于 Chrome 内置的 TranslateKit API (`window.Translator` / `window.ai.translator`)，无需网络。
-- **远程 LLM API**：兼容 OpenAI 的任意 API（GPT、DeepSeek、Moonshot、Qwen、SiliconFlow 等），支持思考模式流式输出。
+- **远程 LLM API**：兼容 OpenAI 的任意 API（DeepSeek、智谱 GLM、Kimi、MiniMax、阶跃星辰、Qwen、豆包、混元、OpenRouter、OpenCode 等，其余走「自定义模型」），支持思考模式流式输出。
 
 纯原生 JS，零构建步骤，无任何 npm 依赖。PDF.js v6.1.200（手动 vendored）实现 PDF 查看与翻译。
 
@@ -261,7 +261,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 
 | 文件 | 核心职责 |
 |------|----------|
-| `config.js` | 唯一配置枢纽：默认值、语言映射、错误消息、工具函数、`debugLog()` 开关 |
+| `config.js` | 唯一配置枢纽：默认值、**模型清单（`TEXT_MODEL_OPTIONS`/`IMAGE_MODEL_OPTIONS`/`PROVIDER_BASE_URLS`/`PROVIDER_PRESETS`）**、`LEGACY_MODEL_MAP` 与 `migrateModelConfig()`、`THINKING_MODEL_PATTERNS`、`detectProvider()`、语言映射、错误消息、工具函数、`debugLog()` 开关 |
 | `manifest.json` | MV3 清单：权限、content_scripts（2 个入口）、background、快捷键、side_panel |
 | `background.js` | Service Worker：翻译路由/执行、PDF 拦截、右键菜单、侧边栏 |
 | `content.js` | Content Script：文本选择弹窗、CSS 适配、拖动/缩放（缓存经缓存上下文模块） |
@@ -282,7 +282,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | `sidepanel.js` | 侧边栏：双视图切换、翻译调用、localStorage 历史（上限可配，按天分组） |
 | `sidepanel.html` | 侧边栏 UI：主视图（输入+结果）+ 历史视图 |
 | `sidepanel.css` | 侧边栏样式（`sp-*` 前缀，CSS 变量体系） |
-| `options.js` | 设置页：配置 CRUD、语言包检测、API 测试、UI 绑定、胶囊标签页切换 |
+| `options.js` | 设置页：配置 CRUD、模型/地址胶囊渲染（单一数据源 config.js）、选中模型自动回填地址、语言包检测、API 测试、UI 绑定 |
 | `options.html` | 设置页 HTML：胶囊标签页（引擎/文本/图片/界面/快捷键），软糖大卡片布局 |
 | `options.css` | 设置页样式：软糖主题，CSS 变量体系 |
 | `translator-popup.css` | 弹窗样式：软糖主题（聊天气泡 + 胶囊按钮）、Flex、8 边/角 resize handle |
@@ -367,27 +367,62 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 
 ## 配置预设参考
 
-### IMAGE_MODEL_OPTIONS (8 个预设，对象数组带 group 分组)
+> 数据来源：2026-12-02 各厂商官方文档实测（调研记录见 `docs/model-catalog-2026-12.md`）。
+> 三家清单（`TEXT_MODEL_OPTIONS` / `IMAGE_MODEL_OPTIONS` / `PROVIDER_PRESETS`）均在 `config.js`，
+> 由 `options.js` 的 `renderModelOptions()` / `renderImageModelOptions()` / `renderPresetChips()` 渲染，
+> `options.html` 不再手写 option（两份清单漂移是历史事故来源）。
 
-唯一数据源：`options.js` 的 `renderImageModelOptions()` 据此生成设置页下拉框，`options.html` 不再手写选项。
+### TEXT_MODEL_OPTIONS（文本翻译，按 group 分 optgroup）
 
-```js
-[
-  { value: 'kimi-k2.6',                        label: 'Kimi K2.6 (Moonshot)',          group: 'Moonshot (Kimi)' },
-  { value: 'MiniMax-M3',                       label: 'MiniMax-M3',                    group: 'MiniMax' },
-  { value: 'qwen-vl-max',                      label: 'Qwen-VL-Max (DashScope)',       group: 'Qwen (通义千问)' },
-  { value: 'qwen3-vl-plus',                    label: 'Qwen3-VL-Plus (DashScope)',     group: 'Qwen (通义千问)' },
-  { value: 'Qwen/Qwen3-VL-235B-A22B-Instruct', label: 'Qwen3-VL-235B (SiliconFlow)',   group: 'SiliconFlow 中转' },
-  { value: 'Qwen/Qwen3-VL-30B-A3B-Instruct',   label: 'Qwen3-VL-30B-A3B (SiliconFlow)', group: 'SiliconFlow 中转' },
-  { value: 'moonshotai/Kimi-K2.6',             label: 'Kimi-K2.6 (SiliconFlow)',       group: 'SiliconFlow 中转' },
-  { value: 'custom',                           label: '自定义模型',                     group: '其他' }
-]
-```
+| 分组 | 模型 ID |
+|------|---------|
+| DeepSeek | `deepseek-flash`（默认）、`deepseek-v4-pro` |
+| 智谱 GLM | `glm-5.3-flash`、`glm-5.3` |
+| 月之暗面 Kimi | `kimi-k3.1-pro`、`kimi-k3.1-pro-highspeed` |
+| MiniMax | `MiniMax-M3.1-Flash`、`MiniMax-M3` |
+| 阶跃星辰 | `step-3.7-flash`、`step-5` |
+| 阿里百炼 | `qwen4-max`、`qwen3.8-flash` |
+| 字节火山方舟 | `doubao-seed-2-1-pro-260915`、`doubao-seed-2-1-lite-260915` |
+| 翻译专用（短文本 4K） | `qwen-mt-plus`、`qwen-mt-flash`、`doubao-seed-translation-250915`、`hunyuan-translation` |
+| 聚合平台 | `anthropic/claude-sonnet-5.5`、`google/gemini-4-argon`（OpenRouter）、`claude-sonnet-5-5`、`gemini-3.8-flash`（OpenCode） |
+| 其他 | `custom`（任意 OpenAI 兼容，地址手填） |
 
-### THINKING_MODEL_PATTERNS (8 个正则)
+### IMAGE_MODEL_OPTIONS（图片/多模态翻译）
 
-匹配会输出 `reasoning_content` 的推理模型：
-`/qwen3[\.\-]/i`, `/glm[\-\.\/\s]*(4\.[5-9]|5)/i`, `/deepseek[\-\.\/\s]*(r1|reasoner)/i`, `/deepseek[\-\.\/\s]*v3[\.\-]2/i`, `/v3[\.\-]1[\-\.]terminus/i`, `/hunyuan[\-\.\/\s]*a13b/i`, `/\bo1[\-\s\/]/i`, `/\bo1$/i`。
+`deepseek-flash`（默认）、`kimi-k3.1-pro`、`MiniMax-M3.1-Flash`、`qwen3-vl-plus`、`qwen4-max`、
+`glm-5.3-flash`、`step-3.7-flash`、`doubao-seed-2-1-lite-260915`、`custom`。
+
+每个预设项都带 `baseUrl`：选中模型时 `options.js` 自动回填 API 地址（避免模型与地址错配的 404）。
+OpenAI 不进清单，只做兼容实现（`gpt-*` 等走「自定义模型」）。
+
+### LEGACY_MODEL_MAP（旧模型 ID 一次性迁移）
+
+`config.js` 的 `migrateModelConfig()` 在 `loadConfig()`（后台/侧边栏）与设置页 `renderConfig()` 两处生效：
+旧名同供应商 → 换成新 ID；跨供应商或已移除（OpenAI / SiliconFlow 中转）→ 退化为 `custom` 并保留原名；
+**迁移绝不改 base URL**（地址是用户 key 的归属）。
+
+### THINKING_MODEL_PATTERNS（10 个正则）
+
+匹配会输出 `reasoning_content` / 内置推理的模型（命中即走流式 + 120s 长超时）：
+`/deepseek[\.\-\/\s]*(flash|v[3-9])/i`, `/glm[\.\-\/\s]*(4\.[5-9]|5)/i`, `/kimi[\.\-\/\s]*k3/i`,
+`/minimax[\.\-\/\s]*m[2-9]/i`, `/qwen(3[\.\-]|4[\.\-])/i`, `/step-[3-9]/i`,
+`/doubao-seed-(evolving|[2-9])/i`, `/hunyuan[\.\-\/\s]*(a13b|hy[0-9])/i`,
+`/\bo[1-9][\-\s\/]|\bo[1-9]$/i`, `/gpt-[5-9]/i`。
+
+⚠️ 各家新一代模型多为「默认开启思考」，漏判会让请求走 30s 非流式而超时；新增供应商必须同步此表。
+
+### 关闭思考：按厂商分支（`remote-assembly.js`）
+
+| 厂商（`detectProvider`） | 关闭思考参数 |
+|--------------------------|--------------|
+| `deepseek` / `volcengine` | `thinking: { type: 'disabled' }` |
+| `bigmodel` / `moonshot` / `minimax` / `stepfun` | 不可关闭，降档 `reasoning_effort: 'low'` |
+| `openrouter` | `reasoning: { effort: 'low' }` |
+| `opencode` | `reasoning_effort: 'low'` |
+| `hunyuan` | 用户消息前加 `/no_think` 指令 |
+| `dashscope` / `siliconflow` / 其它兼容端点 | `enable_thinking: false` |
+
+写错字段不会报错，只会白等超时——改这里必须同步 `tests/remote-assembly.test.js`。
 
 ### 超时配置 (BUILTIN_AI_TIMEOUTS)
 

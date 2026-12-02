@@ -133,36 +133,21 @@
           <div class="form-row">
             <label class="form-row__label" for="apiBaseUrl">地址</label>
             <div class="form-row__control">
-              <input type="url" id="apiBaseUrl" class="form-input" placeholder="https://api.openai.com/v1" spellcheck="false">
-              <div class="preset-chips">
-                <button type="button" class="preset-btn" data-url="https://api.openai.com/v1">OpenAI</button>
-                <button type="button" class="preset-btn" data-url="https://api.siliconflow.cn/v1">SiliconFlow</button>
-                <button type="button" class="preset-btn" data-url="https://api.deepseek.com/v1">DeepSeek</button>
-              </div>
+              <input type="url" id="apiBaseUrl" class="form-input" placeholder="https://api.deepseek.com/v1" spellcheck="false">
+              <div class="preset-chips" id="textPresetChips"></div>
             </div>
           </div>
           <div class="form-row">
             <label class="form-row__label" for="model">模型</label>
             <div class="form-row__control">
-              <select id="model" class="form-select">
-                <optgroup label="OpenAI">
-                  <option value="gpt-4o-mini" selected>GPT-4o-mini</option>
-                  <option value="gpt-4o">GPT-4o</option>
-                </optgroup>
-                <optgroup label="DeepSeek">
-                  <option value="deepseek-chat">DeepSeek Chat</option>
-                  <option value="deepseek-reasoner">DeepSeek Reasoner</option>
-                </optgroup>
-                <optgroup label="其他">
-                  <option value="custom">自定义模型</option>
-                </optgroup>
-              </select>
+              <!-- 选项由 options.js 的 renderModelOptions() 从 config.js 的 TEXT_MODEL_OPTIONS 生成 -->
+              <select id="model" class="form-select"></select>
             </div>
           </div>
           <div class="form-row" id="customModelGroup" hidden>
             <label class="form-row__label" for="customModel">自定义模型名</label>
             <div class="form-row__control">
-              <input type="text" id="customModel" class="form-input" placeholder="gpt-4-vision-preview" spellcheck="false">
+              <input type="text" id="customModel" class="form-input" placeholder="gpt-4o-mini 等任意 OpenAI 兼容模型" spellcheck="false">
             </div>
           </div>
           <div class="form-row form-row--inline">
@@ -198,13 +183,8 @@
           <div class="form-row">
             <label class="form-row__label" for="imageApiBaseUrl">地址</label>
             <div class="form-row__control">
-              <input type="url" id="imageApiBaseUrl" class="form-input" placeholder="https://api.moonshot.ai/v1" spellcheck="false">
-              <div class="preset-chips">
-                <button type="button" class="preset-btn" data-target="imageApiBaseUrl" data-url="https://api.moonshot.ai/v1">Moonshot</button>
-                <button type="button" class="preset-btn" data-target="imageApiBaseUrl" data-url="https://api.minimax.io/v1">MiniMax</button>
-                <button type="button" class="preset-btn" data-target="imageApiBaseUrl" data-url="https://dashscope.aliyuncs.com/compatible-mode/v1">Qwen</button>
-                <button type="button" class="preset-btn" data-target="imageApiBaseUrl" data-url="https://api.siliconflow.cn/v1">SiliconFlow</button>
-              </div>
+              <input type="url" id="imageApiBaseUrl" class="form-input" placeholder="https://api.deepseek.com/v1" spellcheck="false">
+              <div class="preset-chips" id="imagePresetChips"></div>
             </div>
           </div>
           <div class="form-row">
@@ -216,7 +196,7 @@
           <div class="form-row" id="imageCustomModelGroup" hidden>
             <label class="form-row__label" for="imageCustomModel">自定义模型名</label>
             <div class="form-row__control">
-              <input type="text" id="imageCustomModel" class="form-input" placeholder="kimi-k2.6" spellcheck="false">
+              <input type="text" id="imageCustomModel" class="form-input" placeholder="deepseek-flash" spellcheck="false">
             </div>
           </div>
           <div class="form-row">

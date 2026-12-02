@@ -11,8 +11,14 @@ const {
   getFriendlyErrorMessage,
   detectProvider,
   mapToBuiltInAILanguage,
+  migrateModelConfig,
+  findModelOption,
   DEFAULT_CONFIG,
   ERROR_MESSAGES,
+  TEXT_MODEL_OPTIONS,
+  IMAGE_MODEL_OPTIONS,
+  LEGACY_MODEL_MAP,
+  PROVIDER_BASE_URLS,
 } = require('../config.js');
 
 // ==================== getEffectiveMode ====================
@@ -90,6 +96,134 @@ test('detectProvider 按 Base URL 识别供应商', () => {
   assert.equal(detectProvider('https://api.anthropic.com/v1'), 'anthropic');
   assert.equal(detectProvider('https://api.deepseek.com/v1'), 'deepseek');
   assert.equal(detectProvider('https://api.openai.com/v1'), 'openai-compatible');
+});
+
+test('detectProvider 识别新增供应商（思考参数按厂商分支依赖它）', () => {
+  assert.equal(detectProvider(PROVIDER_BASE_URLS.bigmodel), 'bigmodel');
+  assert.equal(detectProvider(PROVIDER_BASE_URLS.moonshot), 'moonshot');
+  assert.equal(detectProvider(PROVIDER_BASE_URLS.minimax), 'minimax');
+  assert.equal(detectProvider(PROVIDER_BASE_URLS.stepfun), 'stepfun');
+  assert.equal(detectProvider(PROVIDER_BASE_URLS.dashscope), 'dashscope');
+  assert.equal(detectProvider(PROVIDER_BASE_URLS.volcengine), 'volcengine');
+  assert.equal(detectProvider(PROVIDER_BASE_URLS.hunyuan), 'hunyuan');
+  assert.equal(detectProvider(PROVIDER_BASE_URLS.openrouter), 'openrouter');
+  assert.equal(detectProvider(PROVIDER_BASE_URLS.opencode), 'opencode');
+  // 空值不抛错（老配置可能没这个字段）
+  assert.equal(detectProvider(undefined), 'openai-compatible');
+});
+
+// ==================== 模型清单与迁移 ====================
+
+test('模型清单：每个预设项都带 value/label/group，且 value 不重复', () => {
+  [TEXT_MODEL_OPTIONS, IMAGE_MODEL_OPTIONS].forEach(function (list) {
+    const seen = new Set();
+    list.forEach(function (item) {
+      assert.ok(item.value, '缺少 value');
+      assert.ok(item.label, '缺少 label: ' + item.value);
+      assert.ok(item.group, '缺少 group: ' + item.value);
+      assert.equal(typeof item.baseUrl, 'string', '缺少 baseUrl: ' + item.value);
+      assert.equal(seen.has(item.value), false, '重复 value: ' + item.value);
+      seen.add(item.value);
+    });
+    // 自定义模型必须排在不同分组且无 baseUrl（地址由用户手填）
+    const custom = list.find(function (o) { return o.value === 'custom'; });
+    assert.ok(custom, '缺少自定义模型项');
+    assert.equal(custom.baseUrl, '');
+  });
+});
+
+test('模型清单：去掉的死模型不再出现（SiliconFlow 中转 / GPT-4o / kimi-k2.6）', () => {
+  const all = TEXT_MODEL_OPTIONS.concat(IMAGE_MODEL_OPTIONS).map(function (o) { return o.value; });
+  ['Qwen/Qwen3-VL-235B-A22B-Instruct', 'moonshotai/Kimi-K2.6', 'gpt-4o-mini', 'gpt-4o',
+    'kimi-k2.6', 'qwen-vl-max', 'deepseek-chat', 'deepseek-reasoner'].forEach(function (dead) {
+    assert.equal(all.includes(dead), false, '死模型仍在清单里: ' + dead);
+  });
+});
+
+test('模型清单：默认文本/图片模型都在清单内，且地址一致', () => {
+  const text = findModelOption(DEFAULT_CONFIG.model);
+  const image = findModelOption(DEFAULT_CONFIG.imageModel);
+  assert.ok(text, '默认文本模型不在清单中');
+  assert.ok(image, '默认图片模型不在清单中');
+  assert.equal(DEFAULT_CONFIG.model, 'deepseek-flash');
+  assert.equal(DEFAULT_CONFIG.imageModel, 'deepseek-flash');
+  assert.equal(text.baseUrl, DEFAULT_CONFIG.apiBaseUrl);
+  assert.equal(image.baseUrl, DEFAULT_CONFIG.imageApiBaseUrl);
+});
+
+test('模型清单：翻译专用组存在（qwen-mt / 豆包翻译 / 混元翻译）', () => {
+  const mt = TEXT_MODEL_OPTIONS.filter(function (o) { return o.group.indexOf('翻译专用') === 0; });
+  assert.ok(mt.length >= 3, '翻译专用组条目过少');
+  assert.ok(mt.some(function (o) { return o.value === 'qwen-mt-plus'; }));
+  assert.ok(mt.some(function (o) { return o.value === 'doubao-seed-translation-250915'; }));
+});
+
+test('迁移：同供应商的旧模型名换成新模型 id', () => {
+  const next = migrateModelConfig({
+    model: 'deepseek-chat',
+    customModel: '',
+    apiBaseUrl: PROVIDER_BASE_URLS.deepseek,
+    imageModel: 'kimi-k2.6',
+    imageCustomModel: '',
+    imageApiBaseUrl: PROVIDER_BASE_URLS.moonshot
+  });
+  assert.equal(next.model, 'deepseek-flash');
+  assert.equal(next.imageModel, 'kimi-k3.1-pro');
+  // 迁移不改 base URL（那是用户 key 的归属）
+  assert.equal(next.apiBaseUrl, PROVIDER_BASE_URLS.deepseek);
+  assert.equal(next.imageApiBaseUrl, PROVIDER_BASE_URLS.moonshot);
+});
+
+test('迁移：OpenAI 模型退化为自定义，原模型名保留', () => {
+  const next = migrateModelConfig({
+    model: 'gpt-4o-mini',
+    customModel: '',
+    apiBaseUrl: 'https://api.openai.com/v1',
+    imageModel: 'gpt-4o',
+    imageCustomModel: '',
+    imageApiBaseUrl: 'https://api.openai.com/v1'
+  });
+  assert.equal(next.model, 'custom');
+  assert.equal(next.customModel, 'gpt-4o-mini');
+  assert.equal(next.imageModel, 'custom');
+  assert.equal(next.imageCustomModel, 'gpt-4o');
+  assert.equal(next.apiBaseUrl, 'https://api.openai.com/v1');
+});
+
+test('迁移：供应商对不上时不擅自换模型（改用自定义保留原名）', () => {
+  const next = migrateModelConfig({
+    model: 'deepseek-chat',
+    customModel: '',
+    apiBaseUrl: 'https://my-proxy.example.com/v1',
+    imageModel: '',
+    imageCustomModel: '',
+    imageApiBaseUrl: ''
+  });
+  assert.equal(next.model, 'custom');
+  assert.equal(next.customModel, 'deepseek-chat');
+});
+
+test('迁移：当前清单内的模型不被改动', () => {
+  const input = {
+    model: 'qwen4-max',
+    customModel: '',
+    apiBaseUrl: PROVIDER_BASE_URLS.dashscope,
+    imageModel: 'deepseek-flash',
+    imageCustomModel: '',
+    imageApiBaseUrl: PROVIDER_BASE_URLS.deepseek
+  };
+  const next = migrateModelConfig(input);
+  assert.equal(next.model, 'qwen4-max');
+  assert.equal(next.imageModel, 'deepseek-flash');
+  assert.equal(next.customModel, '');
+});
+
+test('迁移：LEGACY_MODEL_MAP 的每个目标都是清单内的值或 custom', () => {
+  Object.keys(LEGACY_MODEL_MAP).forEach(function (from) {
+    const to = LEGACY_MODEL_MAP[from];
+    if (to === 'custom') return;
+    assert.ok(findModelOption(to), from + ' 迁移目标不在清单里: ' + to);
+  });
 });
 
 test('mapToBuiltInAILanguage 映射为 BCP 47 短码', () => {

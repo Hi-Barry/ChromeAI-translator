@@ -5,6 +5,9 @@
  *   - buildTextRequest(config, text) → { url, headers, body, isThinkingModel, needsStreaming }
  *     config 为文本翻译配置（含 apiKey/apiBaseUrl/model/customModel/targetLanguage/systemPrompt/disableThinking）
  *     校验失败抛与既有一致的错误文案（密钥/模型未设置等；URL 格式校验保留在调用方）
+ *     思考参数按 detectProvider 分厂商：enable_thinking（DashScope/SiliconFlow 等）、
+ *     thinking.type（DeepSeek/火山）、reasoning_effort（GLM-5.3+/Kimi/MiniMax/Step/OpenCode）、
+ *     reasoning.effort（OpenRouter）、/no_think 指令（腾讯混元）
  *   - buildImageRequest(config, imageBase64) → { url, headers, body }
  *     config 为图片翻译配置（imageApiKey/imageApiBaseUrl/imageModel/imageCustomModel/imageSystemPrompt/targetLanguage）
  *
@@ -84,12 +87,41 @@ var RemoteAssembly = (function () {
     }
 
     // 根据供应商和模型能力添加思考模式参数
+    // 各家「关闭思考」字段完全不同，写错字段 = 白等 30s 才报超时：
+    //   DashScope / SiliconFlow / 其它 OpenAI 兼容 → enable_thinking
+    //   DeepSeek / 火山方舟 → thinking.type
+    //   智谱 GLM-5.3+ / Kimi K3 / MiniMax M3 / Step → 无法关闭，只能把 effort 降到 low
+    //   OpenRouter / OpenCode → reasoning.effort / reasoning_effort
+    //   腾讯混元 → 用户消息前加 /no_think 指令
     if (isThinkingModel) {
       if (disableThinking) {
-        // OpenAI 兼容端点（/chat/completions）的通用字段
-        // Anthropic 的 OpenAI 兼容层也接受此字段；原生 /v1/messages 的 thinking 字段
-        // 不适用于本扩展（我们始终走 OpenAI 兼容路径），故不再尝试
-        requestBody.enable_thinking = false;
+        switch (provider) {
+          case 'deepseek':
+          case 'volcengine':
+            requestBody.thinking = { type: 'disabled' };
+            break;
+          case 'bigmodel':
+          case 'moonshot':
+          case 'minimax':
+          case 'stepfun':
+            // 这些厂商的新一代模型不支持完全关闭思考，只能降到最低档
+            requestBody.reasoning_effort = 'low';
+            break;
+          case 'openrouter':
+            requestBody.reasoning = { effort: 'low' };
+            break;
+          case 'opencode':
+            requestBody.reasoning_effort = 'low';
+            break;
+          case 'hunyuan':
+            // 混元用 prompt 指令切快思考（官方推荐的第二种方式）
+            requestBody.messages[1].content = '/no_think\n' + requestBody.messages[1].content;
+            break;
+          default:
+            // OpenAI 兼容端点（/chat/completions）的通用字段；
+            // DashScope / SiliconFlow 认可，其它端点忽略也无害
+            requestBody.enable_thinking = false;
+        }
       } else if (provider === 'siliconflow') {
         // SiliconFlow 需要显式开启思考模式才会输出 reasoning_content
         requestBody.enable_thinking = true;
