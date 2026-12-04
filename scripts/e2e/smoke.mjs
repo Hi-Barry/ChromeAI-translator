@@ -90,8 +90,31 @@ function makeMinimalPdf() {
 }
 
 function startFixture() {
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>E2E Fixture</title></head>
-<body style="font:16px system-ui;max-width:720px;margin:40px auto"><p id="target">${SHARED_TEXT}</p></body></html>`;
+  // 除正文段落外，再放一组「控件附属文本」：复制按钮的 hover 提示 / sr-only 标签 /
+  // role=tooltip / aria-hidden。这些不该被整页翻译当成正文（真实案例：文档站的
+  // 「Copy code to clipboard」被翻成一个大色块，炸掉代码块版式）。
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>E2E Fixture</title>
+<style>
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; }
+  .hover-tip { position: absolute; opacity: 0; }
+  .hover-tip.shown { opacity: 1; }
+  .code-wrap { position: relative; }
+</style></head>
+<body style="font:16px system-ui;max-width:720px;margin:40px auto">
+<p id="target">${SHARED_TEXT}</p>
+<div class="code-wrap">
+  <pre><code>go build -o lattice ./cmd/server</code></pre>
+  <div class="hover-tip shown" id="tip">Copy code to clipboard</div>
+  <div class="sr-only" id="sr">Copy code to clipboard</div>
+  <div role="tooltip" id="role-tip">Copy code to clipboard</div>
+  <div aria-hidden="true" id="aria-hidden">Copy code to clipboard</div>
+  <button type="button" id="copy-btn">Copy code</button>
+</div>
+<p id="real-para">Point a client at the server and register the first account.</p>
+<div style="position:absolute;left:8px;bottom:8px;width:420px" id="abs-panel">
+  <p id="abs-wide">This paragraph sits in a wide absolutely positioned panel and must still be translated.</p>
+</div>
+</body></html>`;
   const pdfBytes = makeMinimalPdf();
   const server = createServer((req, res) => {
     if (req.url === '/test.pdf') {
@@ -334,6 +357,63 @@ async function main() {
     check('选区翻译返回 mock 译文', translated === EXPECTED, String(translated));
     const popupText = await evalInWorld(`(document.getElementById('ai-translator-popup') || {}).innerText || ''`);
     check('弹窗渲染出译文', String(popupText).includes(EXPECTED), String(popupText).slice(0, 120));
+
+    // 4.1) 整页翻译：正文要翻，控件附属文本不能翻
+    const swTargetsPage = await cdp.send('Target.getTargets');
+    const swPage = (swTargetsPage.result?.targetInfos || []).find(
+      (t) => t.type === 'service_worker' && String(t.url || '').includes(extId)
+    );
+    if (swPage) {
+      const swPageSession = (await cdp.send('Target.attachToTarget', { targetId: swPage.targetId, flatten: true })).result.sessionId;
+      await cdp.send('Runtime.evaluate', {
+        expression: `chrome.tabs.query({}, function (tabs) {
+          var t = tabs.find(function (x) { return String(x.url || '').indexOf('127.0.0.1:${FIXTURE_PORT}') >= 0; });
+          if (!t) return;
+          chrome.tabs.sendMessage(t.id, { action: 'trigger-page-translate-all' }, function () {});
+        }); 'sent'`,
+        returnByValue: true,
+      }, swPageSession);
+    }
+    let pageAll = { blocks: 0, real: false };
+    for (let i = 0; i < 40; i++) {
+      await sleep(250);
+      const raw = await evalInWorld(`(function(){
+        var el = document.getElementById('real-para');
+        var next = el && el.nextElementSibling;
+        return JSON.stringify({
+          blocks: document.querySelectorAll('.ai-translation').length,
+          real: !!(next && next.classList.contains('ai-translation')),
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        pageAll = JSON.parse(raw);
+        if (pageAll.real) break;
+      }
+    }
+    check('整页翻译：正文段落产出译文', pageAll.real === true, JSON.stringify(pageAll));
+
+    // 阈值不能误伤：宽幅绝对定位面板里的正文段落仍要翻译
+    const absWide = await evalInWorld(`(function(){
+      var el = document.getElementById('abs-wide');
+      var next = el && el.nextElementSibling;
+      return !!(next && next.classList.contains('ai-translation'));
+    })()`);
+    check('整页翻译：宽幅绝对定位面板内的正文仍翻译（阈值未误伤）', absWide === true, String(absWide));
+
+    // 4.2) 控件附属文本不得被整页翻译（复制按钮的 tooltip / sr-only / aria-hidden）
+    const controlProbe = await evalInWorld(`(function(){
+      var ids = ['tip', 'sr', 'role-tip', 'aria-hidden', 'copy-btn'];
+      var hit = ids.filter(function(id){
+        var el = document.getElementById(id);
+        if (!el) return true;
+        if (el.hasAttribute('data-ai-translated')) return true;
+        var next = el.nextElementSibling;
+        return !!(next && next.classList.contains('ai-translation'));
+      });
+      return JSON.stringify({ hit: hit });
+    })()`);
+    check('控件附属文本未被翻译（tooltip / sr-only / aria-hidden / button）',
+      controlProbe === '{"hit":[]}', String(controlProbe));
 
     // 5) PDF 查看器：vendored PDF.js 能加载文档、跑通 worker、渲染出文本层
     // 先开 about:blank 再导航：这样才能在文档加载前就开始收集控制台/网络错误

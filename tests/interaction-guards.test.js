@@ -60,3 +60,45 @@ test('FAB 关闭按钮至少 24px', () => {
   assert.ok(w && Number(w[1]) >= 24, `关闭按钮宽度 ${w && w[1]}px 小于 24px`);
   assert.ok(h && Number(h[1]) >= 24, `关闭按钮高度 ${h && h[1]}px 小于 24px`);
 });
+
+// ==================== 整页翻译：控件附属文本不得被翻译 ====================
+// 实测案例：文档站代码块右上角的「Copy code to clipboard」按钮被整页翻译后，
+// 在代码块上插出一个带边框背景的块级译文，直接把版式炸掉（截图见 issue 报告）。
+// 根因：INTERACTIVE_SELECTOR 只排除了 button/a 等祖先，而 sr-only 标签、
+// role=tooltip 浮层、hover 提示往往是普通 div，isVisible() 也拦不住（只是被 clip/1px/透明藏起来）。
+
+test('整页翻译：排除 role=tooltip / aria-hidden / sr-only / tooltip 类名', () => {
+  const src = read('page-translate.js');
+  assert.match(src, /NON_CONTENT_SELECTOR/, '必须有控件附属文本的排除选择器');
+  ['[role="tooltip"]', '[aria-hidden="true"]', '[hidden]', '[class*="sr-only"]',
+    '[class*="visually-hidden"]', '[class*="screen-reader"]', '[class*="tooltip"]',
+    '[class*="clipboard"]'].forEach((sel) => {
+    assert.ok(src.includes(sel), `NON_CONTENT_SELECTOR 缺 ${sel}`);
+  });
+});
+
+test('整页翻译：屏幕阅读器文本（clip/inset/1px/透明）判定为不可翻译', () => {
+  const src = read('page-translate.js');
+  assert.match(src, /function isNonContentText/, '必须有 isNonContentText 判定');
+  assert.match(src, /style\.clip/, 'sr-only 的 clip: rect(0,0,0,0) 必须识别');
+  assert.match(src, /style\.clipPath/, 'sr-only 的 clip-path: inset(50%) 必须识别');
+  assert.match(src, /parseFloat\(style\.fontSize\) < 1/, 'font-size: 0 必须识别');
+  assert.match(src, /rect\.width < 4 && rect\.height < 4/, '1px×1px 的屏读文本必须识别');
+});
+
+test('整页翻译：绝对定位的小尺寸短文本按 tooltip 处理（不带 role/类名也算）', () => {
+  const src = read('page-translate.js');
+  assert.match(src, /pos === 'absolute' \|\| pos === 'fixed'/, '必须识别绝对/固定定位浮层');
+  assert.match(src, /rect\.width <= 320 && rect\.height <= 60/, '浮层尺寸阈值必须存在');
+  assert.match(src, /length <= 80/, '浮层文本长度阈值必须存在（避免误伤长正文）');
+});
+
+test('整页翻译：收集与 picker 两条路径都过滤控件附属文本', () => {
+  const src = read('page-translate.js');
+  const calls = (src.match(/isNonContentText\(/g) || []).length;
+  // 1 处定义 + collectLeafTextBlocks + picker 向上查找 = 至少 3 处
+  assert.ok(calls >= 3, `isNonContentText 调用点过少（${calls}），收集/picker 可能漏掉一路`);
+  // 交互元素排除面也要覆盖常见控件角色
+  ['[role="switch"]', '[role="checkbox"]', '[role="menu"]', '[role="toolbar"]', '[contenteditable="true"]']
+    .forEach((sel) => assert.ok(src.includes(sel), `INTERACTIVE_SELECTOR 缺 ${sel}`));
+});

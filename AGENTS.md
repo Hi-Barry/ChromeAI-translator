@@ -1,6 +1,6 @@
 # 仓库指南
 
-> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.10.2（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
+> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.10.3（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
 
 ---
 
@@ -390,6 +390,10 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 7. **chrome.storage.sync 写入配额** — 弹窗位置已存 local；宽高写入 1.5s 防抖。
 8. **纯逻辑共享模块（`text-split.js`/`sse-parser.js`/`translation-cache.js`/`cache-context.js`/`code-fragments.js`/`toast.js`/`message-utils.js`）双模式加载** — top-level 无 chrome/DOM 依赖；浏览器用全局 var 绑定，node 用 `module.exports`；改动后必须跑 `node --test` 且同步更新 `manifest.json` content_scripts 与 `pdf-viewer.html` 的 `<script>` 列表。
 9. **共享模块只在 content_scripts 第一个入口声明** — 两个入口 `matches` 相同，同一隔离世界共享全局；重复声明会重复执行（`translation-cache.js` 重跑会重置 LRU）。入口 2 只列自己独有的文件。
+11. **整页翻译不得碰「控件附属文本」** — `page-translate.js` 的 `isNonContentText()` 负责排除
+    `role="tooltip"` / `aria-hidden` / `sr-only` / 绝对定位小浮层：这类文本平时靠 `clip`、`1px×1px`、
+    透明或 hover 藏着，`isVisible()` 拦不住，一旦被当正文翻译就会在控件旁插出带边框的块级译文，
+    直接炸版式（实测案例：文档站代码块的「复制代码到剪贴板」按钮）。收集与 picker 两条路径都要过它。
 10. **用户文本不得进控制台** — 不要用 `console.log` 打印选中文本/请求体；统一用 `debugLog()`（默认关闭，`chrome.storage.sync.set({debugLog:true})` 开启）。
 
 ---

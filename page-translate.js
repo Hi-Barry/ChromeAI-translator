@@ -76,7 +76,27 @@ var fabMenuHideTimer = null;
   // 用于 querySelectorAll 查找所有可翻译块
   var PICKABLE_SELECTOR = PICKABLE_TAGS.join(', ').toLowerCase();
   // 排除：交互元素内部不选（summary 是折叠标题承载文本，参与翻译，不排除）
-  var INTERACTIVE_SELECTOR = 'button, a[href], [role="button"], [role="tab"], select, input, textarea';
+  var INTERACTIVE_SELECTOR = 'button, a[href], [role="button"], [role="tab"], [role="switch"], ' +
+    '[role="checkbox"], [role="radio"], [role="menuitem"], [role="menu"], [role="toolbar"], ' +
+    '[contenteditable="true"], select, input, textarea';
+
+  // 控件附属文本不翻译：无障碍标签（sr-only）、hover 提示（tooltip）、复制按钮文案等。
+  // 这些文本平时靠 CSS 藏起来（clip/1px/opacity）或只在鼠标悬停时出现，
+  // 一旦被当成正文翻译，insertTranslation 会在旁边插一个带边框背景的块级译文，
+  // 直接炸版式（实测：文档站的「复制代码到剪贴板」按钮被翻成一个大色块）。
+  var NON_CONTENT_SELECTOR = [
+    '[role="tooltip"]',
+    '[aria-hidden="true"]',
+    '[hidden]',
+    '[class*="sr-only"]',
+    '[class*="visually-hidden"]',
+    '[class*="visuallyhidden"]',
+    '[class*="screen-reader"]',
+    '[class*="element-invisible"]',
+    '[class*="cdk-visually-hidden"]',
+    '[class*="tooltip"]',
+    '[class*="clipboard"]'
+  ].join(', ');
 
   // 翻译缓存：缓存上下文模块（键 = text|targetLanguage|mode）
   // 语言/模式由模块内部订阅 storage 统一维护，读写同源，调用方不接触键维度
@@ -95,6 +115,36 @@ var fabMenuHideTimer = null;
     // 必须特殊处理，否则 fixed/sticky 导航栏/侧边栏会被 picker 跳过
     if (el.offsetParent === null && style.position !== 'fixed') return false;
     return true;
+  }
+
+  /**
+   * 判断元素是否属于「无障碍/控件附属文本」——看不见但存在，不该当正文翻译
+   *
+   * 典型：sr-only 的屏幕阅读器标签、只在 hover 时出现的 tooltip。
+   * isVisible() 拦不住它们（display/visibility 都正常，只是被 clip / 1px / 透明 / 绝对定位藏起来）。
+   */
+  function isNonContentText(el) {
+    if (el.closest(NON_CONTENT_SELECTOR)) return true;
+    var style = window.getComputedStyle(el);
+    // 经典 sr-only 写法：clip: rect(0,0,0,0)
+    if (style.clip && /rect\(\s*0(px)?[,\s]+0(px)?[,\s]+0(px)?[,\s]+0(px)?\s*\)/.test(style.clip)) return true;
+    // 现代写法：clip-path: inset(50%)
+    if (style.clipPath && /inset\(\s*50%/.test(style.clipPath)) return true;
+    // font-size: 0 / 透明文字（常见于「仅屏读」与占位提示）
+    if (parseFloat(style.fontSize) < 1) return true;
+    if (style.color === 'transparent' || /rgba\([^)]*,\s*0\s*\)$/.test(style.color)) return true;
+    // 1px×1px 的屏读文本
+    var rect = el.getBoundingClientRect();
+    if (rect.width < 4 && rect.height < 4) return true;
+    // hover 提示/浮层小字：绝对定位 + 小尺寸 + 短文本。
+    // 这是 tooltip 的通用形态，未必带 tooltip 类名或 role="tooltip"；
+    // 翻译它会在旁边插一个块级译文（带边框背景），直接把版式炸掉。
+    // 阈值取得保守：宽 ≤320 / 高 ≤60 / 文本 ≤80 字，正常正文/导航/卡片都不会命中。
+    var pos = style.position;
+    if ((pos === 'absolute' || pos === 'fixed') &&
+        rect.width <= 320 && rect.height <= 60 &&
+        el.textContent.trim().length <= 80) return true;
+    return false;
   }
 
   /**
@@ -378,12 +428,15 @@ var fabMenuHideTimer = null;
     if (el.closest('.ai-translate-fab, #ai-translate-toast')) return null;
     // 排除交互元素内部
     if (el.closest(INTERACTIVE_SELECTOR)) return null;
+    // 排除无障碍/提示文本（复制按钮的 tooltip、sr-only 标签）
+    if (isNonContentText(el)) return null;
 
     // 向上找最近的候选块
     var node = el;
     while (node && node !== document.body) {
       if (PICKABLE_TAGS.indexOf(node.tagName) !== -1 &&
           isVisible(node) &&
+          !isNonContentText(node) &&
           !node.hasAttribute('data-ai-translated') &&
           !isCodeBlock(node) &&
           node.textContent.trim().length >= MIN_TEXT_LENGTH &&
@@ -973,6 +1026,8 @@ var fabMenuHideTimer = null;
     for (var i = 0; i < elements.length; i++) {
       var el = elements[i];
       if (!isVisible(el)) continue;
+      // 无障碍/提示文本（sr-only、tooltip、复制按钮文案）不翻译
+      if (isNonContentText(el)) continue;
       if (el.hasAttribute('data-ai-translated')) continue;
       if (el.closest('.ai-translation')) continue;
       if (el.closest(INTERACTIVE_SELECTOR)) continue;
