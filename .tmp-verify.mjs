@@ -1,0 +1,20 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
+const PORT = 9397, CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const PROXY = 'http://10.88.88.8:10809', TARGET = 'https://github.com/andrewyng/openworker';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const wt = (p, ms, tag) => Promise.race([p, new Promise((_, r) => setTimeout(() => r(new Error('timeout:' + tag)), ms))]);
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-'));
+spawn(CHROME, [`--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`, `--proxy-server=${PROXY}`, '--no-first-run', '--no-default-browser-check', '--window-size=1440,1000', '--window-position=40,20', 'about:blank'], { stdio: 'ignore' });
+let wsUrl = null;
+for (let i = 0; i < 80 && !wsUrl; i++) { await sleep(250); try { const r = await fetch(`http://127.0.0.1:${PORT}/json/version`); if (r.ok) wsUrl = (await r.json()).webSocketDebuggerUrl; } catch {} }
+const ws = new WebSocket(wsUrl); await wt(new Promise((r) => ws.addEventListener('open', r)), 5000, 'open');
+let seq = 0; const pending = new Map();
+ws.addEventListener('message', (e) => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } });
+const send = (m, p = {}, sid) => wt(new Promise((r) => { const id = ++seq; pending.set(id, r); ws.send(JSON.stringify({ id, method: m, params: p, ...(sid ? { sessionId: sid } : {}) })); }), 15000, m);
+const t = await send('Target.createTarget', { url: TARGET });
+const s = (await send('Target.attachToTarget', { targetId: t.result.targetId, flatten: true })).result.sessionId;
+await sleep(9000);
+const ev = async (expr) => { const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true }, s); if (r.result?.exceptionDetails) return 'EXC:' + String(r.result.exceptionDetails.exception?.description).slice(0,200); return r.result?.result?.value; };
+console.log('README_ANCESTOR_CHAIN', await ev('(function(){var a=document.querySelector("article.markdown-body");var out=[];var n=a;for(var i=0;i<6&&n;i++){out.push(n.tagName+"."+String(n.className||"").slice(0,50));n=n.parentElement;}return JSON.stringify(out,null,1);})()'));
+console.log('MATCH_1_10_3_FILTER', await ev('(function(){var SEL=\'[role="tooltip"], [aria-hidden="true"], [hidden], [class*="sr-only"], [class*="visually-hidden"], [class*="visuallyhidden"], [class*="screen-reader"], [class*="element-invisible"], [class*="cdk-visually-hidden"], [class*="tooltip"], [class*="clipboard"]\';var p=document.querySelector("article.markdown-body p");var hit=p.closest(SEL);return hit?("SKIPPED by "+hit.tagName+"."+String(hit.className)):"would-translate";})()'));

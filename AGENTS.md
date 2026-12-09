@@ -1,6 +1,6 @@
 # 仓库指南
 
-> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.10.3（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
+> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.10.4（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
 
 ---
 
@@ -394,6 +394,9 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
     `role="tooltip"` / `aria-hidden` / `sr-only` / 绝对定位小浮层：这类文本平时靠 `clip`、`1px×1px`、
     透明或 hover 藏着，`isVisible()` 拦不住，一旦被当正文翻译就会在控件旁插出带边框的块级译文，
     直接炸版式（实测案例：文档站代码块的「复制代码到剪贴板」按钮）。收集与 picker 两条路径都要过它。
+    ⚠️ 类名子串选择器（`[class*="clipboard"]`/`[class*="tooltip"]`）**只能 matches 元素自身**，
+    不能 `closest` 查祖先：GitHub 把整个 README 包在 `.js-snippet-clipboard-copy-unpositioned` 里，
+    祖先匹配会让 README 整块被跳过（picker 不出框、整页翻译漏译，已踩过一次）。有守卫测试。
 10. **用户文本不得进控制台** — 不要用 `console.log` 打印选中文本/请求体；统一用 `debugLog()`（默认关闭，`chrome.storage.sync.set({debugLog:true})` 开启）。
 
 ---

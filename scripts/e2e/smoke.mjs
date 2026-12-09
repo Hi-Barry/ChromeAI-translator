@@ -110,6 +110,11 @@ function startFixture() {
   <div aria-hidden="true" id="aria-hidden">Copy code to clipboard</div>
   <button type="button" id="copy-btn">Copy code</button>
 </div>
+<!-- GitHub 把整个 README 包在 .js-snippet-clipboard-copy-unpositioned 里：
+     祖先命中 [class*=clipboard] 不得导致整块正文被跳过（回归守卫） -->
+<div class="js-snippet-clipboard-copy-unpositioned" style="padding:8px">
+  <p id="readme-para">Use the Desktop App to research, write, review code and carry out tasks.</p>
+</div>
 <p id="real-para">Point a client at the server and register the first account.</p>
 <div style="position:absolute;left:8px;bottom:8px;width:420px" id="abs-panel">
   <p id="abs-wide">This paragraph sits in a wide absolutely positioned panel and must still be translated.</p>
@@ -399,6 +404,15 @@ async function main() {
       return !!(next && next.classList.contains('ai-translation'));
     })()`);
     check('整页翻译：宽幅绝对定位面板内的正文仍翻译（阈值未误伤）', absWide === true, String(absWide));
+
+    // 4.1.1) 祖先类名里含 clipboard/tooltip 不得让整块正文被跳过（GitHub README 回归）
+    const readmePara = await evalInWorld(`(function(){
+      var el = document.getElementById('readme-para');
+      var next = el && el.nextElementSibling;
+      return !!(next && next.classList.contains('ai-translation'));
+    })()`);
+    check('整页翻译：class 含 clipboard 的祖先不阻断正文（GitHub README 回归）',
+      readmePara === true, String(readmePara));
 
     // 4.2) 控件附属文本不得被整页翻译（复制按钮的 tooltip / sr-only / aria-hidden）
     const controlProbe = await evalInWorld(`(function(){

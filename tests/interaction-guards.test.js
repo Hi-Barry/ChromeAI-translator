@@ -69,12 +69,25 @@ test('FAB 关闭按钮至少 24px', () => {
 
 test('整页翻译：排除 role=tooltip / aria-hidden / sr-only / tooltip 类名', () => {
   const src = read('page-translate.js');
-  assert.match(src, /NON_CONTENT_SELECTOR/, '必须有控件附属文本的排除选择器');
-  ['[role="tooltip"]', '[aria-hidden="true"]', '[hidden]', '[class*="sr-only"]',
-    '[class*="visually-hidden"]', '[class*="screen-reader"]', '[class*="tooltip"]',
-    '[class*="clipboard"]'].forEach((sel) => {
-    assert.ok(src.includes(sel), `NON_CONTENT_SELECTOR 缺 ${sel}`);
+  assert.match(src, /NON_CONTENT_ANCESTOR_SELECTOR/, '必须有按祖先匹配的语义选择器');
+  ['[role="tooltip"]', '[aria-hidden="true"]', '[hidden]'].forEach((sel) => {
+    assert.ok(src.includes(sel), `NON_CONTENT_ANCESTOR_SELECTOR 缺 ${sel}`);
   });
+  assert.match(src, /NON_CONTENT_SELF_SELECTOR/, '必须有只认元素自身的类名选择器');
+  ['[class*="sr-only"]', '[class*="visually-hidden"]', '[class*="screen-reader"]',
+    '[class*="tooltip"]', '[class*="clipboard"]'].forEach((sel) => {
+    assert.ok(src.includes(sel), `NON_CONTENT_SELF_SELECTOR 缺 ${sel}`);
+  });
+});
+
+test('整页翻译：类名子串选择器不得按祖先匹配（GitHub README 整块被跳过的事故）', () => {
+  const src = read('page-translate.js');
+  // 事故：GitHub 把整个 README 包在 <div class="js-snippet-clipboard-copy-unpositioned"> 里，
+  // closest('[class*="clipboard"]') 会把整块正文判成控件附属文本 → picker 不出框、整页翻译漏掉
+  assert.match(src, /el\.matches\(NON_CONTENT_SELF_SELECTOR\)/, '类名类必须用 matches（只看自己）');
+  assert.doesNotMatch(src, /closest\(NON_CONTENT_SELF_SELECTOR\)/, '类名类不得用 closest（会误伤祖先容器）');
+  // 语义类则可以按祖先匹配
+  assert.match(src, /el\.closest\(NON_CONTENT_ANCESTOR_SELECTOR\)/, '语义类用 closest');
 });
 
 test('整页翻译：屏幕阅读器文本（clip/inset/1px/透明）判定为不可翻译', () => {

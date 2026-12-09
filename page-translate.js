@@ -84,10 +84,14 @@ var fabMenuHideTimer = null;
   // 这些文本平时靠 CSS 藏起来（clip/1px/opacity）或只在鼠标悬停时出现，
   // 一旦被当成正文翻译，insertTranslation 会在旁边插一个带边框背景的块级译文，
   // 直接炸版式（实测：文档站的「复制代码到剪贴板」按钮被翻成一个大色块）。
-  var NON_CONTENT_SELECTOR = [
-    '[role="tooltip"]',
-    '[aria-hidden="true"]',
-    '[hidden]',
+  //
+  // 分两类选择器，别合并（这里踩过坑）：
+  //  - 语义类属性只出现在真正的附属 UI 上，可以按祖先匹配
+  //  - 类名子串在祖先里太常见，只能认元素自身：GitHub 把**整个 README** 包在
+  //    <div class="js-snippet-clipboard-copy-unpositioned"> 里，用 closest() 匹配
+  //    [class*=clipboard] 会让整块 README 的 picker 不出框、整页翻译也漏掉
+  var NON_CONTENT_ANCESTOR_SELECTOR = '[role="tooltip"], [aria-hidden="true"], [hidden]';
+  var NON_CONTENT_SELF_SELECTOR = [
     '[class*="sr-only"]',
     '[class*="visually-hidden"]',
     '[class*="visuallyhidden"]',
@@ -124,7 +128,9 @@ var fabMenuHideTimer = null;
    * isVisible() 拦不住它们（display/visibility 都正常，只是被 clip / 1px / 透明 / 绝对定位藏起来）。
    */
   function isNonContentText(el) {
-    if (el.closest(NON_CONTENT_SELECTOR)) return true;
+    if (el.closest(NON_CONTENT_ANCESTOR_SELECTOR)) return true;
+    // 类名类只能看元素自身（见选择器定义处的说明）
+    if (el.matches(NON_CONTENT_SELF_SELECTOR)) return true;
     var style = window.getComputedStyle(el);
     // 经典 sr-only 写法：clip: rect(0,0,0,0)
     if (style.clip && /rect\(\s*0(px)?[,\s]+0(px)?[,\s]+0(px)?[,\s]+0(px)?\s*\)/.test(style.clip)) return true;
