@@ -53,7 +53,7 @@ test('缩放手柄命中厚度不小于 8px（可点得到）', () => {
   });
 });
 
-test('三个工具按钮走 flex 文档流，不用绝对定位（天然不重叠）', () => {
+test('工具按钮走 flex 文档流，不用绝对定位（天然不重叠）', () => {
   const src = readSource('content.js');
   ['id="translator-pin-btn"', 'id="translator-copy-btn"', 'id="translator-close-btn"'].forEach((needle) => {
     assert.ok(src.includes(needle), `弹窗缺少 ${needle}`);
@@ -63,7 +63,8 @@ test('三个工具按钮走 flex 文档流，不用绝对定位（天然不重�
   const css = readSource('translator-popup.css');
   const offenders = css.match(/\.translator-(?:pin|copy|close)-btn[^{]*\{[^}]*position:\s*absolute/g) || [];
   assert.deepStrictEqual(offenders, [], '工具按钮不得使用绝对定位');
-  assert.match(css, /\.ai-translator-popup \.translator-acts\s*\{[^}]*display:\s*flex/, '底部操作区必须是 flex 布局');
+  // 操作按钮收到顶部右侧图标组（v1.10.5）：组本身 flex，按钮是其成员，仍不用绝对定位
+  assert.match(css, /\.ai-translator-popup \.translator-actions\s*\{[^}]*display:\s*flex/, '顶部图标组必须是 flex 布局');
 });
 
 test('焦点只在需要时抢入弹窗（避免抢走页面输入框焦点）', () => {

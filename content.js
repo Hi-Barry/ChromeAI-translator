@@ -159,7 +159,7 @@ if (window.translatorContentScriptLoaded) {
       }
     }
     // 弹窗外的语言标签跟随设置变化（弹窗不存在时也要更新，下次打开直接正确）
-    updateLangChip();
+    updateLangButton();
   }
 
   /**
@@ -710,7 +710,8 @@ if (window.translatorContentScriptLoaded) {
     copy: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="3"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>',
     check: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
     pin: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l1 7 3 3H5l3-3z"/></svg>',
-    retry: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.85 1 6.57 2.57L21 8"/><path d="M21 3v5h-5"/></svg>'
+    retry: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.85 1 6.57 2.57L21 8"/><path d="M21 3v5h-5"/></svg>',
+    lang: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.2 9h17.6M3.2 15h17.6"/><path d="M12 3c2.6 2.7 2.6 15.3 0 18-2.6-2.7-2.6-15.3 0-18z"/></svg>'
   };
 
   // 目标语言代码 → 展示名（与设置页下拉一致的九种语言）
@@ -720,16 +721,18 @@ if (window.translatorContentScriptLoaded) {
   };
 
   /**
-   * 更新语言标签文字。
+   * 更新顶部「目标语言」小图标（图标常显，语言名放 title/aria-label，不再占正文空间）
    * @param {ParentNode} [root] - 传弹窗元素时查它内部（弹窗尚未挂进 DOM 时 getElementById 查不到）
    */
-  function updateLangChip(root) {
+  function updateLangButton(root) {
     const chip = root
-      ? root.querySelector('#translator-langchip')
-      : document.getElementById('translator-langchip');
+      ? root.querySelector('#translator-lang-btn')
+      : document.getElementById('translator-lang-btn');
     if (chip) {
       const name = LANG_NAMES[userConfig.targetLanguage] || userConfig.targetLanguage;
-      chip.textContent = '→ ' + name;
+      const label = '目标语言：' + name;
+      chip.title = label;
+      chip.setAttribute('aria-label', label);
     }
   }
 
@@ -797,22 +800,21 @@ if (window.translatorContentScriptLoaded) {
     popup.innerHTML = `
       ${handlesHtml}
       <div class="translator-header" title="按住拖动">
+        <span class="translator-header-spacer"></span>
         <span class="translator-drag-indicator"></span>
-      </div>
-      <div class="translator-bar">
-        <span class="translator-langchip" id="translator-langchip"></span>
-        <button class="translator-close-btn" id="translator-close-btn" title="关闭（Esc）" aria-label="关闭翻译窗口">${POPUP_ICONS.close}</button>
+        <span class="translator-actions">
+          <span class="translator-icon-btn translator-lang-chip" id="translator-lang-btn" title="目标语言" aria-label="目标语言">${POPUP_ICONS.lang}</span>
+          <button class="translator-icon-btn" id="translator-copy-btn" title="复制翻译结果" aria-label="复制翻译结果">${POPUP_ICONS.copy}</button>
+          <button class="translator-icon-btn" id="translator-retry-btn" title="对结果不满意？重新翻译" aria-label="重新翻译">${POPUP_ICONS.retry}</button>
+          <button class="translator-icon-btn" id="translator-pin-btn" title="固定弹窗" aria-label="固定弹窗" aria-pressed="false">${POPUP_ICONS.pin}</button>
+          <button class="translator-icon-btn translator-icon-btn--close" id="translator-close-btn" title="关闭（Esc）" aria-label="关闭翻译窗口">${POPUP_ICONS.close}</button>
+        </span>
       </div>
       <div class="translator-body">
         <div class="translator-src" id="translator-src" hidden></div>
         <div class="translator-row-out">
           <div class="translator-text translated-text" aria-live="polite" aria-atomic="true">${popupLoadingHTML()}</div>
         </div>
-      </div>
-      <div class="translator-acts">
-        <button class="translator-pill translator-pill--fill" id="translator-copy-btn" title="复制翻译结果" aria-label="复制翻译结果">${POPUP_ICONS.copy}<span class="translator-pill-t">复制</span></button>
-        <button class="translator-pill" id="translator-retry-btn" title="对结果不满意？重新翻译" aria-label="重新翻译">${POPUP_ICONS.retry}<span class="translator-pill-t">重新翻译</span></button>
-        <button class="translator-pill" id="translator-pin-btn" title="固定弹窗" aria-label="固定弹窗" aria-pressed="false">${POPUP_ICONS.pin}<span class="translator-pill-t">固定</span></button>
       </div>
     `;
 
@@ -846,7 +848,7 @@ if (window.translatorContentScriptLoaded) {
       textEl.style.setProperty('line-height', '1.7');
     }
     // 语言标签：跟随设置里的目标语言（弹窗未挂进 DOM，须传 root）
-    updateLangChip(popup);
+    updateLangButton(popup);
 
     // 挂到 documentElement（html）而非 body：
     // PDF.js 的 #outerContainer 完全覆盖 body 且有独立 stacking context，
@@ -947,10 +949,8 @@ if (window.translatorContentScriptLoaded) {
     const pinBtn = popup.querySelector('#translator-pin-btn');
     if (pinBtn) {
       pinBtn.addEventListener('mousedown', e => e.stopPropagation());
-      const pinLabel = pinBtn.querySelector('.translator-pill-t');
       const renderPin = function () {
         pinBtn.classList.toggle('pinned', isPinned);
-        if (pinLabel) pinLabel.textContent = isPinned ? '已固定' : '固定';
         pinBtn.title = isPinned ? '取消固定' : '固定弹窗';
         pinBtn.setAttribute('aria-pressed', isPinned ? 'true' : 'false');
         pinBtn.setAttribute('aria-label', pinBtn.title);
@@ -967,14 +967,18 @@ if (window.translatorContentScriptLoaded) {
     const copyBtn = popup.querySelector('#translator-copy-btn');
     if (copyBtn) {
       copyBtn.addEventListener('mousedown', e => e.stopPropagation());
-      const copyLabel = copyBtn.querySelector('.translator-pill-t');
+      // 无文字按钮：复制成功把图标临时换成对勾（title 同步，读屏也拿得到）
       const flashCopied = function () {
         copyBtn.classList.add('copied');
-        if (copyLabel) copyLabel.textContent = '已复制';
+        copyBtn.innerHTML = POPUP_ICONS.check;
+        copyBtn.title = '已复制';
+        copyBtn.setAttribute('aria-label', '已复制');
       };
       const resetCopy = function () {
         copyBtn.classList.remove('copied');
-        if (copyLabel) copyLabel.textContent = '复制';
+        copyBtn.innerHTML = POPUP_ICONS.copy;
+        copyBtn.title = '复制翻译结果';
+        copyBtn.setAttribute('aria-label', '复制翻译结果');
       };
       copyBtn.addEventListener('click', (e) => {
         e.stopPropagation();

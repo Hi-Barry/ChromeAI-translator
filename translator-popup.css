@@ -42,10 +42,89 @@
 /* ==================== 顶部拖动条（软糖提手） ==================== */
 .ai-translator-popup .translator-header {
   flex: none;
-  padding: 8px 14px 0;
+  padding: 5px 8px 1px;
   cursor: move;
   display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 左侧占位：与右侧图标组等宽，使提手保持居中（三段式，不用绝对定位） */
+.ai-translator-popup .translator-header-spacer {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* 右上角图标组：目标语言 / 复制 / 重新翻译 / 固定 / 关闭，全部无文字 */
+.ai-translator-popup .translator-actions {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+}
+
+.ai-translator-popup .translator-icon-btn {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #A8B0BD;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
   justify-content: center;
+  transition: background 0.15s, color 0.15s, transform 0.15s;
+}
+
+/* 目标语言只是指示器，不引导点击 */
+.ai-translator-popup .translator-lang-chip {
+  cursor: default;
+}
+
+.ai-translator-popup .translator-icon-btn:hover {
+  background: #F7F3EF;
+  color: #D9621A;
+}
+
+.ai-translator-popup .translator-lang-chip:hover {
+  background: transparent;
+  color: #D9621A;
+}
+
+.ai-translator-popup .translator-icon-btn:active {
+  transform: scale(0.9);
+}
+
+/* 隐藏态（图片翻译弹窗无重新翻译按钮）：类的 display 规则优先级高于 UA 的 [hidden]，需显式覆盖 */
+.ai-translator-popup .translator-icon-btn[hidden] {
+  display: none !important;
+}
+
+/* 已复制：对勾 + 绿色 */
+.ai-translator-popup .translator-icon-btn.copied {
+  background: #EFFFF6;
+  color: #1F9D6B;
+}
+
+/* 已固定：糖果渐变底 */
+.ai-translator-popup .translator-icon-btn.pinned {
+  background: linear-gradient(135deg, #FF8A3D, #FF5D8F);
+  color: #fff;
+}
+
+.ai-translator-popup .translator-icon-btn--close:hover {
+  background: #FFE3EC;
+  color: #FF5D8F;
+}
+
+.ai-translator-popup .translator-icon-btn:focus-visible {
+  outline: 2px solid #FF8A3D;
+  outline-offset: 1px;
 }
 
 .ai-translator-popup .translator-drag-indicator {
@@ -60,54 +139,6 @@
   background: #FFD0B5;
 }
 
-/* ==================== 语言标签 + 关闭 ==================== */
-.ai-translator-popup .translator-bar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 14px 10px;
-}
-
-.ai-translator-popup .translator-langchip {
-  display: inline-flex;
-  align-items: center;
-  height: 26px;
-  padding: 0 12px;
-  border-radius: 999px;
-  font-size: 12.5px;
-  font-weight: 800;
-  white-space: nowrap;
-  background: #FFF0E6;
-  color: #D9621A;
-  user-select: none;
-}
-
-.ai-translator-popup .translator-close-btn {
-  width: 30px;
-  height: 30px;
-  margin-left: auto;
-  border: 0;
-  border-radius: 50%;
-  padding: 0;
-  cursor: pointer;
-  background: #F7F3EF;
-  color: #8D99AE;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: background 0.15s, color 0.15s, transform 0.15s;
-}
-
-.ai-translator-popup .translator-close-btn:hover {
-  background: #FFE3EC;
-  color: #FF5D8F;
-}
-
-.ai-translator-popup .translator-close-btn:active {
-  transform: scale(0.9);
-}
-
 /* ==================== 聊天主体：原文气泡 + 译文气泡 ==================== */
 .ai-translator-popup .translator-body {
   flex: 1;
@@ -115,7 +146,8 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 0 14px;
+  /* 底部不再有操作条：给译文气泡留出下边距即可 */
+  padding: 2px 14px 12px;
 }
 
 /* 原文气泡（通铺满宽；两行截断由 content.js 按宽度截好，这里不 clamp） */
@@ -245,87 +277,6 @@
 .ai-translator-popup ::-webkit-scrollbar-thumb {
   background: #EBD8CB;
   border-radius: 2px;
-}
-
-/* ==================== 底部胶囊操作 ==================== */
-.ai-translator-popup .translator-acts {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 12px 14px 6px;
-}
-
-.ai-translator-popup .translator-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 32px;
-  padding: 0 13px;
-  border-radius: 999px;
-  border: 2px solid #F1E9E2;
-  background: #fff;
-  color: #4A4E69;
-  font: inherit;
-  font-size: 13px;
-  font-weight: 700;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: border-color 0.15s, background 0.15s, color 0.15s, box-shadow 0.15s, transform 0.15s;
-}
-
-/* 隐藏态（图片翻译弹窗无重新翻译按钮）：类的 display 规则优先级高于 UA 的 [hidden]，需显式覆盖 */
-.ai-translator-popup .translator-pill[hidden] {
-  display: none !important;
-}
-
-.ai-translator-popup .translator-pill:hover {
-  border-color: #FFD0B5;
-  background: #FFF8F3;
-}
-
-.ai-translator-popup .translator-pill:active {
-  transform: scale(0.96);
-}
-
-.ai-translator-popup .translator-pill--fill {
-  border-color: transparent;
-  color: #fff;
-  background: linear-gradient(135deg, #FF8A3D, #FF5D8F);
-  box-shadow: 0 8px 18px -8px rgba(255, 93, 143, 0.9);
-}
-
-.ai-translator-popup .translator-pill--fill:hover {
-  border-color: transparent;
-  background: linear-gradient(135deg, #FF8A3D, #FF5D8F);
-  box-shadow: 0 10px 22px -8px rgba(255, 93, 143, 1);
-}
-
-/* 已复制：变绿收起阴影 */
-.ai-translator-popup .translator-pill.copied {
-  border-color: transparent;
-  color: #1F9D6B;
-  background: #EFFFF6;
-  box-shadow: none;
-}
-
-/* 已固定：变糖果渐变 */
-.ai-translator-popup .translator-pill.pinned {
-  border-color: transparent;
-  color: #fff;
-  background: linear-gradient(135deg, #FF8A3D, #FF5D8F);
-  box-shadow: 0 8px 18px -8px rgba(255, 93, 143, 0.9);
-}
-
-.ai-translator-popup .translator-pill svg {
-  flex: none;
-}
-
-/* 操作按钮共享焦点环 */
-.ai-translator-popup .translator-pill:focus-visible,
-.ai-translator-popup .translator-close-btn:focus-visible {
-  outline: 2px solid #FF8A3D;
-  outline-offset: 1px;
 }
 
 /* ==================== 8 边/角缩放 handle ==================== */
@@ -467,21 +418,34 @@
   background: rgba(99, 102, 241, 0.6);
 }
 
-.ai-translator-popup[data-theme="glass"] .translator-langchip {
-  background: rgba(255, 255, 255, 0.72);
-  border: 1px solid rgba(99, 102, 241, 0.2);
+.ai-translator-popup[data-theme="glass"] .translator-icon-btn {
+  color: #6B6E8C;
+  border-radius: 8px;
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-icon-btn:hover {
+  background: rgba(99, 102, 241, 0.14);
   color: #4338CA;
 }
 
-.ai-translator-popup[data-theme="glass"] .translator-close-btn {
+.ai-translator-popup[data-theme="glass"] .translator-lang-chip:hover {
   background: transparent;
-  border-radius: 9px;
-  color: #4B4E6D;
+  color: #4338CA;
 }
 
-.ai-translator-popup[data-theme="glass"] .translator-close-btn:hover {
+.ai-translator-popup[data-theme="glass"] .translator-icon-btn--close:hover {
   background: rgba(244, 63, 94, 0.15);
   color: #E11D48;
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-icon-btn.pinned {
+  background: linear-gradient(135deg, #6366F1, #8B5CF6);
+  color: #fff;
+}
+
+.ai-translator-popup[data-theme="glass"] .translator-icon-btn.copied {
+  background: rgba(34, 197, 94, 0.18);
+  color: #15803D;
 }
 
 .ai-translator-popup[data-theme="glass"] .translator-src {
@@ -522,47 +486,7 @@
   color: #9F1239;
 }
 
-.ai-translator-popup[data-theme="glass"] .translator-pill {
-  border: 1px solid rgba(99, 102, 241, 0.28);
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.88);
-  color: #4338CA;
-}
-
-.ai-translator-popup[data-theme="glass"] .translator-pill:hover {
-  border-color: rgba(99, 102, 241, 0.45);
-  background: #fff;
-}
-
-.ai-translator-popup[data-theme="glass"] .translator-pill--fill {
-  border-color: transparent;
-  color: #fff;
-  background: linear-gradient(135deg, #6366F1, #8B5CF6);
-  box-shadow: 0 10px 24px -10px rgba(99, 102, 241, 0.9);
-}
-
-.ai-translator-popup[data-theme="glass"] .translator-pill--fill:hover {
-  border-color: transparent;
-  background: linear-gradient(135deg, #6366F1, #8B5CF6);
-  filter: brightness(1.06);
-}
-
-.ai-translator-popup[data-theme="glass"] .translator-pill.copied {
-  border-color: transparent;
-  color: #15803D;
-  background: rgba(34, 197, 94, 0.18);
-  box-shadow: none;
-}
-
-.ai-translator-popup[data-theme="glass"] .translator-pill.pinned {
-  border-color: transparent;
-  color: #fff;
-  background: linear-gradient(135deg, #6366F1, #8B5CF6);
-  box-shadow: 0 10px 24px -10px rgba(99, 102, 241, 0.9);
-}
-
-.ai-translator-popup[data-theme="glass"] .translator-pill:focus-visible,
-.ai-translator-popup[data-theme="glass"] .translator-close-btn:focus-visible {
+.ai-translator-popup[data-theme="glass"] .translator-icon-btn:focus-visible {
   outline-color: #6366F1;
 }
 
@@ -607,17 +531,17 @@
     color-scheme: dark;
   }
 
-  .ai-translator-popup .translator-langchip {
+  .ai-translator-popup .translator-lang-chip {
     background: rgba(255, 138, 61, 0.16) !important;
     color: #FFB86B !important;
   }
 
-  .ai-translator-popup .translator-close-btn {
+  .ai-translator-popup .translator-icon-btn--close {
     background: rgba(255, 255, 255, 0.10) !important;
     color: #CBD5E1 !important;
   }
 
-  .ai-translator-popup .translator-close-btn:hover {
+  .ai-translator-popup .translator-icon-btn--close:hover {
     background: rgba(255, 93, 143, 0.28) !important;
     color: #FFC2D4 !important;
   }
@@ -647,25 +571,22 @@
     color: #FFB3C6 !important;
   }
 
-  .ai-translator-popup .translator-pill {
-    background: rgba(255, 255, 255, 0.08) !important;
-    border-color: rgba(255, 255, 255, 0.14) !important;
+  .ai-translator-popup .translator-icon-btn {
     color: #CBD5E1 !important;
   }
 
-  .ai-translator-popup .translator-pill:hover {
+  .ai-translator-popup .translator-icon-btn:hover {
     background: rgba(255, 255, 255, 0.16) !important;
-    border-color: rgba(255, 177, 132, 0.4) !important;
+    color: #FFB86B !important;
   }
 
-  .ai-translator-popup .translator-pill--fill,
-  .ai-translator-popup .translator-pill.pinned {
+  .ai-translator-popup .translator-icon-btn.pinned {
     background: linear-gradient(135deg, #E8742E, #E84D7C) !important;
     border-color: transparent !important;
     color: #fff !important;
   }
 
-  .ai-translator-popup .translator-pill.copied {
+  .ai-translator-popup .translator-icon-btn.copied {
     background: #16321F !important;
     border-color: transparent !important;
     color: #BBF7D0 !important;
@@ -695,8 +616,8 @@
   .ai-translator-popup,
   .ai-translator-selection-icon,
   .ai-translator-popup .translator-dots i,
-  .ai-translator-popup .translator-pill,
-  .ai-translator-popup .translator-close-btn,
+  .ai-translator-popup .translator-icon-btn,
+  .ai-translator-popup .translator-icon-btn--close,
   .ai-translator-popup .translator-drag-indicator,
   .ai-translator-popup .translator-resize-handle {
     animation: none !important;
@@ -705,8 +626,8 @@
 
   .ai-translator-selection-icon:hover,
   .ai-translator-selection-icon:active,
-  .ai-translator-popup .translator-pill:active,
-  .ai-translator-popup .translator-close-btn:active {
+  .ai-translator-popup .translator-icon-btn:active,
+  .ai-translator-popup .translator-icon-btn--close:active {
     transform: none !important;
   }
 }
@@ -723,18 +644,18 @@
     color-scheme: dark;
   }
 
-  .ai-translator-popup[data-theme="glass"] .translator-langchip {
+  .ai-translator-popup[data-theme="glass"] .translator-lang-chip {
     background: rgba(255, 255, 255, 0.08);
     border-color: rgba(165, 180, 252, 0.25);
     color: #A5B4FC;
   }
 
-  .ai-translator-popup[data-theme="glass"] .translator-close-btn {
+  .ai-translator-popup[data-theme="glass"] .translator-icon-btn--close {
     background: rgba(255, 255, 255, 0.08);
     color: #CBD5E1;
   }
 
-  .ai-translator-popup[data-theme="glass"] .translator-close-btn:hover {
+  .ai-translator-popup[data-theme="glass"] .translator-icon-btn--close:hover {
     background: rgba(244, 63, 94, 0.28);
     color: #FDA4AF;
   }
@@ -765,25 +686,22 @@
     color: #FDA4AF;
   }
 
-  .ai-translator-popup[data-theme="glass"] .translator-pill {
-    background: rgba(255, 255, 255, 0.08);
-    border-color: rgba(255, 255, 255, 0.16);
+  .ai-translator-popup[data-theme="glass"] .translator-icon-btn {
     color: #CBD5E1;
   }
 
-  .ai-translator-popup[data-theme="glass"] .translator-pill:hover {
+  .ai-translator-popup[data-theme="glass"] .translator-icon-btn:hover {
     background: rgba(255, 255, 255, 0.16);
     border-color: rgba(165, 180, 252, 0.4);
   }
 
-  .ai-translator-popup[data-theme="glass"] .translator-pill--fill,
-  .ai-translator-popup[data-theme="glass"] .translator-pill.pinned {
+  .ai-translator-popup[data-theme="glass"] .translator-icon-btn.pinned {
     background: linear-gradient(135deg, #6366F1, #8B5CF6);
     border-color: transparent;
     color: #fff;
   }
 
-  .ai-translator-popup[data-theme="glass"] .translator-pill.copied {
+  .ai-translator-popup[data-theme="glass"] .translator-icon-btn.copied {
     background: rgba(34, 197, 94, 0.2);
     border-color: transparent;
     color: #86EFAC;

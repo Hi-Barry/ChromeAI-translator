@@ -58,7 +58,7 @@ test('图片翻译弹窗必须隐藏重新翻译按钮，文本路径恢复可�
 
 test('重新翻译按钮的隐藏必须真的生效（display 类会压过 UA 的 [hidden]）', () => {
   const css = readSource('translator-popup.css');
-  assert.match(css, /\.ai-translator-popup \.translator-pill\[hidden\]\s*\{[^}]*display:\s*none/, '胶囊按钮必须有 [hidden] 覆盖规则');
+  assert.match(css, /\.ai-translator-popup \.translator-icon-btn\[hidden\]\s*\{[^}]*display:\s*none/, '图标按钮必须有 [hidden] 覆盖规则');
 });
 
 test('侧边栏重新翻译按钮接线完整', () => {
