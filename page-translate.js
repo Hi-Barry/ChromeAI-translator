@@ -127,6 +127,17 @@ var fabMenuHideTimer = null;
    * 典型：sr-only 的屏幕阅读器标签、只在 hover 时出现的 tooltip。
    * isVisible() 拦不住它们（display/visibility 都正常，只是被 clip / 1px / 透明 / 绝对定位藏起来）。
    */
+  /**
+   * 是否处于「渲染后的文档正文」容器（GitHub README 等）
+   *
+   * 这类容器里的 <a> 是正文的一部分（链接文字也是正文），不是导航/按钮。
+   * picker 里要把它当作透明的，否则整行都是链接的段落（如
+   * “openworker.com · Desktop App · Harness SDK · Issues”）一个框都框不到。
+   */
+  function isInsideRenderedDoc(el) {
+    return !!(el && el.closest && el.closest('.markdown-body, [class*="markdown-body"]'));
+  }
+
   function isNonContentText(el) {
     if (el.closest(NON_CONTENT_ANCESTOR_SELECTOR)) return true;
     // 类名类只能看元素自身（见选择器定义处的说明）
@@ -432,8 +443,9 @@ var fabMenuHideTimer = null;
     if (el.closest('.ai-translation')) return null;
     // 排除 FAB 与 toast（picker 模式不可翻译自身 UI）
     if (el.closest('.ai-translate-fab, #ai-translate-toast')) return null;
-    // 排除交互元素内部
-    if (el.closest(INTERACTIVE_SELECTOR)) return null;
+    // 排除交互元素内部（渲染文档正文里的链接除外——那是正文文字，不是导航/按钮）
+    var interactive = el.closest(INTERACTIVE_SELECTOR);
+    if (interactive && !(interactive.tagName === 'A' && isInsideRenderedDoc(interactive))) return null;
     // 排除无障碍/提示文本（复制按钮的 tooltip、sr-only 标签）
     if (isNonContentText(el)) return null;
 

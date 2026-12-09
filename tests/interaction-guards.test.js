@@ -115,3 +115,13 @@ test('整页翻译：收集与 picker 两条路径都过滤控件附属文本', 
   ['[role="switch"]', '[role="checkbox"]', '[role="menu"]', '[role="toolbar"]', '[contenteditable="true"]']
     .forEach((sel) => assert.ok(src.includes(sel), `INTERACTIVE_SELECTOR 缺 ${sel}`));
 });
+
+test('picker：渲染文档正文（.markdown-body）里的链接算正文，不是交互元素', () => {
+  const src = read('page-translate.js');
+  // 事故：整行都是链接的段落（如 README 顶部的 openworker.com · Desktop App · …）
+  // 因为 a[href] 被整体排除，hover 一个框都出不来
+  assert.match(src, /function isInsideRenderedDoc/, '必须有渲染文档正文判定');
+  assert.match(src, /markdown-body/, '判定要认 .markdown-body 容器');
+  assert.match(src, /interactive\.tagName === 'A' && isInsideRenderedDoc\(interactive\)/,
+    '正文容器内的 A 必须放行，其它交互元素仍排除');
+});
