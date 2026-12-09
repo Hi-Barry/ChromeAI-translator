@@ -41,3 +41,6 @@ key.pem
 .env.*
 client_secret*.json
 token*.json
+
+# 临时探针脚本（不许入库）
+.tmp-*.mjs
