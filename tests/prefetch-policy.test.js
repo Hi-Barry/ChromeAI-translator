@@ -162,18 +162,20 @@ test('限流：预取并发上限为 2，第三个任务排队等待', async () 
 });
 
 test('限流：用户真实请求立即开跑（不等预取槽位）', async () => {
-  const limiter = PrefetchPolicy.createLimiter(2);
+  const limiter = PrefetchPolicy.createLimiter();
   const gates = [deferred(), deferred()];
   limiter.run(async () => { await gates[0].promise; });
   limiter.run(async () => { await gates[1].promise; });
   await flush();
-  assert.equal(limiter.inflight(), 2);
+  assert.equal(limiter.inflight(), 2, '预取占满自身 2 路子预算');
+  assert.equal(limiter.active(), 2);
 
   const userGate = deferred();
   let userStarted = false;
   const user = limiter.run(async () => { userStarted = true; await userGate.promise; return 'user'; }, { user: true });
   await flush();
-  assert.equal(userStarted, true, '预取占满槽位时用户请求也必须立即开始');
+  assert.equal(userStarted, true, '预取占满自身预算时，用户请求仍有总预算可用（立即开跑）');
+  assert.equal(limiter.active(), 3, '用户请求计入同一总预算');
 
   userGate.resolve();
   assert.equal(await user, 'user');
@@ -182,7 +184,7 @@ test('限流：用户真实请求立即开跑（不等预取槽位）', async ()
 });
 
 test('限流：用户请求在跑时，排队中的预取让路（槽位空出也不发车）', async () => {
-  const limiter = PrefetchPolicy.createLimiter(2);
+  const limiter = PrefetchPolicy.createLimiter();
   const events = [];
   const prefetchGates = [deferred(), deferred()];
   const queuedGate = deferred();
@@ -244,7 +246,8 @@ test('限流：任务失败同样释放槽位并传播错误', async () => {
 });
 
 test('限流：用户请求失败也释放让路状态', async () => {
-  const limiter = PrefetchPolicy.createLimiter(1);
+  // 总并发 2、预取 1：让第一条预取把预取预算占满，第二条排队，用户请求另占一个总槽
+  const limiter = PrefetchPolicy.createLimiter(2, 1);
   const gate = deferred();
   const order = [];
   const running = limiter.run(async () => { order.push('prefetch-0'); await gate.promise; });
@@ -263,7 +266,7 @@ test('限流：max 非法时回落到默认 2 路', async () => {
   let started = 0;
   const tasks = gates.map((gate) => limiter.run(async () => { started++; await gate.promise; }));
   await flush();
-  assert.equal(started, 2, '0/负数按默认 2 处理');
+  assert.equal(started, 2, '0/负数按默认预算处理（预取仍 ≤2 路）');
   gates.forEach((g) => g.resolve());
   await Promise.all(tasks);
 });
@@ -274,6 +277,57 @@ test('共享限流器：多次取到同一实例（选区与区块预取共用 2
   assert.strictEqual(first, second, '必须共享同一个实例，否则总预取并发会翻倍');
   assert.equal(typeof first.run, 'function');
   assert.equal(first.inflight(), 0);
+  assert.equal(PrefetchPolicy.MAX_CONCURRENCY, 6, '全页总并发预算 6 路');
+  assert.equal(PrefetchPolicy.MAX_PREFETCH, 2, '预取最多占 2 路');
+});
+
+// ==================== 全局请求预算（#72 评审 P1：5 路批量 + 2 路预取 = 7 路） ====================
+
+test('预算：用户请求计入同一总并发，最多 6 路同时在途', async () => {
+  const limiter = PrefetchPolicy.createLimiter();
+  const gates = Array.from({ length: 7 }, () => deferred());
+  const started = [];
+  const tasks = gates.map((gate, i) => limiter.run(async () => {
+    started.push(i);
+    await gate.promise;
+  }, { user: true }));
+  await flush();
+
+  assert.equal(started.length, 6, '第 7 个用户请求必须等总预算空出槽位');
+  assert.equal(limiter.active(), 6);
+  assert.equal(limiter.pending(), 1);
+
+  gates[0].resolve();
+  await flush();
+  assert.deepStrictEqual(started, [0, 1, 2, 3, 4, 5, 6], '槽位空出后排队请求立即发车');
+  gates.forEach((g) => g.resolve());
+  await Promise.all(tasks);
+  assert.equal(limiter.active(), 0);
+});
+
+test('预算：整页 5 路用户在跑时，预取不在同一时刻再开 2 路（用户优先）', async () => {
+  const limiter = PrefetchPolicy.createLimiter();
+  const userGates = Array.from({ length: 5 }, () => deferred());
+  const prefetchGates = Array.from({ length: 2 }, () => deferred());
+  const userTasks = userGates.map((gate) => limiter.run(async () => { await gate.promise; }, { user: true }));
+  let prefetchStarted = 0;
+  const prefetchTasks = prefetchGates.map((gate) => limiter.run(async () => {
+    prefetchStarted++;
+    await gate.promise;
+  }));
+  await flush();
+
+  assert.equal(limiter.active(), 5, '5 路用户请求占住预算');
+  assert.equal(prefetchStarted, 0, '用户请求在跑时预取不发车');
+  assert.equal(limiter.pending(), 2);
+
+  // 用户全部完成 → 预取按自身 2 路上限开始
+  userGates.forEach((g) => g.resolve());
+  await flush();
+  assert.equal(prefetchStarted, 2, '用户请求结束后预取才发车，且仍 ≤2 路');
+  assert.equal(limiter.active(), 2);
+  prefetchGates.forEach((g) => g.resolve());
+  await Promise.all(userTasks.concat(prefetchTasks));
 });
 
 // ==================== 预取去重（进行中 vs 已完成） ====================

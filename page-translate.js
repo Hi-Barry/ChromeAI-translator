@@ -298,13 +298,17 @@ var fabMenuHideTimer = null;
       // 查询顺序 LRU → IndexedDB → API → 回填，由缓存上下文模块单点实现。
       // 代际校验放在取数回调内：过期结果不进入缓存（缓存模块只在 fetchFn 成功时回填）
       var translation = await blockCache.withCache(text, function () {
-        return translateWithSplitting(text).then(function (value) {
-          if (!pageGeneration.isCurrent(token)) {
-            throw new Error('STALE_TRANSLATION');
-          }
-          // 带出实际生效模式：执行期降级时缓存不能记在偏好模式下
-          return { value: value.translation, mode: value.mode };
-        });
+        // 用户真实请求也计入全页预算（整页 5 路 + 预取 2 路不得变成 7 路）；
+        // 与选区预取共用同一个限流器，用户请求优先占槽
+        return pickerPrefetchLimiter.run(function () {
+          return translateWithSplitting(text).then(function (value) {
+            if (!pageGeneration.isCurrent(token)) {
+              throw new Error('STALE_TRANSLATION');
+            }
+            // 带出实际生效模式：执行期降级时缓存不能记在偏好模式下
+            return { value: value.translation, mode: value.mode };
+          });
+        }, { user: true });
       }, { mode: pageActualMode || undefined });
       if (!pageGeneration.isCurrent(token)) {
         blockEl.removeAttribute('data-ai-translated');
@@ -1439,10 +1443,13 @@ var fabMenuHideTimer = null;
       var skeleton = options && options.pending ? createPdfPendingSkeleton(pageEl, para) : null;
       try {
         translation = await blockCache.withCache(para.text, function () {
-          return translateWithSplitting(para.text).then(function (value) {
-            if (!pageGeneration.isCurrent(token)) throw new Error('STALE_TRANSLATION');
-            return { value: value.translation, mode: value.mode };
-          });
+          // PDF 批量（并发 3）与 picker 单段同样计入全页预算
+          return pickerPrefetchLimiter.run(function () {
+            return translateWithSplitting(para.text).then(function (value) {
+              if (!pageGeneration.isCurrent(token)) throw new Error('STALE_TRANSLATION');
+              return { value: value.translation, mode: value.mode };
+            });
+          }, { user: true });
         }, { mode: pageActualMode || undefined });
       } finally {
         // 成功/失败/过期都摘掉骨架；真实浮层随后一次性定位，绝不边流边重排
