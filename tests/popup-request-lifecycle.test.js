@@ -61,8 +61,13 @@ test('选区预取去重：用「进行中/已完成」状态机，而不是一�
   assert.ok(!/prefetchedTexts/.test(body), '一次性 Set 会把取消/失败也记成「已预取」');
 });
 
-test('updateTranslationResult 转发层已删除：缓存命中直调 renderCompletedText', () => {
+test('缓存命中/完成路径直调 renderCompletedText，转发层只剩 e2e 兼容别名', () => {
   const src = readSource('content.js');
-  assert.ok(!src.includes('function updateTranslationResult'), '纯转发层应删除');
-  assert.ok(!/updateTranslationResult\(/.test(src), '调用方应直调 renderCompletedText');
+  assert.ok((src.match(/renderCompletedText\(/g) || []).length >= 5,
+    '缓存命中与流式完成路径必须直调 renderCompletedText');
+  // smoke.mjs 在隔离世界直接调用该全局函数（不能改 smoke）：只保留定义，不得再有生产调用
+  assert.strictEqual((src.match(/updateTranslationResult\(/g) || []).length, 1,
+    '除 e2e 兼容别名定义外不得再有转发调用');
+  assert.match(src, /function updateTranslationResult\(translation\) \{\s*\n\s*renderCompletedText\(translation\);/,
+    '兼容别名只转发到 renderCompletedText');
 });
