@@ -175,3 +175,33 @@ test('取数失败也移除在途条目：同键不会永久挂住', async () =>
   await assert.rejects(ctx.withCache('boom', failing), /API 挂了/);
   assert.equal(attempts, 2, '失败后下一次调用应重新发起请求');
 });
+
+// ==================== 作废未发车的在途条目（排队中的预取被取消） ====================
+
+test('forgetInFlight：排队的预取被取消后，同键真实请求重新发车而不是接续在途 Promise', async () => {
+  const { ctx } = setup(DEPS);
+  await ready();
+  const gate = deferred();
+  let realFetches = 0;
+
+  const prefetch = ctx.withCache('queued', async () => {
+    await gate.promise;
+    return '预取译文';
+  }, { memoryOnly: true });
+  assert.equal(ctx.forgetInFlight('queued'), true, '纯预取的在途条目必须能作废');
+  assert.equal(ctx.forgetInFlight('queued'), false, '已作废的条目不会重复作废');
+
+  const real = ctx.withCache('queued', async () => {
+    realFetches++;
+    return '真实译文';
+  }, { memoryOnly: false });
+  assert.equal(ctx.forgetInFlight('queued'), false, '真实请求已接续的条目不得作废');
+
+  gate.resolve();
+  assert.deepStrictEqual(
+    await Promise.all([real, prefetch]),
+    ['真实译文', '预取译文'],
+    '真实请求必须拿到自己的结果（而不是被取消的预取 Promise）'
+  );
+  assert.equal(realFetches, 1, '作废后真实请求必须重新发车一次');
+});

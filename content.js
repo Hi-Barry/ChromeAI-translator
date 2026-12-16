@@ -684,7 +684,14 @@ if (window.translatorContentScriptLoaded) {
       text: text,
       cancel: function () {
         state.cancelled = true;
-        if (state.request) state.request.cancel();
+        if (state.request) {
+          state.request.cancel();
+          return;
+        }
+        // 还在限流器队列里（没发车）：同步作废缓存上下文里登记的在途条目。
+        // 只改本地 cancelled 标志是不够的——用户随后对同一段文本的真实请求会接续
+        // 这条注定抛 cancelled 的在途 Promise，弹窗会停在进行中直到看门狗。
+        popupCache.forgetInFlight(text);
       }
     };
 

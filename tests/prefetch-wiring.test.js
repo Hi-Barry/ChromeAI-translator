@@ -123,6 +123,15 @@ test('content.js：点击消费预取（先提优先级，且不得把在途请�
   assert.match(adopt, /activePrefetch\s*=\s*null/, '领取后必须移交句柄（不再被取消）');
 });
 
+test('content.js：排队中（未发车）的预取被取消时同步作废在途条目', () => {
+  const body = extractBody(read('content.js'), 'startSelectionPrefetch');
+  // 只改 cancelled 标志不够：真实请求会接续这条注定抛 cancelled 的在途 Promise
+  assert.match(body, /popupCache\.forgetInFlight\(text\)/,
+    '未发车的取消必须作废缓存上下文里的在途条目');
+  // 已发车（有 request 句柄）仍走真正的中止，不走作废
+  assert.match(body, /state\.request\.cancel\(\)/, '已发车的取消必须真中止请求');
+});
+
 // ==================== 静默与优先级 ====================
 
 test('content.js：预取失败完全静默（无提示、无错误条、无用户文本进控制台）', () => {

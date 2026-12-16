@@ -21,6 +21,7 @@ const read = (file) => fs.readFileSync(path.join(ROOT, file), 'utf8');
 
 const { PrefetchPolicy } = require('../prefetch-policy.js');
 const { getEffectiveMode, TRANSLATION_MODE } = require('../config.js');
+const { CacheContext } = require('../cache-context.js');
 
 /** 从 page-translate.js 里按名字截出顶层函数（含 function 关键字，花括号配对） */
 function extractFunction(name) {
@@ -162,6 +163,31 @@ test('门槛：含 [[cN]] 占位符的混合块按代码片段实际长度计入
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 const alwaysOk = () => ({ prefetch: true, reason: 'ok' });
+
+/** 缓存上下文的 storage 区域 fake（get 返回 Promise 即视为 MV3 形态） */
+function fakeSyncStorage(initial) {
+  return {
+    onChanged: { addListener() {} },
+    get: async (defaults) => Object.assign({}, defaults, initial)
+  };
+}
+
+const REMOTE_DEPS = {
+  targetLanguage: 'zh-CN',
+  translationMode: 'remote',
+  apiKey: 'sk-test',
+  model: 'deepseek-flash',
+  customModel: '',
+  apiBaseUrl: 'https://api.deepseek.com/v1'
+};
+
+/** 真实的 CacheContext（在途去重/取消语义都在它里面，不能用 fake 顶替） */
+async function realCache() {
+  const cache = CacheContext.create();
+  cache.bind(fakeSyncStorage(REMOTE_DEPS));
+  await flush(); // 等 bind 的 storage.get 就绪（未就绪时不读写）
+  return cache;
+}
 
 /** 假的缓存上下文：契约与真实 CacheContext.withCache 一致 */
 function fakeCache() {
@@ -340,6 +366,51 @@ test('编排：退出模式时还在排队的预取不再发车', async () => {
   prefetcher.cancelAll();
   await limiter.flush();
   assert.strictEqual(requests.calls.length, 0);
+});
+
+test('回归：取消排队中的预取后，同一文本的真实请求必须重新发车（不得接到 cancelled）', async () => {
+  const cache = await realCache();
+  const requests = fakeRequests();
+  const limiter = fakeLimiter();
+  const prefetcher = compile('createPickerPrefetcher')({
+    cache,
+    limiter,
+    decide: alwaysOk,
+    request: requests.request
+  });
+
+  // 预取停在限流器队列里（还没发车），此时取消 → 队列里的任务会按 cancelled 抛错
+  prefetcher.prefetch([candidate('cancelled queued block')], 'html');
+  await flush();
+  assert.strictEqual(requests.calls.length, 0, '预取应还在排队（用例前提）');
+  prefetcher.cancelAll();
+
+  // 用户随后真的点了同一段文本：真实请求走 withCache（非 memoryOnly）
+  let realFetches = 0;
+  const gate = (() => {
+    let release;
+    const promise = new Promise((r) => { release = r; });
+    return { promise, release };
+  })();
+  const click = cache.withCache('cancelled queued block', async () => {
+    realFetches++;
+    await gate.promise;
+    return '真实请求译文';
+  }, { memoryOnly: false });
+
+  // 队列轮到的旧预取任务在这里按 cancelled 抛错（旧实现会把真实请求一起带走）
+  await limiter.flush();
+
+  // 旧预取迟到结算不得删掉真实请求刚登记的在途条目：第二次真实读取仍要共享同一次请求
+  const concurrent = cache.withCache('cancelled queued block', async () => {
+    realFetches++;
+    return '不应被调用';
+  }, { memoryOnly: false });
+
+  gate.release();
+  assert.strictEqual(await click, '真实请求译文', '真实请求必须拿到自己的结果，而不是 cancelled');
+  assert.strictEqual(await concurrent, '真实请求译文', '真实请求的在途条目必须仍在共享表里');
+  assert.strictEqual(realFetches, 1, '取消的预取不得让真实请求重复发车');
 });
 
 test('编排：点击接管的预取不被退出模式取消，并把排队任务提到队首', async () => {

@@ -1,7 +1,7 @@
 /**
  * 缓存上下文模块 — 翻译缓存的唯一读写出口（cache store seam）
  *
- * interface: CacheContext.create() → { bind, getCache, setCache, withCache }
+ * interface: CacheContext.create() → { bind, getCache, setCache, withCache, forgetInFlight }
  *   - bind(storageArea)：读取初始配置并订阅 onChanged（chrome.storage 的区域对象：
  *     sync/local，有 get 方法与 onChanged；浏览器传 chrome.storage.sync，测试注入 fake）
  *   - getCache(text[, options])：内存 LRU 快查（键由 TranslationCache.cacheKey 单点构造）；
@@ -11,6 +11,9 @@
  *   - withCache(text, fetchFn, options)：LRU → 持久层 → fetchFn → 回填，查询顺序单点实现；
  *     同键并发共享在途 Promise；options.memoryOnly = 结果只进内存，被真实请求命中共用后提升落盘
  *     fetchFn 可 resolve 为 { value, mode }：mode 是本次请求实际生效的引擎，回填按它记账
+ *   - forgetInFlight(text[, options])：作废「登记了但还没发车」的在途条目（排队中的预取被取消）。
+ *     不同步作废的话，用户随后对同一段文本的真实请求会接续这条注定被取消的 Promise，
+ *     只拿到 cancelled 而静默失败；已有真实请求接续（persist）的条目不在此列。
  *
  * 设计说明（#73「缓存键换代与在途去重」）：
  *  缓存键按**实际生效引擎**记账，不再记用户偏好模式：
@@ -267,11 +270,13 @@ var CacheContext = (function () {
       // 同步登记在途 Promise：调用方连续两次同步发起时必须看到同一条
       var entry = { persist: !memoryOnly, promise: null };
       var task = fill(text, dims, fetchFn, function () { return entry.persist; });
+      // 只移除自己那一条：条目可能已被 forgetInFlight 作废、同键的真实请求又登记了新的一条，
+      // 迟到的结算不得把别人登记的在途 Promise 删掉（否则并发请求会重复外发）。
       var tracked = task.then(function (value) {
-        inFlight.delete(key);
+        if (inFlight.get(key) === entry) inFlight.delete(key);
         return value;
       }, function (err) {
-        inFlight.delete(key);
+        if (inFlight.get(key) === entry) inFlight.delete(key);
         throw err;
       });
       entry.promise = tracked;
@@ -279,11 +284,36 @@ var CacheContext = (function () {
       return tracked;
     }
 
+    /**
+     * 作废一条「已登记但还没发车」的在途条目。
+     *
+     * 使用场景：预取在限流器队列里排队时被取消（新的选中/退出选段模式/翻页）。
+     * 取消只改调用方的本地状态，不会真的发车；但 withCache 在**排队时**就登记了在途 Promise。
+     * 不作废的话，用户随后对同一段文本的真实请求会命中这条条目、把 persist 置为 true 接续它，
+     * 等队列轮到时任务按取消标志抛 cancelled → 真实请求被静默拒绝（弹窗停在进行中直到看门狗）。
+     *
+     * 只作废纯预取的条目：已有真实请求接续（persist=true）的那条必须留给真实请求。
+     *
+     * @param {string} text 原文
+     * @param {Object} [options] { mode } 与 withCache/setCache 同一个维度入口
+     * @returns {boolean} 是否作废了一条条目
+     */
+    function forgetInFlight(text, options) {
+      if (bindPending) return false;
+      var dims = snapshot(options && options.mode);
+      var key = TranslationCache.cacheKey(text, dims.targetLanguage, dims.engine);
+      var entry = inFlight.get(key);
+      if (!entry || entry.persist) return false;
+      inFlight.delete(key);
+      return true;
+    }
+
     return {
       bind: bind,
       getCache: getCache,
       setCache: setCache,
-      withCache: withCache
+      withCache: withCache,
+      forgetInFlight: forgetInFlight
     };
   }
 

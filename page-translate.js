@@ -540,8 +540,15 @@ var fabMenuHideTimer = null;
         cancel: function () {
           if (state.cancelled) return;
           state.cancelled = true;
-          if (state.request && typeof state.request.cancel === 'function') {
-            state.request.cancel();
+          if (state.request) {
+            if (typeof state.request.cancel === 'function') state.request.cancel();
+            return;
+          }
+          // 还在限流器队列里（没发车）：同步作废缓存上下文登记的在途条目。
+          // 否则随后对同一段文本的真实点击会接续这条注定抛 cancelled 的在途 Promise，
+          // 只收到「翻译已取消」而静默失败。
+          if (deps.cache && typeof deps.cache.forgetInFlight === 'function') {
+            deps.cache.forgetInFlight(candidate.text);
           }
         }
       };
