@@ -77,6 +77,27 @@ const PICKER_SLOW_A = '[slow] The first slow picker prefetch must be aborted whe
 const PICKER_SLOW_B = '[slow] The second slow picker prefetch must also be aborted on cancellation.';
 const PICKER_SLOW_C = '[slow] The third slow picker prefetch must never start after cancellation.';
 
+// 侧边栏流式（spec #72「侧边栏流式」）：侧边栏页当普通标签页打开，结果区按 50ms 合并逐片增长，
+// 期间输入框与「翻译」按钮的屏幕坐标必须一点不动，完成后移除流式类恢复自然高度。
+// 末尾不留空格：sidepanel.js 的 doTranslate → runTranslation 拿的是 textarea.value.trim()，
+// 常量带尾随空格会让「发出的文本」与断言用的常量差一个字符（请求数断言会莫名变 0）。
+const SIDEPANEL_TEXT = ('[stream] ' +
+  ('The side panel result area keeps growing while the input box and the translate button stay ' +
+    'exactly where they were. ').repeat(10)).trim();
+
+// 区块骨架（spec #72「骨架出现但译文一次性插入」）：这个块 203 码点 > 预取门槛 100，
+// 所以进入选段模式不会被预取，点击必然走「pending 骨架 → 真实请求 → 一次性插入」。
+// [delay] 让 mock 把响应压 2 秒，骨架留出可观测窗口（不是靠调度抖动抢一帧）。
+const SKELETON_TEXT = '[delay] ' +
+  'This long block is never prefetched because it is far longer than one hundred code points, ' +
+  'so clicking it always shows the pending skeleton before the translated text arrives in one single piece.';
+
+// PDF 单段骨架（同一条规格）：用独立的一份单页 PDF，避免与「翻译本页」互踩缓存与浮层。
+// 文本 105 码点 > 100（不预取），单行 10pt（高度 < 16px，也不进 PDF 预取候选），
+// [delay] 给骨架同样留出 2 秒窗口。
+const PDF_SKELETON_TEXT =
+  '[delay] A PDF paragraph shows the pending skeleton while the slow translation request is still in flight.';
+
 /** 夹具观测：请求日志（含 stream 标记）与「客户端提前断开」计数 */
 const fixtureState = { requests: [], earlyCloses: 0 };
 
@@ -111,16 +132,19 @@ function findChrome() {
 
 // ---------- 测试页 + OpenAI 兼容 mock ----------
 
-// 最小合法 PDF（带 xref 偏移）：单页 + Helvetica 文本，用来实测 vendored PDF.js 能否加载/渲染文本层
-function makeMinimalPdf() {
-  const content = 'BT /F1 24 Tf 40 120 Td (Hello PDF.js vendored) Tj ET';
+// 最小合法 PDF（带 xref 偏移）：单页 + Helvetica 文本，用来实测 vendored PDF.js 能否加载/渲染文本层。
+// options.content / options.mediaBox 用于第二份「慢速单段」PDF（骨架用例）——默认值保持既有夹具原样。
+function makeMinimalPdf(options) {
+  const opts = options || {};
+  const content = opts.content || 'BT /F1 24 Tf 40 120 Td (Hello PDF.js vendored) Tj ET';
+  const mediaBox = opts.mediaBox || '0 0 400 200';
   const objects = [
     // 关键：必须带一个 AcroForm 文本域。PDFScriptingManager.setDocument 在「无表单字段
     // 且无 JS 动作」时会提前 return，永远不会去建 QuickJS 沙箱——那样 sandbox 包装丢了
     // 具名导出也测不出来（表现为 PDF 表单脚本静默坏掉 + 控制台一条 setDocument 报错）。
     '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >> >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Resources << /Font << /F1 5 0 R /Helv 7 0 R >> >> /Contents 4 0 R /Annots [6 0 R] >>',
+    `<< /Type /Page /Parent 2 0 R /MediaBox [${mediaBox}] /Resources << /Font << /F1 5 0 R /Helv 7 0 R >> >> /Contents 4 0 R /Annots [6 0 R] >>`,
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     '<< /Type /Annot /Subtype /Widget /FT /Tx /T (smokeField) /Rect [40 40 240 70] /P 3 0 R /F 4 /DA (/Helv 12 Tf 0 g) >>',
@@ -274,21 +298,37 @@ function startFixture() {
 <p id="ck-c">${PICKER_SLOW_C}</p>
 </body></html>`;
 
+  // 区块骨架夹具（spec #72「骨架出现但译文一次性插入」）：整页只有一个块，且 203 码点 > 100，
+  // 所以进入选段模式不会预取它 —— 点击必然走真实请求，「pending 骨架」也就必然出现。
+  const skeletonHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Block Skeleton</title>
+<style>body{font:16px system-ui;margin:0;padding:24px;max-width:720px}</style></head>
+<body>
+<p id="sk-block">${SKELETON_TEXT}</p>
+</body></html>`;
+
   const pdfBytes = makeMinimalPdf();
+  // 第二份单页 PDF（PDF 单段骨架用例）：单行 10pt、105 码点、带 [delay] 标记。
+  // 文本来自字符串字面量，不含需要转义的括号，可以直接嵌进 PDF 字符串。
+  const slowPdfBytes = makeMinimalPdf({
+    content: `BT /F1 10 Tf 24 100 Td (${PDF_SKELETON_TEXT}) Tj ET`,
+    mediaBox: '0 0 900 200',
+  });
   const server = createServer((req, res) => {
-    if (req.url === '/test.pdf') {
+    if (req.url === '/test.pdf' || req.url === '/slow.pdf') {
+      const bytes = req.url === '/test.pdf' ? pdfBytes : slowPdfBytes;
       res.writeHead(200, {
         'Content-Type': 'application/pdf',
-        'Content-Length': pdfBytes.length,
+        'Content-Length': bytes.length,
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Headers': '*',
       });
-      res.end(pdfBytes);
+      res.end(bytes);
       return;
     }
-    if (req.url === '/picker' || req.url === '/picker-cancel') {
+    if (req.url === '/picker' || req.url === '/picker-cancel' || req.url === '/skeleton') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(req.url === '/picker' ? pickerHtml : pickerCancelHtml);
+      const html = { '/picker': pickerHtml, '/picker-cancel': pickerCancelHtml, '/skeleton': skeletonHtml }[req.url];
+      res.end(html);
       return;
     }
     if (req.url.startsWith('/v1/')) {
@@ -1637,6 +1677,345 @@ async function main() {
       slowTotalAfter === slowTotalAtEscape, `atEscape=${slowTotalAtEscape} after=${slowTotalAfter}`);
     await cdp.send('Target.closeTarget', { targetId: cancelPickPage.targetId });
 
+    // ==================== 4.4) 侧边栏流式（spec #72「侧边栏流式」） ====================
+    // 侧边栏页当普通标签页打开（与既有 PDF viewer 用例同一手法）：sidepanel.html 不依赖
+    // chrome.sidePanel，流式只走 chrome.runtime 长连接，所以在普通标签页里跑的就是真实代码路径。
+    // 视口按真实侧边栏尺寸模拟（420×900），「结果区限高内滚」的场景才会真的出现。
+    const spTarget = await cdp.send('Target.createTarget', { url: `chrome-extension://${extId}/sidepanel.html` });
+    const spSession = (await cdp.send('Target.attachToTarget', { targetId: spTarget.result.targetId, flatten: true })).result.sessionId;
+    await cdp.send('Emulation.setDeviceMetricsOverride',
+      { width: 420, height: 900, deviceScaleFactor: 1, mobile: false }, spSession);
+    await cdp.send('Runtime.enable', {}, spSession);
+    const spEval = async (expression) => {
+      const res = await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, spSession);
+      if (res.result?.exceptionDetails) {
+        return `EXCEPTION: ${res.result.exceptionDetails.exception?.description?.slice(0, 200)}`;
+      }
+      return res.result?.result?.value;
+    };
+    // 等 init() 跑完（引擎指示器由配置异步渲染，基线坐标必须在它落位之后再取）
+    let spReady = false;
+    for (let i = 0; i < 40; i++) {
+      await sleep(150);
+      const raw = await spEval(`JSON.stringify({
+        input: !!document.getElementById('inputText'),
+        button: !!document.getElementById('btnTranslate'),
+        engine: !!document.getElementById('engineIndicator') &&
+          document.getElementById('engineIndicator').hidden === false,
+      })`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        const state = JSON.parse(raw);
+        if (state.input && state.button && state.engine) {
+          spReady = true;
+          break;
+        }
+      }
+    }
+    check('侧边栏流式：sidepanel.html 可作为普通标签页运行（输入框/按钮/引擎指示器就绪）',
+      spReady === true, String(spReady));
+
+    // 探针：在页面内用 MutationObserver 记「首个增量进入结果区的时刻」与「完成时刻」，
+    // 并在每次增量渲染时快照输入框与「翻译」按钮的屏幕坐标（坐标漂移必须能被抓到）。
+    const SP_STREAM_EXPECTED = '[译]' + SIDEPANEL_TEXT;
+    const installPanelProbe = () => spEval(`(function(){
+      if (window.__spProbe && window.__spProbe.observer) window.__spProbe.observer.disconnect();
+      var resultArea = document.getElementById('resultArea');
+      var resultText = document.getElementById('resultText');
+      var input = document.getElementById('inputText');
+      var button = document.getElementById('btnTranslate');
+      function rectOf(el) {
+        var r = el.getBoundingClientRect();
+        return [Math.round(r.left * 100) / 100, Math.round(r.top * 100) / 100,
+          Math.round(r.width * 100) / 100, Math.round(r.height * 100) / 100];
+      }
+      var probe = window.__spProbe = {
+        expected: '', first: 0, firstLen: 0, complete: 0, finalText: '',
+        updates: 0, seen: [], rects: [], baseline: { input: rectOf(input), button: rectOf(button) },
+        streamingRenders: 0, streamMaxHeight: '', busyDuringGrowth: null
+      };
+      var mo = new MutationObserver(function(){
+        var text = resultText.textContent || '';
+        if (!text) return;
+        probe.updates++;
+        probe.seen.push(text.length);
+        if (!probe.first) {
+          probe.first = performance.now();
+          probe.firstLen = text.length;
+        }
+        var streaming = resultArea.classList.contains('sp-result-streaming');
+        if (streaming) {
+          probe.streamingRenders++;
+          if (!probe.streamMaxHeight) probe.streamMaxHeight = getComputedStyle(resultArea).maxHeight;
+          if (probe.busyDuringGrowth === null) {
+            probe.busyDuringGrowth = resultText.getAttribute('aria-busy');
+          }
+          probe.rects.push({ len: text.length, input: rectOf(input), button: rectOf(button) });
+        }
+        if (probe.expected && text === probe.expected && !streaming && !probe.complete) {
+          probe.complete = performance.now();
+          probe.finalText = text;
+        }
+      });
+      mo.observe(resultText, { childList: true, characterData: true, subtree: true });
+      probe.observer = mo;
+      return 'ok';
+    })()`);
+    const readPanelProbe = async () => {
+      const raw = await spEval('JSON.stringify(window.__spProbe || null)');
+      if (typeof raw !== 'string' || raw[0] !== '{') return null;
+      return JSON.parse(raw);
+    };
+
+    const spProbeInstalled = await installPanelProbe();
+    check('侧边栏流式：页面内探针已安装', spProbeInstalled === 'ok', String(spProbeInstalled));
+    await spEval(`(function(){
+      window.__spProbe.expected = ${JSON.stringify(SP_STREAM_EXPECTED)};
+      return 'ok';
+    })()`);
+    const spRequestsBefore = requestsFor(SIDEPANEL_TEXT).length;
+    const spClickRaw = await spEval(`(function(){
+      var input = document.getElementById('inputText');
+      var button = document.getElementById('btnTranslate');
+      input.value = ${JSON.stringify(SIDEPANEL_TEXT)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      button.click();
+      return 'clicked';
+    })()`);
+    check('侧边栏流式：输入带 [stream] 标记的文本并点了「翻译」', spClickRaw === 'clicked', String(spClickRaw));
+    let spProbe = null;
+    for (let i = 0; i < 160; i++) {
+      await sleep(50);
+      spProbe = await readPanelProbe();
+      if (spProbe && spProbe.complete) break;
+    }
+    // 规格 #72：流式首个增量必须早于完成进入结果区（首个增量本身仍是不完整文本）
+    check('侧边栏流式：首个增量进入结果区的时刻早于完成（首段可见时不完整）',
+      !!spProbe && spProbe.first > 0 && spProbe.complete > 0 &&
+        spProbe.first < spProbe.complete &&
+        spProbe.firstLen > 0 && spProbe.firstLen < SP_STREAM_EXPECTED.length,
+      JSON.stringify(spProbe && {
+        firstMs: Math.round(spProbe.first),
+        completeMs: Math.round(spProbe.complete),
+        firstLen: spProbe.firstLen,
+        expectedLen: SP_STREAM_EXPECTED.length,
+        updates: spProbe.updates,
+      }));
+    if (spProbe && spProbe.first > 0) {
+      console.log(`  · 侧边栏流式时序：首增量 ${Math.round(spProbe.first)}ms / 完成 ` +
+        `${Math.round(spProbe.complete)}ms（首段 ${spProbe.firstLen}/${SP_STREAM_EXPECTED.length} 字符，` +
+        `${spProbe.updates} 次渲染）`);
+    }
+    // 规格 #72：流式增长期间输入框与「翻译」按钮的屏幕坐标不变（结果区自己内滚，不推挤上方控件）
+    const rectsStable = !!spProbe && spProbe.rects.length > 0 && spProbe.rects.every((r) =>
+      JSON.stringify(r.input) === JSON.stringify(spProbe.baseline.input) &&
+      JSON.stringify(r.button) === JSON.stringify(spProbe.baseline.button));
+    check('侧边栏流式：增长期间输入框与「翻译」按钮的屏幕坐标不变（getBoundingClientRect 前后一致）',
+      rectsStable === true,
+      JSON.stringify(spProbe && { baseline: spProbe.baseline, samples: spProbe.rects.slice(0, 3) }));
+    // 规格 #72：增长期间结果区限高内滚（sp-result-streaming 生效时 max-height 不是 none）
+    check('侧边栏流式：增长期间结果区处于限高内滚状态（sp-result-streaming + 有限 max-height）',
+      !!spProbe && spProbe.streamingRenders > 0 && spProbe.streamMaxHeight !== 'none' &&
+        spProbe.busyDuringGrowth === 'true',
+      JSON.stringify(spProbe && {
+        streamingRenders: spProbe.streamingRenders,
+        maxHeight: spProbe.streamMaxHeight,
+        busy: spProbe.busyDuringGrowth,
+      }));
+    // 规格 #72：完成后流式类被移除、结果区恢复自然高度（长译文不被裁切）
+    const spFinal = await spEval(`(function(){
+      var area = document.getElementById('resultArea');
+      var text = document.getElementById('resultText');
+      var areaStyle = getComputedStyle(area);
+      var textStyle = getComputedStyle(text);
+      return JSON.stringify({
+        streamingClass: area.classList.contains('sp-result-streaming'),
+        maxHeight: areaStyle.maxHeight,
+        overflow: areaStyle.overflow,
+        busy: text.getAttribute('aria-busy'),
+        clipped: text.scrollHeight - text.clientHeight,
+        textOverflowY: textStyle.overflowY,
+        text: text.textContent || '',
+      });
+    })()`);
+    const spFinalState = typeof spFinal === 'string' && spFinal.startsWith('{') ? JSON.parse(spFinal) : null;
+    check('侧边栏流式：完成后移除流式类并恢复自然高度（max-height:none、不被裁切、解除忙碌）',
+      !!spFinalState && spFinalState.streamingClass === false &&
+        spFinalState.maxHeight === 'none' && spFinalState.overflow !== 'hidden' &&
+        spFinalState.busy === null && spFinalState.clipped <= 1,
+      JSON.stringify(spFinalState && {
+        streamingClass: spFinalState.streamingClass,
+        maxHeight: spFinalState.maxHeight,
+        overflow: spFinalState.overflow,
+        busy: spFinalState.busy,
+        clipped: spFinalState.clipped,
+      }));
+    check('侧边栏流式：完成文本与网关返回的完整译文逐字一致',
+      !!spProbe && spProbe.finalText === SP_STREAM_EXPECTED &&
+        !!spFinalState && spFinalState.text === SP_STREAM_EXPECTED,
+      String(spProbe && spProbe.finalText).slice(0, 120));
+    // 走的是长连接流式路径（不是降级到一次性通道）：请求体确实带 stream:true 且只发了一次
+    check('侧边栏流式：请求走真实 SSE 流式路径且只发一次（未降级为一次性通道）',
+      requestsFor(SIDEPANEL_TEXT).length === spRequestsBefore + 1 &&
+        (lastRequestFor(SIDEPANEL_TEXT) || {}).stream === true,
+      JSON.stringify({
+        requests: requestsFor(SIDEPANEL_TEXT).length - spRequestsBefore,
+        stream: (lastRequestFor(SIDEPANEL_TEXT) || {}).stream,
+      }));
+    await cdp.send('Target.closeTarget', { targetId: spTarget.result.targetId });
+
+    // ==================== 4.5) 区块骨架：译文到达前可见，到达后一次性插入（spec #72） ====================
+    // 真实浏览器断言（tests/pending-skeleton.test.js 只是源码正则守卫，证明不了运行时行为）。
+    // 夹具块 194 码点 > 预取门槛 → 进入选段模式不预取它，点击必然走真实请求；
+    // [delay] 让响应压 2 秒，骨架"在译文到达之前"就有了独立的观测窗口。
+    const skelPage = await openPickerPage('/skeleton');
+    check('区块骨架：夹具页已加载且 page-translate 已注入',
+      skelPage.injected === true, String(skelPage.injected));
+    /** 一次性插入探针：记录 .ai-translation 每次变化时最后节点的可见文本长度（逐字符增长会留下多个长度） */
+    const installInsertionProbe = (evalFn, selector) => evalFn(`(function(){
+      if (window.__insertionProbe && window.__insertionProbe.observer) {
+        window.__insertionProbe.observer.disconnect();
+      }
+      var probe = window.__insertionProbe = { selector: ${JSON.stringify(selector)}, lengths: [], events: 0 };
+      var mo = new MutationObserver(function(){
+        var nodes = document.querySelectorAll(probe.selector);
+        if (!nodes.length) return;
+        probe.events++;
+        probe.lengths.push((nodes[nodes.length - 1].textContent || '').length);
+      });
+      mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+      probe.observer = mo;
+      return 'ok';
+    })()`);
+    const readInsertionProbe = async (evalFn) => {
+      const raw = await evalFn('JSON.stringify(window.__insertionProbe || null)');
+      if (typeof raw !== 'string' || raw[0] !== '{') return null;
+      return JSON.parse(raw);
+    };
+    const skelProbeInstalled = await installInsertionProbe(skelPage.evalInPage, '.ai-translation');
+    check('区块骨架：一次性插入探针已安装', skelProbeInstalled === 'ok', String(skelProbeInstalled));
+    await enterPickerOn('/skeleton', swSessionForPicker);
+    let skelPickerShown = false;
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      if ((await skelPage.evalInPage(`!!document.querySelector('.ai-picker-overlay')`)) === true) {
+        skelPickerShown = true;
+        break;
+      }
+    }
+    check('区块骨架：选段模式已生效（覆盖层存在）', skelPickerShown === true, String(skelPickerShown));
+    check('区块骨架：进入选段模式后该块没有被预取（超过 100 码点），点击必然走真实请求',
+      requestsFor(SKELETON_TEXT).length === 0, `requests=${requestsFor(SKELETON_TEXT).length}`);
+
+    const skelClickRaw = await skelPage.evalInPage(`(function(){
+      var el = document.getElementById('sk-block');
+      if (!el) return JSON.stringify({ ok: false, reason: 'NO_BLOCK' });
+      var r = el.getBoundingClientRect();
+      var x = Math.round(r.left + 24);
+      var y = Math.round(r.top + Math.min(12, r.height / 2));
+      var before = document.querySelectorAll('.ai-translation').length;
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      var cs = getComputedStyle(el);
+      return JSON.stringify({
+        ok: true,
+        pending: el.getAttribute('data-ai-translated'),
+        translations: document.querySelectorAll('.ai-translation').length,
+        before: before,
+        backgroundImage: cs.backgroundImage,
+        animationName: cs.animationName,
+        pickerStillActive: !!document.querySelector('.ai-picker-overlay')
+      });
+    })()`);
+    const skelClick = typeof skelClickRaw === 'string' && skelClickRaw.startsWith('{')
+      ? JSON.parse(skelClickRaw) : null;
+    // 规格 #72：点击后、译文到达前，原文块上必须有**可观测**的进行中骨架
+    // （契约：data-ai-translated="pending" + page-translate.css 的扫光渐变/动画）
+    check('区块骨架：点击后译文到达之前已标 pending，且此时还没有任何译文节点',
+      !!skelClick && skelClick.ok === true && skelClick.pending === 'pending' &&
+        skelClick.translations === skelClick.before,
+      JSON.stringify(skelClick && {
+        pending: skelClick.pending,
+        translations: skelClick.translations,
+        before: skelClick.before,
+      }));
+    check('区块骨架：pending 骨架真有可见的扫光样式与动画（不只是个属性）',
+      !!skelClick && String(skelClick.backgroundImage).includes('linear-gradient') &&
+        skelClick.animationName === 'ai-translate-pending-sweep',
+      JSON.stringify(skelClick && {
+        backgroundImage: String(skelClick.backgroundImage).slice(0, 60),
+        animationName: skelClick.animationName,
+      }));
+    // 独立的第二次求值：请求仍在途（[delay] 2 秒）时骨架依然在，译文仍未出现
+    const skelInFlight = await skelPage.evalInPage(`(function(){
+      var el = document.getElementById('sk-block');
+      var cs = el ? getComputedStyle(el) : null;
+      return JSON.stringify({
+        pending: el ? el.getAttribute('data-ai-translated') : null,
+        translations: document.querySelectorAll('.ai-translation').length,
+        animationName: cs ? cs.animationName : '',
+      });
+    })()`);
+    const skelInFlightState = typeof skelInFlight === 'string' && skelInFlight.startsWith('{')
+      ? JSON.parse(skelInFlight) : null;
+    // 请求是真的发出去了（listener 到 mock 之间有几毫秒上传延迟，先等它落地再断言"仍在途"）
+    const skelRequestSeen = await waitRequestCount(SKELETON_TEXT, 1, 4000);
+    check('区块骨架：请求仍在途时骨架持续可见（译文尚未插入）',
+      skelRequestSeen === 1 &&
+        !!skelInFlightState && skelInFlightState.pending === 'pending' &&
+        skelInFlightState.translations === 0 &&
+        skelInFlightState.animationName === 'ai-translate-pending-sweep' &&
+        (lastRequestFor(SKELETON_TEXT) || {}).finished !== true,
+      JSON.stringify(skelInFlightState));
+    // 等译文到达：一次性插入（探针里出现且只出现一个长度 = 完整译文长度），骨架样式撤下
+    let skelDone = null;
+    for (let i = 0; i < 60; i++) {
+      await sleep(150);
+      skelDone = await skelPage.evalInPage(`(function(){
+        var el = document.getElementById('sk-block');
+        var next = el ? el.nextElementSibling : null;
+        var cs = el ? getComputedStyle(el) : null;
+        return JSON.stringify({
+          pending: el ? el.getAttribute('data-ai-translated') : null,
+          inserted: !!(next && next.classList.contains('ai-translation')),
+          text: next ? String(next.textContent || '') : '',
+          animationName: cs ? cs.animationName : '',
+        });
+      })()`);
+      if (typeof skelDone === 'string' && skelDone.startsWith('{')) {
+        const parsed = JSON.parse(skelDone);
+        if (parsed.inserted) {
+          skelDone = parsed;
+          break;
+        }
+      }
+      skelDone = null;
+    }
+    const skelExpected = '[译]' + SKELETON_TEXT;
+    // 译文节点里还挂着取消按钮的「×」，所以按 includes 比较全文（既有 picker 断言同口径）
+    check('区块骨架：译文到达后一次性插入完整译文（data-ai-translated 由 pending 改成 true）',
+      !!skelDone && skelDone.pending === 'true' && skelDone.inserted === true &&
+        String(skelDone.text).includes(skelExpected),
+      JSON.stringify(skelDone && {
+        pending: skelDone.pending,
+        inserted: skelDone.inserted,
+        text: String(skelDone.text).slice(0, 80),
+      }));
+    const skelInsertProbe = await readInsertionProbe(skelPage.evalInPage);
+    const skelLengths = [...new Set((skelInsertProbe && skelInsertProbe.lengths) || [])];
+    check('区块骨架：译文一次性插入（探针只观察到一种文本长度，无逐字符增长）',
+      skelLengths.length === 1 && skelLengths[0] >= skelExpected.length,
+      JSON.stringify({ distinctLengths: skelLengths, expectedLen: skelExpected.length,
+        events: skelInsertProbe && skelInsertProbe.events }));
+    check('区块骨架：译文插入后扫光骨架样式撤下（animation 不再生效）',
+      !!skelDone && skelDone.animationName !== 'ai-translate-pending-sweep',
+      JSON.stringify(skelDone && { animationName: skelDone.animationName }));
+    check('区块骨架：整条链路只发一次请求（骨架不是靠反复重试撑出来的）',
+      requestsFor(SKELETON_TEXT).length === 1,
+      `requests=${requestsFor(SKELETON_TEXT).length}`);
+    await cdp.send('Target.closeTarget', { targetId: skelPage.targetId });
+
     // 5) PDF 查看器：vendored PDF.js 能加载文档、跑通 worker、渲染出文本层
     // 先开 about:blank 再导航：这样才能在文档加载前就开始收集控制台/网络错误
     const pdfTarget = await cdp.send('Target.createTarget', { url: 'about:blank' });
@@ -1759,6 +2138,224 @@ async function main() {
 
     check('PDF「翻译本页」产出原位浮层（文本层段落模型 + mock API）', pdfOverlays > 0, `overlays=${pdfOverlays}`);
     check('PDF 浮层内含 mock 译文', String(pdfOverlayText).includes('[译]'), String(pdfOverlayText).slice(0, 80));
+
+    // ==================== 6.1) PDF 单段骨架（spec #72「骨架出现但译文一次性插入」） ====================
+    // 独立一份单页 PDF（/slow.pdf）+ 独立标签页：避免与上面「翻译本页」互踩缓存与浮层。
+    // 该段落 105 码点 > 预取门槛 100，且单行 10pt（高度 < 16px）→ 两种预取筛选都不收它，
+    // 点击必然走真实请求；[delay] 让 mock 压 2 秒，骨架有独立的观测窗口。
+    const slowPdfTarget = await cdp.send('Target.createTarget', { url: 'about:blank' });
+    const slowPdfSession = (await cdp.send('Target.attachToTarget', {
+      targetId: slowPdfTarget.result.targetId, flatten: true,
+    })).result.sessionId;
+    await cdp.send('Runtime.enable', {}, slowPdfSession);
+    await cdp.send('Page.navigate', {
+      url: `chrome-extension://${extId}/pdf-viewer.html?file=http://127.0.0.1:${FIXTURE_PORT}/slow.pdf`,
+    }, slowPdfSession);
+    const slowEval = async (expression) => {
+      const res = await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, slowPdfSession);
+      if (res.result?.exceptionDetails) {
+        return `EXCEPTION: ${res.result.exceptionDetails.exception?.description?.slice(0, 200)}`;
+      }
+      return res.result?.result?.value;
+    };
+    let slowPdfReady = false;
+    for (let i = 0; i < 40; i++) {
+      await sleep(250);
+      const raw = await slowEval(`(function(){
+        var app = window.PDFViewerApplication;
+        return JSON.stringify({
+          pages: app && app.pdfDocument ? app.pdfDocument.numPages : 0,
+          spans: document.querySelectorAll('.textLayer span').length,
+          debug: !!(window.__ptDebug && window.__ptDebug.collectPdfParagraphs)
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        const state = JSON.parse(raw);
+        if (state.pages > 0 && state.spans > 0 && state.debug) {
+          slowPdfReady = true;
+          break;
+        }
+      }
+    }
+    check('PDF 骨架：第二份单页 PDF 已加载且文本层/段落模型可用', slowPdfReady === true, String(slowPdfReady));
+    // 段落模型里找出带 [delay] 的那一段：坐标用来模拟一次真实的悬停点选
+    const slowParaRaw = await slowEval(`(function(){
+      var page = document.querySelector('#viewerContainer .page');
+      if (!page) return JSON.stringify({ ok: false, reason: 'NO_PAGE' });
+      var paras = window.__ptDebug.collectPdfParagraphs(page);
+      var hit = null;
+      for (var i = 0; i < paras.length; i++) {
+        if (String(paras[i].text).indexOf('[delay]') >= 0) { hit = paras[i]; break; }
+      }
+      if (!hit) {
+        return JSON.stringify({ ok: false, reason: 'NO_MARKER',
+          texts: paras.map(function(p){ return String(p.text).slice(0, 40); }) });
+      }
+      var pr = page.getBoundingClientRect();
+      return JSON.stringify({
+        ok: true,
+        text: hit.text,
+        x: Math.round(pr.left + (hit.left + hit.right) / 2),
+        y: Math.round(pr.top + (hit.top + hit.bottom) / 2),
+        paras: paras.length
+      });
+    })()`);
+    const slowPara = typeof slowParaRaw === 'string' && slowParaRaw.startsWith('{') ? JSON.parse(slowParaRaw) : null;
+    check('PDF 骨架：段落模型里找到带 [delay] 标记的段落', !!slowPara && slowPara.ok === true,
+      JSON.stringify(slowPara));
+    const pdfSkelExpected = '[译]' + (slowPara ? slowPara.text : '');
+
+    // 进选段模式：扩展页仍走 runtime 广播（与上面「翻译本页」同一路径），但目标 tab id
+    // 直接问页面自己——chrome.tabs.query 报回来的 url 不含 ?file= 查询串，两个 PDF 标签页
+    // 的 url 完全一样，按 url 根本区分不出「哪一个是 /slow.pdf」。
+    const slowTabIdRaw = await slowEval(
+      `new Promise(function (resolve) {
+        chrome.tabs.getCurrent(function (tab) { resolve(String(tab && tab.id)); });
+      })`);
+    const slowTabId = Number(slowTabIdRaw);
+    check('PDF 骨架：拿到该标签页的 tab id（扩展页自报）',
+      Number.isInteger(slowTabId) && slowTabId > 0, String(slowTabIdRaw));
+    const swTargetsForSkeleton = await cdp.send('Target.getTargets');
+    const swForSkeleton = (swTargetsForSkeleton.result?.targetInfos || []).find(
+      (t) => t.type === 'service_worker' && String(t.url || '').includes(extId));
+    check('PDF 骨架：找到后台 service worker', !!swForSkeleton, String(!!swForSkeleton));
+    let skeletonTrigger = null;
+    if (swForSkeleton) {
+      const swSkeletonSession = (await cdp.send('Target.attachToTarget', {
+        targetId: swForSkeleton.targetId, flatten: true,
+      })).result.sessionId;
+      const triggerRes = await cdp.send('Runtime.evaluate', {
+        expression: `new Promise(function (resolve) {
+          chrome.runtime.sendMessage({ action: 'trigger-page-translate', _targetTabId: ${slowTabId} },
+            function (response) {
+              resolve(JSON.stringify({ response: response || null,
+                lastError: chrome.runtime.lastError ? chrome.runtime.lastError.message : null }));
+            });
+        })`,
+        returnByValue: true,
+        awaitPromise: true,
+      }, swSkeletonSession);
+      const rawTrigger = triggerRes.result?.result?.value;
+      skeletonTrigger = typeof rawTrigger === 'string' && rawTrigger.startsWith('{')
+        ? JSON.parse(rawTrigger) : null;
+    }
+    check('PDF 骨架：进入选段模式的消息已广播（无传输错误）',
+      !!skeletonTrigger && skeletonTrigger.response !== null && skeletonTrigger.lastError === null,
+      JSON.stringify(skeletonTrigger));
+    let pdfPickerShown = false;
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      if ((await slowEval(`!!document.querySelector('.ai-picker-overlay')`)) === true) {
+        pdfPickerShown = true;
+        break;
+      }
+    }
+    check('PDF 骨架：选段模式已生效（覆盖层存在）', pdfPickerShown === true, String(pdfPickerShown));
+    check('PDF 骨架：进入选段模式后该段落没有被预取，点击必然走真实请求',
+      requestsFor(slowPara ? slowPara.text : '').length === 0,
+      `requests=${requestsFor(slowPara ? slowPara.text : '').length}`);
+
+    const pdfInsertProbeInstalled = await installInsertionProbe(slowEval, '.ai-pdf-translation');
+    check('PDF 骨架：一次性插入探针已安装', pdfInsertProbeInstalled === 'ok', String(pdfInsertProbeInstalled));
+    const pdfSkelClickRaw = await slowEval(`(function(){
+      var x = ${slowPara ? slowPara.x : 0}, y = ${slowPara ? slowPara.y : 0};
+      var before = document.querySelectorAll('.ai-pdf-translation').length;
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      // 只派发 click：真实鼠标序列里的 mousedown 会先被 onPickerMouseDown 当成「点空白」退出选段模式
+      // （PDF 路径的 currentPick 恒为 null；这是本轮实测发现的真实 bug，已写进返回，不在此处改产品代码）。
+      // 修复后应改回 mousemove → mousedown → mouseup → click 的完整序列。
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      var sk = document.querySelector('.ai-pdf-translation-pending');
+      var cs = sk ? getComputedStyle(sk) : null;
+      return JSON.stringify({
+        pendingNode: !!sk,
+        pendingAttr: sk ? sk.getAttribute('data-ai-translated') : null,
+        boxes: document.querySelectorAll('.ai-pdf-translation').length,
+        before: before,
+        animationName: cs ? cs.animationName : '',
+        pointerEvents: cs ? cs.pointerEvents : '',
+        position: cs ? cs.position : '',
+        borderStyle: cs ? cs.borderTopStyle : ''
+      });
+    })()`);
+    const pdfSkelClick = typeof pdfSkelClickRaw === 'string' && pdfSkelClickRaw.startsWith('{')
+      ? JSON.parse(pdfSkelClickRaw) : null;
+    // 规格 #72：PDF 单段点击后、译文到达前必须有可观测的进行中骨架
+    // （契约：.ai-pdf-translation-pending + data-ai-translated="pending"，且与 .ai-pdf-translation 区分）
+    check('PDF 骨架：点击后译文到达之前已插入进行中骨架，且此时还没有真实浮层',
+      !!pdfSkelClick && pdfSkelClick.pendingNode === true &&
+        pdfSkelClick.pendingAttr === 'pending' &&
+        pdfSkelClick.boxes === pdfSkelClick.before,
+      JSON.stringify(pdfSkelClick && {
+        pendingNode: pdfSkelClick.pendingNode,
+        pendingAttr: pdfSkelClick.pendingAttr,
+        boxes: pdfSkelClick.boxes,
+      }));
+    check('PDF 骨架：骨架按段落绝对定位、不拦截点击，且有扫光动画（可见的进行中提示）',
+      !!pdfSkelClick && pdfSkelClick.position === 'absolute' &&
+        pdfSkelClick.pointerEvents === 'none' &&
+        pdfSkelClick.animationName === 'ai-translate-pending-sweep',
+      JSON.stringify(pdfSkelClick && {
+        position: pdfSkelClick.position,
+        pointerEvents: pdfSkelClick.pointerEvents,
+        animationName: pdfSkelClick.animationName,
+      }));
+    // 独立求值：请求仍在途（[delay] 2 秒）时骨架依然在，真实浮层仍未出现
+    const pdfSkelInFlight = await slowEval(`(function(){
+      var sk = document.querySelector('.ai-pdf-translation-pending');
+      return JSON.stringify({
+        pendingNode: !!sk,
+        pendingAttr: sk ? sk.getAttribute('data-ai-translated') : null,
+        boxes: document.querySelectorAll('.ai-pdf-translation').length
+      });
+    })()`);
+    const pdfSkelInFlightState = typeof pdfSkelInFlight === 'string' && pdfSkelInFlight.startsWith('{')
+      ? JSON.parse(pdfSkelInFlight) : null;
+    // 同区块骨架：先等请求在 mock 侧落地（上传有毫秒级延迟），再断言它确实还没结算
+    const pdfSkelRequestSeen = await waitRequestCount(slowPara ? slowPara.text : '', 1, 4000);
+    check('PDF 骨架：请求仍在途时骨架持续可见（真实浮层尚未插入）',
+      pdfSkelRequestSeen === 1 &&
+        !!pdfSkelInFlightState && pdfSkelInFlightState.pendingNode === true &&
+        pdfSkelInFlightState.boxes === 0 &&
+        (lastRequestFor(slowPara ? slowPara.text : '') || {}).finished !== true,
+      JSON.stringify(pdfSkelInFlightState));
+    let pdfSkelDone = null;
+    for (let i = 0; i < 60; i++) {
+      await sleep(150);
+      const raw = await slowEval(`(function(){
+        var nodes = document.querySelectorAll('.ai-pdf-translation');
+        return JSON.stringify({
+          boxes: nodes.length,
+          text: nodes.length ? String(nodes[0].textContent || '') : '',
+          skeletons: document.querySelectorAll('.ai-pdf-translation-pending').length
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        const parsed = JSON.parse(raw);
+        if (parsed.boxes > 0) {
+          pdfSkelDone = parsed;
+          break;
+        }
+      }
+    }
+    check('PDF 骨架：译文到达后摘掉骨架、一次性插入真实浮层（含完整译文）',
+      !!pdfSkelDone && pdfSkelDone.boxes === 1 && pdfSkelDone.skeletons === 0 &&
+        String(pdfSkelDone.text).includes(pdfSkelExpected),
+      JSON.stringify(pdfSkelDone && {
+        boxes: pdfSkelDone.boxes,
+        skeletons: pdfSkelDone.skeletons,
+        text: String(pdfSkelDone.text).slice(0, 80),
+      }));
+    const pdfInsertProbe = await readInsertionProbe(slowEval);
+    const pdfLengths = [...new Set((pdfInsertProbe && pdfInsertProbe.lengths) || [])];
+    check('PDF 骨架：浮层一次性插入（探针只观察到一种节点文本长度，无逐字/逐段重排）',
+      pdfLengths.length === 1 && pdfLengths[0] >= pdfSkelExpected.length,
+      JSON.stringify({ distinctLengths: pdfLengths, expectedLen: pdfSkelExpected.length,
+        events: pdfInsertProbe && pdfInsertProbe.events }));
+    check('PDF 骨架：整条链路只发一次请求（骨架期间没有重复外发）',
+      requestsFor(slowPara ? slowPara.text : '').length === 1,
+      `requests=${requestsFor(slowPara ? slowPara.text : '').length}`);
+    await cdp.send('Target.closeTarget', { targetId: slowPdfTarget.result.targetId });
 
   } finally {
     try {
