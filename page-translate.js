@@ -2190,7 +2190,13 @@ var fabMenuHideTimer = null;
   // UI 主题切换：设置页改 uiTheme 后，已存在的 FAB/菜单/译文块即时换肤
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener(function (changes, area) {
-      if (area !== 'sync' || !changes.uiTheme) return;
+      if (area !== 'sync') return;
+      // 翻译模式/密钥/模型/端点变化：此前记录的实际生效模式可能已过期，交给下一次响应重新确定
+      if (changes.translationMode || changes.apiKey || changes.model ||
+          changes.customModel || changes.apiBaseUrl) {
+        pageActualMode = '';
+      }
+      if (!changes.uiTheme) return;
       uiTheme = normalizeTheme(changes.uiTheme.newValue);
       Toast.setTheme(uiTheme);
       syncThemeToExisting();
