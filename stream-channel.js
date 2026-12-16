@@ -8,8 +8,11 @@
  *
  * 协议（每条消息都带 requestId）：
  *   客户端 → 服务端：{ type:'translate', requestId, text }
- *                    { type:'cancel',    requestId }        只在三个时点发：长连接断开、
- *                                                            弹窗关闭、预取被新的选中取代
+ *                    { type:'cancel',    requestId }        中止**某一条**在途请求。时点：
+ *      弹窗关闭、重新翻译/清除、预取被更新的选中取代、选段模式退出（Esc/取消/还原/完成）、
+ *      PDF 翻页放弃上一页。整页/PDF 批量走代际语义（丢弃陈旧结果，不逐条取消）。
+ *      ⚠️ 长连接断开时客户端**发不出** cancel（端口已失效），后台在 onDisconnect 里
+ *      中止该连接上全部在途请求；客户端侧不要指望断线后还能逐条取消。
  *   服务端 → 客户端：{ type:'delta',    requestId, delta }
  *                    { type:'thinking', requestId, seconds } 推理阶段每秒一次「思考中 · Ns」
  *                    { type:'done',     requestId, translation, mode }
@@ -25,9 +28,13 @@
  *   - createClient({ connect, reconnectDelayMs?, maxReconnectDelayMs? }) →
  *       { translate(text, handlers), request(text, handlers), cancelAll(), dispose() }
  *       connect()                       返回 chrome.runtime.Port 形状的对象（可注入，node 可测）
- *       translate → Promise<{translation, mode}>（等价 request(...).promise，保持旧调用方契约）
+ *       translate → Promise<{translation, mode}>（等价 request(...).promise，保持旧调用方契约；
+ *                   生产调用方都用 request()，因为需要 cancel 句柄）
  *       request   → { requestId, promise, cancel() }：cancel() 通知后台中止并以
  *                   err.cancelled === true 拒绝（预取被取代等静默场景用）
+ *       cancelAll → 中止本连接上全部在途请求。只适用于「整条连接作废」的调用方；
+ *                   弹窗请求与预取共用一条连接时不能用（会连坐另一类请求）
+ *       dispose   → 结算全部在途请求并断开端口（页面卸载/测试清理）
  *       handlers: { onDelta(delta), onThinking(seconds) }
  *       reconnectDelayMs  建连失败后的可选重连退避基数（0 = 不等待，默认 0；指数增长到上限）
  *       传输层失败（建连失败/连接断开）以 err.transport === true 拒绝，调用方可降级到

@@ -619,7 +619,6 @@ var fabMenuHideTimer = null;
   var pickerPrefetchConfig = null;    // 进入模式时读到的配置快照（门控用）
   var pickerPrefetchPage = null;      // 当前预取的页（HTML 固定 'html'；PDF 为 'pdf:N'）
   var pickerCursor = null;            // 最近一次指针位置（视口坐标）
-  var pickerStreamClient = null;      // 预取专用长连接：只有它能给出真正能中止请求的句柄
   var pdfPageWatchEl = null;          // PDF 翻页监听的滚动容器
   var pdfPageWatchTimer = null;       // 翻页防抖
 
@@ -629,18 +628,19 @@ var fabMenuHideTimer = null;
   }, { capture: true, passive: true });
 
   /**
-   * 预取请求：走长连接（StreamChannel），不是一次性 sendMessage——
-   * 只有长连接的 request() 给出 { promise, cancel }，退出模式时后台能真正中止 fetch。
+   * 预取请求：复用 content.js 已经建好的长连接（window.__aiTranslatorStreamClient），
+   * 不是一次性 sendMessage，也不另开第二条端口——只有长连接的 request() 给出
+   * { promise, cancel }，退出模式/翻页时后台能真正中止 fetch；共享同一条连接还保证
+   * 预取与弹窗请求共用后台在途表与中止语义。
    */
   function pickerPrefetchRequest(text) {
-    if (!pickerStreamClient) {
-      pickerStreamClient = StreamChannel.createClient({
-        connect: function () {
-          return chrome.runtime.connect({ name: StreamChannel.PORT_NAME });
-        }
-      });
+    var client = window.__aiTranslatorStreamClient;
+    if (!client || typeof client.request !== 'function') {
+      // content.js 尚未就绪（加载顺序异常）：这次预取直接失败，绝不另建连接。
+      // 预取失败完全静默，用户点击仍走一次性通道，不影响翻译本身。
+      throw new Error('翻译长连接未就绪');
     }
-    return pickerStreamClient.request(text, {});
+    return client.request(text, {});
   }
 
   /** 预取编排器（依赖注入：缓存上下文、共享限流器、门控、长连接请求） */

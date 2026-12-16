@@ -217,6 +217,11 @@ if (window.translatorContentScriptLoaded) {
       return chrome.runtime.connect({ name: StreamChannel.PORT_NAME });
     }
   });
+  // 共享客户端：page-translate.js（区块/PDF 预取）直接复用这一条长连接。
+  // 同一隔离世界里再建一条会绕过这里的在途表与取消语义（预取与弹窗请求各持一份
+  // requestId 序列、断开/取消互不感知），也没有必要开两条端口。
+  // 加载顺序保证本文件先于 page-translate.js（manifest content_scripts 与 pdf-viewer.html 都是）。
+  window.__aiTranslatorStreamClient = streamClient;
 
   // 弹窗自己的在途请求句柄：关闭弹窗时只中止它们。
   // 不能用 streamClient.cancelAll()——同一条长连接上还跑着**预取**请求，
