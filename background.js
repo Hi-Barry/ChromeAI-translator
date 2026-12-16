@@ -9,6 +9,7 @@
 // 用 chrome.runtime.getURL 获取绝对路径，避免相对路径在某些情况下加载失败
 importScripts(
   chrome.runtime.getURL('config.js'),
+  chrome.runtime.getURL('injectable-tabs.js'),
   chrome.runtime.getURL('remote-assembly.js'),
   chrome.runtime.getURL('sse-parser.js'),
   chrome.runtime.getURL('http-request.js'),
@@ -479,24 +480,39 @@ async function handleTranslation(text, tabId, handlers) {
 }
 /**
  * 查找可用于注入 MAIN world 的普通网页标签页列表
- * 返回所有可用的候选 tabId 数组（按标签页 ID 排序），排除 excludeTabId
+ *
+ * 顺序即注入尝试顺序：**当前窗口的活动标签页优先**（用户正在看的那一页），
+ * 其余按标签页 id 升序兜底。选择规则在 InjectableTabs 纯模块里（node 可测），
+ * 这里只负责取 tabs 快照——不能按 id 升序直接取第一个：那会把用户原文注入到
+ * 用户根本没在看的站点（侧边栏/PDF viewer 发起时尤其明显）。
+ *
+ * 排除 excludeTabId（发起请求的扩展页，注入必然失败）。
  */
 async function findInjectableTab(excludeTabId) {
   var allTabs = await chrome.tabs.query({});
-  var candidates = [];
-  for (var i = 0; i < allTabs.length; i++) {
-    var t = allTabs[i];
-    if (t.id && t.id !== excludeTabId && t.url && t.url.startsWith('http') &&
-        !t.url.startsWith('chrome-extension://') && !t.url.startsWith('chrome://')) {
-      candidates.push(t.id);
-    }
-  }
-  // 按 ID 稳定排序，行为可预测
-  candidates.sort(function(a, b) { return a - b; });
+  var activeTabId = await activeWindowTabId();
+  var candidates = InjectableTabs.selectInjectableTabs(allTabs, {
+    excludeTabId: excludeTabId,
+    activeTabId: activeTabId
+  });
   if (candidates.length > 0) {
-    debugLog('[AI Translator] 找到', candidates.length, '个可注入标签页:', candidates);
+    debugLog('[AI Translator] 找到', candidates.length, '个可注入标签页（活动页优先）:', candidates);
   }
   return candidates;
+}
+
+/**
+ * 当前（最后聚焦的）窗口的活动标签页 id；取不到时返回 null（退回稳定顺序兜底）。
+ * 只用于排序偏好，查询失败不影响翻译主流程。
+ */
+async function activeWindowTabId() {
+  try {
+    var tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    var id = tabs && tabs[0] ? tabs[0].id : null;
+    return typeof id === 'number' ? id : null;
+  } catch (e) {
+    return null;
+  }
 }
 
 /**
