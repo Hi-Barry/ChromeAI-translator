@@ -1097,7 +1097,14 @@ async function main() {
     // 唯一能证明「预取命中不再发第二次网络请求」的接缝：真实 Chrome + 夹具请求计数。
     // 断言链：选中 → 图标出现 → 恰好 1 次预取请求（此时没有弹窗/错误条/提示）→
     // 点击 → 同一次页面求值内出现完整译文（无 loading 阶段）→ 请求数仍然是 1。
-    const selectAndShowIcon = async (elementId) => evalInWorld(`(async function(){
+    // 真实用户手势：合成 MouseEvent 的 isTrusted 恒为 false（页面脚本可伪造），
+    // content.js 只响应可信 mouseup（审计 P1 加固），所以这里用 CDP 派发真事件。
+    // 只发 mouseReleased 不碰选区：实测（Chrome headless）程序化选区会保留。
+    const dispatchTrustedMouseUp = (x, y) => cdp.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1
+    }, pageSession);
+
+    const selectTextInPage = (elementId) => evalJson(`(function(){
       var el = document.getElementById(${JSON.stringify(elementId)});
       if (!el) return JSON.stringify({ ok: false, reason: 'NO_ELEMENT' });
       var range = document.createRange();
@@ -1106,19 +1113,33 @@ async function main() {
       sel.removeAllRanges();
       sel.addRange(range);
       var rect = el.getBoundingClientRect();
-      document.dispatchEvent(new MouseEvent('mouseup', {
-        bubbles: true, cancelable: true,
-        clientX: Math.round(rect.left + 8), clientY: Math.round(rect.bottom - 4)
-      }));
-      var startedAt = performance.now();
-      while (performance.now() - startedAt < 4000) {
-        await new Promise(function(r){ setTimeout(r, 25); });
-        if (document.querySelector('.ai-translator-selection-icon')) {
-          return JSON.stringify({ ok: true, iconMs: Math.round(performance.now() - startedAt) });
-        }
-      }
-      return JSON.stringify({ ok: false, reason: 'NO_ICON' });
+      return JSON.stringify({
+        ok: true,
+        x: Math.round(rect.left + 8),
+        y: Math.round(rect.bottom - 4)
+      });
     })()`);
+
+    const waitSelectionIcon = async (maxMs) => {
+      const startedAt = Date.now();
+      while (Date.now() - startedAt < maxMs) {
+        if (await evalInWorld(`!!document.querySelector('.ai-translator-selection-icon')`) === true) {
+          return Math.round(Date.now() - startedAt);
+        }
+        await sleep(25);
+      }
+      return -1;
+    };
+
+    const selectAndShowIcon = async (elementId) => {
+      const selected = await selectTextInPage(elementId);
+      if (!selected || selected.ok !== true) {
+        return JSON.stringify(selected || { ok: false, reason: 'NO_ELEMENT' });
+      }
+      await dispatchTrustedMouseUp(selected.x, selected.y);
+      const iconMs = await waitSelectionIcon(4000);
+      return JSON.stringify(iconMs >= 0 ? { ok: true, iconMs } : { ok: false, reason: 'NO_ICON' });
+    };
 
     const pressEscape = () => evalInWorld(
       `(function(){ document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return 'esc'; })()`
@@ -1155,6 +1176,43 @@ async function main() {
       }
       return count;
     };
+
+    // (9.0) 安全加固：合成 mouseup（isTrusted=false）不得触发图标/预取。
+    // 页面脚本可以用「程序化选区 + document.dispatchEvent(new MouseEvent('mouseup'))」
+    // 在用户没点的情况下烧掉一次 ≤100 码点的外发；这里用真实浏览器证明它被拦下，
+    // 随后同一次选中仍能被可信手势正常触发（下面 9.1 走 CDP 真事件）。
+    const syntheticMouseUp = await evalJson(`(function(){
+      var el = document.getElementById('prefetch-target');
+      if (!el) return JSON.stringify({ ok: false, reason: 'NO_ELEMENT' });
+      var range = document.createRange();
+      range.selectNodeContents(el);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      var rect = el.getBoundingClientRect();
+      var evt = new MouseEvent('mouseup', {
+        bubbles: true, cancelable: true,
+        clientX: Math.round(rect.left + 8), clientY: Math.round(rect.bottom - 4)
+      });
+      document.dispatchEvent(evt);
+      return JSON.stringify({ ok: true, trusted: evt.isTrusted });
+    })()`);
+    check('合成事件守卫：派发的 mouseup 确实是 isTrusted=false（用例有效）',
+      !!syntheticMouseUp && syntheticMouseUp.ok === true && syntheticMouseUp.trusted === false,
+      JSON.stringify(syntheticMouseUp));
+    await sleep(900); // 跨过 200ms 防抖 + 发请求窗口
+    const syntheticAfter = await evalJson(`(function(){
+      return JSON.stringify({
+        icon: !!document.querySelector('.ai-translator-selection-icon'),
+        popup: !!document.getElementById('ai-translator-popup')
+      });
+    })()`);
+    check('合成 mouseup 不出现翻译图标、不打开弹窗',
+      !!syntheticAfter && syntheticAfter.icon === false && syntheticAfter.popup === false,
+      JSON.stringify(syntheticAfter));
+    check('合成 mouseup 不产生预取外发（合成事件没有消耗用户配额）',
+      requestsFor(PREFETCH_TEXT).length === 0,
+      `requests=${requestsFor(PREFETCH_TEXT).length}`);
 
     // (9.1) 短文本：图标出现即预取，用户还没点就已经发出 1 次请求
     const prefetchIcon = JSON.parse(await selectAndShowIcon('prefetch-target'));

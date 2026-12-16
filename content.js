@@ -1531,6 +1531,10 @@ if (window.translatorContentScriptLoaded) {
 
   // ==================== 事件处理 ====================
   function handleMouseUp(event) {
+    // 只响应真实用户手势：页面脚本可以用「程序化选区 + 合成 mouseup」在用户没点的情况下
+    // 触发一次 ≤100 码点的预取外发（消耗用户配额）。合成事件的 isTrusted 恒为 false。
+    if (!event || event.isTrusted !== true) return;
+
     const existingPopup = document.getElementById('ai-translator-popup');
     if (existingPopup && existingPopup.contains(event.target)) {
       return;
