@@ -65,6 +65,18 @@ const PREFETCH_CANCEL_TEXT = '[slow] A newer selection must abort this prefetch 
 const PREFETCH_OFF_TEXT = '[prefetch-off] The switch must stop prefetch requests entirely.';
 const PREFETCH_INFLIGHT_TEXT = '[delay] Clicking while the prefetch is still in flight shares it.';
 
+// 选段模式预取用例（ticket #78）：进入选段模式即预取首屏内最多 3 个短块（不点也发），
+// 点击命中不再发第二次请求；首屏之外与超过门槛的块不预取；Esc 退出真正中止在途请求。
+const PICKER_SHORT_A = '[pk-a] The first short block on the first screen is prefetched before any click.';
+const PICKER_SHORT_B = '[pk-b] The second short block on the first screen completes the picker budget.';
+const PICKER_SHORT_C = '[pk-c] The third short block on the first screen is prefetched as well.';
+const PICKER_LONG_TEXT =
+  '[pk-long] ' + 'This block is far too long to be prefetched by the picker. '.repeat(2);
+const PICKER_FAR_TEXT = '[pk-far] This block sits below the first screen and must never be prefetched.';
+const PICKER_SLOW_A = '[slow] The first slow picker prefetch must be aborted when the mode is cancelled.';
+const PICKER_SLOW_B = '[slow] The second slow picker prefetch must also be aborted on cancellation.';
+const PICKER_SLOW_C = '[slow] The third slow picker prefetch must never start after cancellation.';
+
 /** 夹具观测：请求日志（含 stream 标记）与「客户端提前断开」计数 */
 const fixtureState = { requests: [], earlyCloses: 0 };
 
@@ -239,6 +251,29 @@ function startFixture() {
   <p id="abs-wide">This paragraph sits in a wide absolutely positioned panel and must still be translated.</p>
 </div>
 </body></html>`;
+
+  // 选段模式预取夹具（ticket #78）：首屏内 3 个短块 + 1 个超门槛块 + 1 个首屏外块。
+  // 视口内可预取的正好 3 个 → 请求数必须是 3，且不点也会发。
+  const pickerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Picker Prefetch</title>
+<style>body{font:16px system-ui;margin:0;padding:24px;max-width:720px}</style></head>
+<body>
+<p id="pk-a">${PICKER_SHORT_A}</p>
+<p id="pk-b">${PICKER_SHORT_B}</p>
+<p id="pk-c">${PICKER_SHORT_C}</p>
+<p id="pk-long">${PICKER_LONG_TEXT}</p>
+<p id="pk-far" style="margin-top:2400px">${PICKER_FAR_TEXT}</p>
+</body></html>`;
+
+  // 取消夹具：首屏内 3 个慢速短块。预取预算只有 2 路 → 2 条在途、1 条排队；
+  // Esc 退出必须把在途的两条 truly 中止（mock 观测到连接提前关闭），排队的那条不得发车。
+  const pickerCancelHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Picker Cancel</title>
+<style>body{font:16px system-ui;margin:0;padding:24px;max-width:720px}</style></head>
+<body>
+<p id="ck-a">${PICKER_SLOW_A}</p>
+<p id="ck-b">${PICKER_SLOW_B}</p>
+<p id="ck-c">${PICKER_SLOW_C}</p>
+</body></html>`;
+
   const pdfBytes = makeMinimalPdf();
   const server = createServer((req, res) => {
     if (req.url === '/test.pdf') {
@@ -249,6 +284,11 @@ function startFixture() {
         'Access-Control-Allow-Headers': '*',
       });
       res.end(pdfBytes);
+      return;
+    }
+    if (req.url === '/picker' || req.url === '/picker-cancel') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(req.url === '/picker' ? pickerHtml : pickerCancelHtml);
       return;
     }
     if (req.url.startsWith('/v1/')) {
@@ -271,6 +311,8 @@ function startFixture() {
           text: userText,
           stream: parsed?.stream === true,
           earlyClose: false,
+          // 响应体已完整写出：预取用例据此判断「结果已经回到内容脚本」，避免按固定时长猜
+          finished: false,
         };
         // [abortmid] 只在首次请求时掐断：重试（同文本第二次请求）必须能成功
         const abortThisTime = isAbort && !fixtureState.requests.some((r) => r.text === userText);
@@ -314,11 +356,13 @@ function startFixture() {
             if (res.destroyed || res.writableEnded) return;
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '[译]' + userText } }] }));
+            record.finished = true;
           }, 2000);
           return;
         }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '[译]' + userText } }] }));
+        record.finished = true;
       });
       return;
     }
@@ -1349,6 +1393,249 @@ async function main() {
     })()`);
     check('控件附属文本未被翻译（tooltip / sr-only / aria-hidden / button）',
       controlProbe === '{"hit":[]}', String(controlProbe));
+
+    // ==================== 4.3) 选段模式预取（ticket #78） ====================
+    // 唯一能证明「进入模式不点也发预取、点中后不再发第二次请求」的接缝：
+    // 真实 Chrome + 夹具请求计数 + 同一次页面求值内读 DOM（没有等待态）。
+    //
+    // 先关掉主夹具页：预取产物只在**本页**内存 LRU 里，而缓存模块把「持久层被外部改写」
+    // 视为失效（清空本页 LRU + 用本页镜像改写持久层）。主夹具页此时还持有整页翻译的镜像，
+    // 它延迟落盘的一次回写足以在「预取 → 点击」之间抹掉预取结果（实测复现），
+    // 让断言变成在测另一条路径。后续段落都不再使用主夹具页，所以这里直接关掉它。
+    await cdp.send('Target.closeTarget', { targetId: pageTarget.result.targetId });
+    await sleep(400);
+
+    const attachSwSession = async () => {
+      const targets = await cdp.send('Target.getTargets');
+      const swTarget = (targets.result?.targetInfos || []).find(
+        (t) => t.type === 'service_worker' && String(t.url || '').includes(extId)
+      );
+      if (!swTarget) return null;
+      const attached = await cdp.send('Target.attachToTarget', { targetId: swTarget.targetId, flatten: true });
+      return attached.result?.sessionId || null;
+    };
+
+    /** 打开一个夹具页，并等 page-translate 注入完成（隔离世界里的加载标志） */
+    const openPickerPage = async (pathname) => {
+      const target = await cdp.send('Target.createTarget', { url: 'about:blank' });
+      const targetId = target.result.targetId;
+      const sessionId = (await cdp.send('Target.attachToTarget', { targetId, flatten: true })).result.sessionId;
+      const created = [];
+      const previousOnEvent = cdp.onEvent;
+      cdp.onEvent = (msg) => {
+        if (msg.sessionId === sessionId && msg.method === 'Runtime.executionContextCreated') {
+          created.push(msg.params.context);
+        }
+      };
+      await cdp.send('Runtime.enable', {}, sessionId);
+      await cdp.send('Page.navigate', { url: `http://127.0.0.1:${FIXTURE_PORT}${pathname}` }, sessionId);
+      let injected = false;
+      let worldCtx = null;
+      for (let i = 0; i < 60; i++) {
+        await sleep(150);
+        worldCtx = created.filter((c) => String(c.origin ?? '').includes(extId)).pop() || null;
+        if (!worldCtx) continue;
+        const res = await cdp.send('Runtime.evaluate', {
+          expression: 'window.aiPageTranslateLoaded === true',
+          returnByValue: true,
+          contextId: worldCtx.id,
+        }, sessionId);
+        if (res.result?.result?.value === true) {
+          injected = true;
+          break;
+        }
+      }
+      cdp.onEvent = previousOnEvent;
+      const evalInPage = async (expression) => {
+        const res = await cdp.send('Runtime.evaluate', {
+          expression,
+          returnByValue: true,
+          awaitPromise: true,
+        }, sessionId);
+        if (res.result?.exceptionDetails) {
+          return `EXCEPTION: ${res.result.exceptionDetails.exception?.description?.slice(0, 200)}`;
+        }
+        return res.result?.result?.value;
+      };
+      const evalInWorldOfPage = async (expression) => {
+        if (!worldCtx) return 'NO_WORLD';
+        const res = await cdp.send('Runtime.evaluate', {
+          expression,
+          returnByValue: true,
+          awaitPromise: true,
+          contextId: worldCtx.id,
+        }, sessionId);
+        if (res.result?.exceptionDetails) {
+          return `EXCEPTION: ${res.result.exceptionDetails.exception?.description?.slice(0, 300)}`;
+        }
+        return res.result?.result?.value;
+      };
+      return { targetId, sessionId, evalInPage, evalInWorldOfPage, injected };
+    };
+
+    /** 用后台的 tabs.sendMessage 进入选段模式（等价右键菜单「选区翻译」） */
+    const enterPickerOn = async (pathname, swSession) => {
+      const res = await cdp.send('Runtime.evaluate', {
+        expression: `chrome.tabs.query({}, function (tabs) {
+          var t = tabs.find(function (x) {
+            var u = String(x.url || '').split('?')[0];
+            return u.endsWith(${JSON.stringify(pathname)});
+          });
+          if (!t) return;
+          chrome.tabs.sendMessage(t.id, { action: 'trigger-page-translate' }, function () {});
+        }); 'sent'`,
+        returnByValue: true,
+      }, swSession);
+      return res.result?.result?.value;
+    };
+
+    const waitRequestFinished = async (text, maxMs) => {
+      const startedAt = Date.now();
+      while (Date.now() - startedAt < maxMs) {
+        if (requestsFor(text).some((r) => r.finished === true)) return true;
+        await sleep(80);
+      }
+      return false;
+    };
+
+    const swSessionForPicker = await attachSwSession();
+    check('选段模式预取：找到后台 service worker', !!swSessionForPicker, String(swSessionForPicker));
+
+    // (10.1) 进入选段模式 → 不发点击就预取首屏内 ≤3 个短块
+    const pickerPage = await openPickerPage('/picker');
+    check('选段模式预取：夹具页已加载且 page-translate 已注入',
+      pickerPage.injected === true, String(pickerPage.injected));
+    const pickerTrigger = await enterPickerOn('/picker', swSessionForPicker);
+    check('选段模式预取：已触发进入选段模式', pickerTrigger === 'sent', String(pickerTrigger));
+    let pickerOverlayShown = false;
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      if ((await pickerPage.evalInPage(`!!document.querySelector('.ai-picker-overlay')`)) === true) {
+        pickerOverlayShown = true;
+        break;
+      }
+    }
+    check('选段模式预取：选段模式已生效（覆盖层存在）', pickerOverlayShown === true, String(pickerOverlayShown));
+    const pickerTexts = [PICKER_SHORT_A, PICKER_SHORT_B, PICKER_SHORT_C];
+    let pickerReqCount = 0;
+    for (let i = 0; i < 80; i++) {
+      await sleep(100);
+      pickerReqCount = pickerTexts.reduce((sum, t) => sum + requestsFor(t).length, 0);
+      if (pickerReqCount >= 3) break;
+    }
+    check('选段模式预取：进入模式后不点击就发出 3 条预取请求（首屏内的短块）',
+      pickerReqCount === 3, `requests=${pickerReqCount}`);
+    check('选段模式预取：首屏之外的块不被预取',
+      requestsFor(PICKER_FAR_TEXT).length === 0, `requests=${requestsFor(PICKER_FAR_TEXT).length}`);
+    check('选段模式预取：超过 100 码点的块不被预取',
+      requestsFor(PICKER_LONG_TEXT).length === 0, `requests=${requestsFor(PICKER_LONG_TEXT).length}`);
+    let pickerFinished = true;
+    for (const text of pickerTexts) {
+      if (!(await waitRequestFinished(text, 8000))) pickerFinished = false;
+    }
+    check('选段模式预取：三条预取结果都已返回（给「点击秒出」一个确定的前提）',
+      pickerFinished === true, String(pickerFinished));
+    await sleep(300);
+
+    // (10.2) 点击命中预取结果：同一次求值内已是完整译文，且请求数不增加
+    const pickerClickRaw = await pickerPage.evalInPage(`(function(){
+      var el = document.getElementById('pk-b');
+      if (!el) return JSON.stringify({ ok: false, reason: 'NO_BLOCK' });
+      var r = el.getBoundingClientRect();
+      var x = Math.round(r.left + 16), y = Math.round(r.top + r.height / 2);
+      var startedAt = performance.now();
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      var elapsed = performance.now() - startedAt;
+      var next = el.nextElementSibling;
+      return JSON.stringify({
+        ok: true,
+        elapsed: Math.round(elapsed),
+        inserted: !!(next && next.classList.contains('ai-translation')),
+        text: next ? String(next.textContent || '') : '',
+        pending: el.getAttribute('data-ai-translated'),
+        translations: document.querySelectorAll('.ai-translation').length
+      });
+    })()`);
+    const pickerClick = typeof pickerClickRaw === 'string' && pickerClickRaw.startsWith('{')
+      ? JSON.parse(pickerClickRaw) : null;
+    check('选段模式预取：点击命中后译文立即插入（同一次求值内已是完整译文，无等待态）',
+      !!pickerClick && pickerClick.ok === true && pickerClick.inserted === true &&
+        String(pickerClick.text).includes('[译]' + PICKER_SHORT_B) &&
+        pickerClick.pending === 'true',
+      JSON.stringify(pickerClick && {
+        inserted: pickerClick.inserted,
+        elapsed: pickerClick.elapsed,
+        text: String(pickerClick.text).slice(0, 80),
+        pending: pickerClick.pending,
+      }));
+    console.log(`  · 选区模式预取点击耗时：${pickerClick && pickerClick.elapsed}ms（同一次求值内出结果）`);
+    await sleep(800);
+    check('选段模式预取：点击命中不再发第二次请求（该文本请求总数仍为 1）',
+      requestsFor(PICKER_SHORT_B).length === 1, `requests=${requestsFor(PICKER_SHORT_B).length}`);
+    check('选段模式预取：点一块不影响其它预取（每条仍恰好 1 次请求）',
+      pickerTexts.every((t) => requestsFor(t).length === 1),
+      JSON.stringify(pickerTexts.map((t) => requestsFor(t).length)));
+    // 命中后提升为正式条目（落盘）：写入有 500ms 防抖，轮询等它落地
+    let pickerStored = null;
+    for (let i = 0; i < 40; i++) {
+      pickerStored = await pickerPage.evalInWorldOfPage(`chrome.storage.local.get('translation_cache_v1').then(function(r){
+        var mirror = (r && r.translation_cache_v1) || {};
+        var suffix = '|' + ${JSON.stringify(PICKER_SHORT_B)};
+        var key = Object.keys(mirror).find(function(k){ return k.slice(-suffix.length) === suffix; });
+        return JSON.stringify({ found: !!key, value: key ? String(mirror[key]) : null });
+      })`);
+      if (typeof pickerStored === 'string' && pickerStored.startsWith('{')) {
+        pickerStored = JSON.parse(pickerStored);
+        if (pickerStored.found) break;
+      } else {
+        pickerStored = null;
+      }
+      await sleep(150);
+    }
+    check('选段模式预取：命中后被提升为正式缓存条目（点击后落盘）',
+      !!pickerStored && pickerStored.found === true &&
+        pickerStored.value === '[译]' + PICKER_SHORT_B,
+      JSON.stringify(pickerStored && { found: pickerStored.found,
+        value: String(pickerStored.value).slice(0, 60) }));
+    await cdp.send('Target.closeTarget', { targetId: pickerPage.targetId });
+
+    // (10.3) Esc 退出选段模式：在途预取被真正中止（mock 观测到连接提前关闭），排队的不再发车
+    const cancelPickPage = await openPickerPage('/picker-cancel');
+    check('选段模式取消：取消夹具页已加载且 page-translate 已注入',
+      cancelPickPage.injected === true, String(cancelPickPage.injected));
+    await enterPickerOn('/picker-cancel', swSessionForPicker);
+    const slowTexts = [PICKER_SLOW_A, PICKER_SLOW_B, PICKER_SLOW_C];
+    let pickerSlowStarted = 0;
+    for (let i = 0; i < 80; i++) {
+      await sleep(100);
+      pickerSlowStarted = slowTexts.filter((t) => requestsFor(t).length > 0).length;
+      if (pickerSlowStarted >= 2) break;
+    }
+    check('选段模式取消：预取已在途（2 路预算内，慢速流给取消留出窗口）',
+      pickerSlowStarted === 2, `started=${pickerSlowStarted}`);
+    await sleep(700); // 让慢速 SSE 真的开始吐分片，此时取消才有可观测的「连接提前关闭」
+    const pickerClosesBefore = fixtureState.earlyCloses;
+    const pickerEscSent = await cancelPickPage.evalInPage(
+      `(function(){ document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); return 'esc'; })()`);
+    check('选段模式取消：已按 Esc 退出选段模式', pickerEscSent === 'esc', String(pickerEscSent));
+    let pickerAborted = 0;
+    for (let i = 0; i < 60; i++) {
+      await sleep(100);
+      pickerAborted = slowTexts.filter((t) => (requestsFor(t)[0] || {}).earlyClose === true).length;
+      if (pickerAborted === 2) break;
+    }
+    check('选段模式取消：退出模式真正中止在途预取（mock 观测到连接提前关闭，未白烧配额）',
+      fixtureState.earlyCloses > pickerClosesBefore,
+      `earlyCloses ${pickerClosesBefore} → ${fixtureState.earlyCloses}`);
+    check('选段模式取消：在途的两条预取都被中止', pickerAborted === 2, `aborted=${pickerAborted}`);
+    const slowTotalAtEscape = slowTexts.reduce((sum, t) => sum + requestsFor(t).length, 0);
+    await sleep(700);
+    const slowTotalAfter = slowTexts.reduce((sum, t) => sum + requestsFor(t).length, 0);
+    check('选段模式取消：排队中的第三条预取不再发车（退出后没有新请求）',
+      slowTotalAfter === slowTotalAtEscape, `atEscape=${slowTotalAtEscape} after=${slowTotalAfter}`);
+    await cdp.send('Target.closeTarget', { targetId: cancelPickPage.targetId });
 
     // 5) PDF 查看器：vendored PDF.js 能加载文档、跑通 worker、渲染出文本层
     // 先开 about:blank 再导航：这样才能在文档加载前就开始收集控制台/网络错误
