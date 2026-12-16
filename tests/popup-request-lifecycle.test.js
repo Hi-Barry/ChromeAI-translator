@@ -32,8 +32,6 @@ test('重新翻译：先中止上一轮在途请求，再发起本轮', () => {
   assert.ok(cancelAt >= 0, '重新翻译必须中止上一轮弹窗请求（否则两路增量抢同一块结果区）');
   assert.ok(cancelAt < body.indexOf('prefetchLimiter.run('),
     '中止必须发生在新请求发出之前');
-  // 注释与实现不得再互相矛盾：代际只丢弃迟到消息，不中止后台 fetch
-  assert.match(body, /中止|cancelPopupStreamRequests/, '注释必须说明这里真正中止了在途请求');
 });
 
 test('新选中原地更新：先中止上一轮在途请求，再发新一轮', () => {

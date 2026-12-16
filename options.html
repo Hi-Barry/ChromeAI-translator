@@ -327,7 +327,7 @@
               <input type="checkbox" id="prefetchTranslation">
               <span>预翻译</span>
             </label>
-            <p class="hint">选中文本、翻译图标出现时就开始翻译：会把未点击的短文本发送到翻译 API，预取结果只存在内存（不写入持久缓存），关掉即不预取。</p>
+            <p class="hint">选中文本、翻译图标出现时就开始翻译：会把未点击的短文本发送到翻译 API，未点击的预取结果只存在内存（点击命中后会正常缓存），关掉即不预取。</p>
             <p class="hint hint-warning" id="prefetchLocalHint" hidden>本地模式暂不支持预取（需要翻译器实例复用支持，否则每次预取都要重建实例，反而更慢）。</p>
           </div>
           <button id="clearFabCacheBtn" class="btn btn-ghost btn-sm">清除选区翻译缓存</button>

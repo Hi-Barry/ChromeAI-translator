@@ -476,10 +476,19 @@ test('接线：预取复用全页共享限流器 + content.js 建好的那一条
     'content.js 必须把共享客户端暴露到这个全局');
   assert.match(content, /StreamChannel\.createClient\(/, '客户端由 content.js 负责创建');
   const manifestJs = JSON.parse(read('manifest.json')).content_scripts.flatMap((entry) => entry.js);
-  assert.ok(manifestJs.indexOf('content.js') < manifestJs.indexOf('page-translate.js'),
+  const manifestContentAt = manifestJs.indexOf('content.js');
+  const manifestPageAt = manifestJs.indexOf('page-translate.js');
+  // 先各自断言存在：文件整体缺失时 -1 < 任何下标会假通过
+  assert.notStrictEqual(manifestContentAt, -1, 'manifest 必须声明 content.js');
+  assert.notStrictEqual(manifestPageAt, -1, 'manifest 必须声明 page-translate.js');
+  assert.ok(manifestContentAt < manifestPageAt,
     'manifest 中 content.js 必须先于 page-translate.js');
   const html = read('pdf-viewer.html');
-  assert.ok(html.indexOf('src="content.js"') < html.indexOf('src="page-translate.js"'),
+  const htmlContentAt = html.indexOf('src="content.js"');
+  const htmlPageAt = html.indexOf('src="page-translate.js"');
+  assert.notStrictEqual(htmlContentAt, -1, 'pdf-viewer.html 必须加载 content.js');
+  assert.notStrictEqual(htmlPageAt, -1, 'pdf-viewer.html 必须加载 page-translate.js');
+  assert.ok(htmlContentAt < htmlPageAt,
     'pdf-viewer.html 中 content.js 必须先于 page-translate.js');
 });
 
