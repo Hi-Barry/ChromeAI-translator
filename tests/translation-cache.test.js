@@ -190,6 +190,103 @@ test('外部删除存储键后，内存镜像与 LRU 一起失效', async () => 
   });
 });
 
+// ==================== 镜像读盘失败 / 读盘代数守卫 ====================
+
+/**
+ * 注入可控的 chrome.storage.local：get 的行为（立即失败 / 由用例手动结算）由用例决定，
+ * set 记录调用并落到 store，onChanged 注册的监听器由用例手动触发。
+ * 这两条数据丢失面都需要「读盘时机」由用例掌握，withFakeStorage 做不到。
+ */
+async function withStorageStub(getImpl, fn) {
+  const originalChrome = global.chrome;
+  const store = {};
+  const writes = [];
+  const listeners = [];
+  global.chrome = {
+    storage: {
+      local: {
+        get: function (key) { return getImpl(key); },
+        set: async function (payload) {
+          writes.push(payload);
+          Object.keys(payload).forEach(function (k) { store[k] = payload[k]; });
+        },
+        remove: async function (key) { delete store[key]; }
+      },
+      onChanged: { addListener: function (fn) { listeners.push(fn); } }
+    }
+  };
+  const cachePath = require.resolve('../translation-cache.js');
+  const freshCache = () => {
+    delete require.cache[cachePath];
+    return require('../translation-cache.js').TranslationCache;
+  };
+  const notify = (changes) => listeners.forEach((listener) => listener(changes, 'local'));
+  try {
+    return await fn({ TranslationCache: freshCache(), freshCache, store, writes, notify, listeners });
+  } finally {
+    global.chrome = originalChrome;
+    delete require.cache[cachePath];
+  }
+}
+
+test('读盘失败：不回写空镜像，持久层既有条目不被冲掉', async () => {
+  await withStorageStub(async function () {
+    throw new Error('storage read failed');
+  }, async ({ TranslationCache: cache, store, writes }) => {
+    // 持久层里本来就有条目：读盘失败只是「读不到」，不代表它是空表
+    const stored = {};
+    stored[cache.cacheKey('旧文本', 'zh-CN', REMOTE)] = '旧译文';
+    store.translation_cache_v1 = stored;
+    assert.strictEqual(await cache.getPersisted('旧文本', 'zh-CN', REMOTE), undefined,
+      '读不到持久层时按未命中处理');
+    cache.set('新文本', 'zh-CN', REMOTE, '新译文');
+    await wait(700); // 留足防抖窗口：任何整份回写都会在这里发生
+    assert.strictEqual(writes.length, 0, '读盘失败后不得发起整份回写');
+    assert.deepStrictEqual(store.translation_cache_v1, stored, '持久层已存的条目不得被空镜像冲掉');
+    assert.strictEqual(cache.get('新文本', 'zh-CN', REMOTE), '新译文', '本页内存层照常工作');
+  });
+});
+
+test('clear() 之后迟到的读盘快照不得复活条目', async () => {
+  const pending = [];
+  await withStorageStub(() => new Promise(function (resolve) { pending.push(resolve); }),
+    async ({ TranslationCache: cache, store }) => {
+      const clearedKey = cache.cacheKey('已清文本', 'zh-CN', REMOTE);
+      // 读盘在途：即将到来的快照里还带着清缓存之前的条目
+      const inFlight = cache.getPersisted('已清文本', 'zh-CN', REMOTE);
+      assert.strictEqual(pending.length, 1, '首次读取只发起一次读盘');
+      // 用户清缓存：持久层立即写成空表
+      cache.clear();
+      assert.deepStrictEqual(store.translation_cache_v1, {}, 'clear() 应立即把持久层写成空表');
+      // 旧快照此时才结算
+      pending[0]({ translation_cache_v1: { [clearedKey]: '旧译文' } });
+      assert.strictEqual(await inFlight, undefined, '迟到的旧快照不得作为命中返回');
+      assert.strictEqual(await cache.getPersisted('已清文本', 'zh-CN', REMOTE), undefined,
+        '清掉的条目不得被迟到快照复活');
+      // 之后任意写入：只落新条目，清掉的旧条目不得被一起带上
+      cache.set('新文本', 'zh-CN', REMOTE, '新译文');
+      await wait(700);
+      assert.deepStrictEqual(Object.keys(store.translation_cache_v1),
+        [cache.cacheKey('新文本', 'zh-CN', REMOTE)], '回写内容只含清缓存之后写入的条目');
+    });
+});
+
+test('外部删键之后迟到的读盘快照不得覆盖新状态', async () => {
+  const pending = [];
+  await withStorageStub(() => new Promise(function (resolve) { pending.push(resolve); }),
+    async ({ TranslationCache: cache, notify, listeners }) => {
+      const staleKey = cache.cacheKey('外部清除文本', 'zh-CN', REMOTE);
+      const inFlight = cache.getPersisted('外部清除文本', 'zh-CN', REMOTE);
+      assert.strictEqual(listeners.length, 1, '读持久层时应订阅 onChanged');
+      // 设置页「清除缓存」：存储键被删，广播到所有标签页
+      notify({ translation_cache_v1: { oldValue: {} } });
+      pending[0]({ translation_cache_v1: { [staleKey]: '旧译文' } });
+      assert.strictEqual(await inFlight, undefined, '迟到快照不得覆盖外部删键后的状态');
+      assert.strictEqual(await cache.getPersisted('外部清除文本', 'zh-CN', REMOTE), undefined,
+        '外部清掉的条目不得被迟到快照复活');
+    });
+});
+
 // ==================== 预取语义：只进内存，命中后提升落盘 ====================
 
 test('预取产物只进内存：不写持久层，新上下文仍会重新请求', async () => {

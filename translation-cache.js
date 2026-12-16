@@ -12,6 +12,9 @@
  *        + 持久层：扩展存储 chrome.storage.local（跨站/跨会话共享，不落页面域）；
  *          node 测试等无扩展存储的环境回落到 IndexedDB
  *        预取（options.memoryOnly）只进 LRU、不写持久层；被真实命中时提升为正式条目落盘。
+ *        持久层镜像有两条不变量：① 读盘失败时不回写空镜像（否则整份 area.set 会冲掉
+ *        已存的至多 800 条）；② clear()/外部删键会推进镜像代数，迟到的读盘快照作废
+ *        （否则旧快照会用清缓存之前的条目覆盖新状态，之后任意写入把它们重新落盘）。
  *
  * 双模式加载：
  *  - 浏览器：top-level var 绑定为全局变量，content script / pdf-viewer <script> 直接引用
@@ -154,6 +157,11 @@ var TranslationCache = (function () {
   var storageKey = (typeof CACHE_STORAGE_KEY === 'string' && CACHE_STORAGE_KEY) || 'translation_cache_v1';
   var mirror = null;        // { cacheKey: value }
   var mirrorLoading = null; // 首次加载的同一个 Promise（并发写入必须落到同一个镜像）
+  // 镜像是否可信：只有读盘成功、或我们自己确定了持久层内容（clear / 外部改动广播）后才为 true。
+  // 读盘失败时持久层内容未知，此时整份回写会把已存的条目冲成空表。
+  var mirrorLoaded = false;
+  // 镜像代数：clear()/外部删键推进它。读盘在途的旧快照据此作废，不得覆盖新状态。
+  var mirrorEpoch = 0;
   var writeTimer = null;
   var watchedArea = null;
 
@@ -185,11 +193,22 @@ var TranslationCache = (function () {
     var area = extensionStorage();
     if (!area) return Promise.resolve(null);
     cleanupLegacyDb();
+    var epoch = mirrorEpoch;
     mirrorLoading = area.get(storageKey).then(function (res) {
+      mirrorLoading = null;
+      // 读盘期间 clear()/外部删键已经换过状态：旧快照整体作废（其中的键不得复活）
+      if (epoch !== mirrorEpoch) return mirror;
       mirror = (res && res[storageKey]) || {};
+      mirrorLoaded = true;
       return mirror;
     }).catch(function () {
+      mirrorLoading = null;
+      if (epoch !== mirrorEpoch) return mirror;
+      // 读盘失败：持久层内容未知。保留空对象让内存层继续工作（未命中就重新请求），
+      // 但 mirrorLoaded 保持 false，写路径因此跳过整份回写，已存条目不会被冲掉；
+      // clear() 或外部改动广播会重新确定持久层内容，届时恢复回写。
       mirror = {};
+      mirrorLoaded = false;
       return mirror;
     });
     return mirrorLoading;
@@ -206,6 +225,8 @@ var TranslationCache = (function () {
   function scheduleWrite() {
     var area = extensionStorage();
     if (!area) return;
+    // 镜像不可信（读盘失败）时不得整份回写：payload 是整张表，写出去等于把持久层清空
+    if (!mirrorLoaded) return;
     if (writeTimer !== null) clearTimeout(writeTimer);
     writeTimer = setTimeout(function () {
       writeTimer = null;
@@ -229,7 +250,10 @@ var TranslationCache = (function () {
       // 自己的防抖回写也会触发 onChanged：内容与当前 mirror 一致时是回声，
       // 不能清 LRU（否则每写一条缓存就把整个内存层清空）
       if (next && mirror && JSON.stringify(next) === JSON.stringify(mirror)) return;
+      // 外部（别的标签页/设置页）改写了持久层：在途的读盘结果作废，不能再用旧快照盖回来
+      mirrorEpoch++;
       mirror = next && typeof next === 'object' ? next : {};
+      mirrorLoaded = true; // 广播带来的是持久层的真实内容，镜像由此可信
       map.clear();
       memoryOnlyKeys.clear();
     });
@@ -253,7 +277,10 @@ var TranslationCache = (function () {
   }
 
   function storageClear() {
+    // 持久层马上被我们整份写成空表：镜像内容由此确定，后续写入可以继续回写
+    mirrorEpoch++;
     mirror = {};
+    mirrorLoaded = true;
     var area = extensionStorage();
     if (!area) return;
     var payload = {};
