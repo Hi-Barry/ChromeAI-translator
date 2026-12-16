@@ -10,6 +10,8 @@
  */
 const { test } = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
 
 /** 在 require 之前把 TranslationCache 换成 fake：cache-context.js 在模块顶层引用它 */
 function withFakeCache(fake, fn) {
@@ -190,5 +192,57 @@ test('旧模型 ID 与后台一致地读时迁移（避免缓存键用旧 ID、�
     await ready();
     await ctx.withCache('hello', async () => '译文');
     assert.equal(writes[0].engine.model, 'deepseek-flash', '旧 ID 应迁移成后台实际请求的模型名');
+  });
+});
+
+// ==================== 执行期降级：按响应里的实际 mode 记账（#72 评审 P1） ====================
+
+test('偏好本地但执行期转远程：产物按响应 mode 记在 remote 名下，不记在 local 键下', async () => {
+  const { fake, writes } = createFakeCache();
+  await withFakeCache(fake, async (CacheContext) => {
+    const storage = fakeStorage(Object.assign({}, REMOTE_CONFIG, { translationMode: 'local' }));
+    const ctx = CacheContext.create();
+    ctx.bind(storage);
+    await ready();
+
+    // PDF/扩展页不可注入 → 后台执行期降级到远程，响应带回 mode:'remote'
+    const value = await ctx.withCache('pdf paragraph', async () => ({
+      value: '远程译文',
+      mode: 'remote'
+    }));
+    assert.equal(value, '远程译文', 'withCache 仍按原契约返回译文本体（不是包装对象）');
+    assert.deepStrictEqual(writes[0].engine, REMOTE_ENGINE,
+      '必须按响应里的实际引擎记账，而不是用户偏好推导出的 local');
+
+    // 读路径用同一维度：按实际模式查能命中；按偏好（local）不得读到远程产物
+    assert.equal(ctx.getCache('pdf paragraph', { mode: 'remote' }), '远程译文',
+      '读路径按实际生效模式查同一把键');
+    assert.equal(ctx.getCache('pdf paragraph'), undefined,
+      '按偏好推导的 local 维度不得把远程产物当本地译文复用');
+  });
+});
+
+test('setCache 同样接受显式实际模式：写进 remote 维度', async () => {
+  const { fake, writes } = createFakeCache();
+  await withFakeCache(fake, async (CacheContext) => {
+    const ctx = CacheContext.create();
+    ctx.bind(fakeStorage(Object.assign({}, REMOTE_CONFIG, { translationMode: 'local' })));
+    await ready();
+    ctx.setCache('renewed', '重译结果', { mode: 'remote' });
+    assert.deepStrictEqual(writes[0].engine, REMOTE_ENGINE);
+    assert.equal(ctx.getCache('renewed', { mode: 'remote' }), '重译结果');
+  });
+});
+
+test('引擎/预取模块用 config.js 的 TRANSLATION_MODE 常量，不写死模式字面量', () => {
+  const files = ['prefetch-policy.js', 'translation-cache.js', 'cache-context.js'];
+  files.forEach((file) => {
+    const src = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+    assert.match(src, /TRANSLATION_MODE/, `${file} 必须引用 config.js 的 TRANSLATION_MODE 常量`);
+    // 只看代码行（注释/文档里说明 'local'/'remote' 是允许的）
+    const code = src.split('\n').filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join('\n');
+    assert.doesNotMatch(code, /(?:mode|MODE)\s*(?:===|!==|==|!=)\s*'(?:local|remote)'/,
+      `${file} 不得用写死的模式字面量比较 mode`);
+    assert.doesNotMatch(code, /mode:\s*'(?:local|remote)'/, `${file} 不得写死 mode: 'local'/'remote'`);
   });
 });

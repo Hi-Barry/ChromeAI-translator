@@ -191,6 +191,16 @@ var fabMenuHideTimer = null;
 
   // ==================== 翻译通道 ====================
 
+  // 最近一次响应带回的**实际生效模式**：偏好本地但页面不可注入（PDF/扩展页）时后台会
+  // 执行期转远程，缓存必须按实际引擎记账；读写路径都用这一个维度（空串 = 未知，按配置推导）
+  var pageActualMode = '';
+
+  function recordResponseMode(mode) {
+    if (mode === TRANSLATION_MODE.LOCAL || mode === TRANSLATION_MODE.REMOTE) {
+      pageActualMode = mode;
+    }
+  }
+
   function translateSingle(text) {
     return chrome.runtime.sendMessage({
       action: 'translate',
@@ -199,7 +209,9 @@ var fabMenuHideTimer = null;
       if (!response || response.success === false) {
         throw new Error(response ? response.error : '翻译请求无响应');
       }
-      return response.translation;
+      recordResponseMode(response.mode);
+      // 模式随请求带回：缓存上下文按实际生效引擎记账（见 translateSingleBlock）
+      return { translation: response.translation, mode: response.mode || '' };
     });
   }
 
@@ -214,12 +226,15 @@ var fabMenuHideTimer = null;
       return await translateSingle(text);
     }
     var results = [];
+    var mode = '';
     for (var i = 0; i < chunks.length; i++) {
-      results.push(await translateSingle(chunks[i]));
+      var part = await translateSingle(chunks[i]);
+      results.push(part.translation);
+      if (part.mode) mode = part.mode;
     }
     // 用空格拼接译文：英→英/英→法等非中文目标语言需要保留句间分隔；
     // 中文目标语言下译文本身的标点已含句号，多余空格不影响阅读
-    return results.join(' ');
+    return { translation: results.join(' '), mode: mode };
   }
 
   // ==================== 单块翻译 ====================
@@ -268,8 +283,8 @@ var fabMenuHideTimer = null;
     if (blockEl.hasAttribute('data-ai-translated')) return;
 
     // #78 预取命中：结果已在内存缓存里 → 同步插入（不出「正在翻译」骨架、绝不重复请求）；
-    // 读取动作本身会把预取条目提升为正式缓存条目（落盘），<code> 占位符照常还原
-    var prefetched = blockCache.getCache(text);
+    // 点击是用户真实读取：读取动作会把预取条目提升为正式缓存条目（落盘），<code> 占位符照常还原
+    var prefetched = blockCache.getCache(text, { mode: pageActualMode || undefined });
     if (prefetched !== undefined) {
       insertTranslation(blockEl, CodeFragments.restore(prefetched, built.fragments));
       return;
@@ -283,13 +298,18 @@ var fabMenuHideTimer = null;
       // 查询顺序 LRU → IndexedDB → API → 回填，由缓存上下文模块单点实现。
       // 代际校验放在取数回调内：过期结果不进入缓存（缓存模块只在 fetchFn 成功时回填）
       var translation = await blockCache.withCache(text, function () {
-        return translateWithSplitting(text).then(function (value) {
-          if (!pageGeneration.isCurrent(token)) {
-            throw new Error('STALE_TRANSLATION');
-          }
-          return value;
-        });
-      });
+        // 用户真实请求也计入全页预算（整页 5 路 + 预取 2 路不得变成 7 路）；
+        // 与选区预取共用同一个限流器，用户请求优先占槽
+        return pickerPrefetchLimiter.run(function () {
+          return translateWithSplitting(text).then(function (value) {
+            if (!pageGeneration.isCurrent(token)) {
+              throw new Error('STALE_TRANSLATION');
+            }
+            // 带出实际生效模式：执行期降级时缓存不能记在偏好模式下
+            return { value: value.translation, mode: value.mode };
+          });
+        }, { user: true });
+      }, { mode: pageActualMode || undefined });
       if (!pageGeneration.isCurrent(token)) {
         blockEl.removeAttribute('data-ai-translated');
         return;
@@ -480,13 +500,13 @@ var fabMenuHideTimer = null;
    *        request(text) -> {promise, cancel}（长连接请求，cancel 会让后台中止 fetch）
    */
   function createPickerPrefetcher(deps) {
-    var max = typeof deps.max === 'number' && deps.max > 0
-      ? deps.max
-      : (typeof PICKER_PREFETCH_MAX === 'number' ? PICKER_PREFETCH_MAX : 3);
+    // 默认 3 与 PICKER_PREFETCH_MAX 同义；调用方显式传入常量，编排逻辑本身不依赖外部全局
+    // （单测按函数名截取源码后独立执行，不能引用 page-translate.js 的闭包变量）
+    var max = typeof deps.max === 'number' && deps.max > 0 ? deps.max : 3;
     var slots = [];    // 在途/排队中的预取句柄
     var taken = {};    // 已预取（或正在预取）的「页 + 文本」，避免重复外发
 
-    function token(pageKey, text) {
+    function dedupeKey(pageKey, text) {
       return String(pageKey) + '\u0000' + String(text);
     }
 
@@ -505,7 +525,8 @@ var fabMenuHideTimer = null;
           state.request = deps.request(candidate.text);
           return state.request.promise.then(function (response) {
             if (!response || !response.translation) throw new Error('翻译结果为空');
-            return response.translation;
+            // 带出实际生效模式：预取产物同样按实际引擎记账
+            return { value: response.translation, mode: response.mode || '' };
           });
         }, { key: candidate.text });
       }, { memoryOnly: true });
@@ -514,6 +535,7 @@ var fabMenuHideTimer = null;
       return {
         text: candidate.text,
         pageKey: pageKey,
+        promise: promise,
         adopted: false,
         cancel: function () {
           if (state.cancelled) return;
@@ -535,12 +557,23 @@ var fabMenuHideTimer = null;
       for (var i = 0; i < list.length && started < max; i++) {
         var candidate = list[i];
         if (!candidate || typeof candidate.text !== 'string' || !candidate.text) continue;
-        var id = token(pageKey, candidate.text);
+        var id = dedupeKey(pageKey, candidate.text);
         if (taken[id]) continue;
         if (!deps.decide(candidate.text, candidate.codeFragments).prefetch) continue;
-        taken[id] = true;
         started++;
-        slots.push(start(candidate, pageKey));
+        var handle = start(candidate, pageKey);
+        taken[id] = handle;
+        slots.push(handle);
+        // 只有成功才永久去重：取消/失败释放记录，用户再次进入模式仍可预取同一段
+        // （旧一轮的迟到结算不得删掉新一轮的记录 —— 凭据按句柄比对）。
+        // IIFE 固定本轮 id/handle：var 只有函数作用域，闭包会串到最后一轮。
+        (function (entryId, entryHandle) {
+          entryHandle.promise.then(function () {
+            // 成功：保留 taken，第二次读取才不会把未点击的结果提升落盘
+          }, function () {
+            if (taken[entryId] === entryHandle) delete taken[entryId];
+          });
+        })(id, handle);
       }
       return started;
     }
@@ -573,7 +606,7 @@ var fabMenuHideTimer = null;
       slots = [];
       handles.forEach(function (handle) {
         if (handle.adopted) return;
-        delete taken[token(handle.pageKey, handle.text)];
+        delete taken[dedupeKey(handle.pageKey, handle.text)];
         handle.cancel();
       });
     }
@@ -586,7 +619,7 @@ var fabMenuHideTimer = null;
           keep.push(handle);
           return;
         }
-        delete taken[token(handle.pageKey, handle.text)];
+        delete taken[dedupeKey(handle.pageKey, handle.text)];
         handle.cancel();
       });
       slots = keep;
@@ -607,7 +640,6 @@ var fabMenuHideTimer = null;
   var pickerPrefetchConfig = null;    // 进入模式时读到的配置快照（门控用）
   var pickerPrefetchPage = null;      // 当前预取的页（HTML 固定 'html'；PDF 为 'pdf:N'）
   var pickerCursor = null;            // 最近一次指针位置（视口坐标）
-  var pickerStreamClient = null;      // 预取专用长连接：只有它能给出真正能中止请求的句柄
   var pdfPageWatchEl = null;          // PDF 翻页监听的滚动容器
   var pdfPageWatchTimer = null;       // 翻页防抖
 
@@ -617,18 +649,26 @@ var fabMenuHideTimer = null;
   }, { capture: true, passive: true });
 
   /**
-   * 预取请求：走长连接（StreamChannel），不是一次性 sendMessage——
-   * 只有长连接的 request() 给出 { promise, cancel }，退出模式时后台能真正中止 fetch。
+   * 预取请求：复用 content.js 已经建好的长连接（window.__aiTranslatorStreamClient），
+   * 不是一次性 sendMessage，也不另开第二条端口——只有长连接的 request() 给出
+   * { promise, cancel }，退出模式/翻页时后台能真正中止 fetch；共享同一条连接还保证
+   * 预取与弹窗请求共用后台在途表与中止语义。
    */
   function pickerPrefetchRequest(text) {
-    if (!pickerStreamClient) {
-      pickerStreamClient = StreamChannel.createClient({
-        connect: function () {
-          return chrome.runtime.connect({ name: StreamChannel.PORT_NAME });
-        }
-      });
+    var client = window.__aiTranslatorStreamClient;
+    if (!client || typeof client.request !== 'function') {
+      // content.js 尚未就绪（加载顺序异常）：这次预取直接失败，绝不另建连接。
+      // 预取失败完全静默，用户点击仍走一次性通道，不影响翻译本身。
+      throw new Error('翻译长连接未就绪');
     }
-    return pickerStreamClient.request(text, {});
+    var handle = client.request(text, {});
+    return {
+      promise: handle.promise.then(function (response) {
+        if (response && response.mode) recordResponseMode(response.mode);
+        return response;
+      }),
+      cancel: handle.cancel
+    };
   }
 
   /** 预取编排器（依赖注入：缓存上下文、共享限流器、门控、长连接请求） */
@@ -637,6 +677,7 @@ var fabMenuHideTimer = null;
       pickerPrefetcher = createPickerPrefetcher({
         cache: blockCache,
         limiter: pickerPrefetchLimiter,
+        max: PICKER_PREFETCH_MAX,
         decide: function (text, codeFragments) {
           return decidePickerPrefetch(text, codeFragments, pickerPrefetchConfig);
         },
@@ -1395,18 +1436,21 @@ var fabMenuHideTimer = null;
 
     var token = pageGeneration.epoch();
     // #78 预取命中：内存缓存直接出浮层（连骨架都不建、绝不重复请求），
-    // 读取动作会把预取条目提升为正式缓存条目（落盘）
-    var translation = blockCache.getCache(para.text);
+    // 点击是用户真实读取：读取动作会把预取条目提升为正式缓存条目（落盘）
+    var translation = blockCache.getCache(para.text, { mode: pageActualMode || undefined });
     if (translation === undefined) {
       // 进行中骨架只给 picker 单段入口；整页批量（translatePdfVisiblePages）保持原行为
       var skeleton = options && options.pending ? createPdfPendingSkeleton(pageEl, para) : null;
       try {
         translation = await blockCache.withCache(para.text, function () {
-          return translateWithSplitting(para.text).then(function (value) {
-            if (!pageGeneration.isCurrent(token)) throw new Error('STALE_TRANSLATION');
-            return value;
-          });
-        });
+          // PDF 批量（并发 3）与 picker 单段同样计入全页预算
+          return pickerPrefetchLimiter.run(function () {
+            return translateWithSplitting(para.text).then(function (value) {
+              if (!pageGeneration.isCurrent(token)) throw new Error('STALE_TRANSLATION');
+              return { value: value.translation, mode: value.mode };
+            });
+          }, { user: true });
+        }, { mode: pageActualMode || undefined });
       } finally {
         // 成功/失败/过期都摘掉骨架；真实浮层随后一次性定位，绝不边流边重排
         if (skeleton) skeleton.remove();
@@ -2146,7 +2190,13 @@ var fabMenuHideTimer = null;
   // UI 主题切换：设置页改 uiTheme 后，已存在的 FAB/菜单/译文块即时换肤
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener(function (changes, area) {
-      if (area !== 'sync' || !changes.uiTheme) return;
+      if (area !== 'sync') return;
+      // 翻译模式/密钥/模型/端点变化：此前记录的实际生效模式可能已过期，交给下一次响应重新确定
+      if (changes.translationMode || changes.apiKey || changes.model ||
+          changes.customModel || changes.apiBaseUrl) {
+        pageActualMode = '';
+      }
+      if (!changes.uiTheme) return;
       uiTheme = normalizeTheme(changes.uiTheme.newValue);
       Toast.setTheme(uiTheme);
       syncThemeToExisting();

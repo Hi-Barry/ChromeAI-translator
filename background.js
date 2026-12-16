@@ -46,13 +46,10 @@ async function translateWithAPI(text, config, handlers) {
 
   // 密钥/模型校验与 URL/headers/请求体/思考参数拼装由组装模块负责（node --test 可测）
   const assembled = RemoteAssembly.buildTextRequest(config, text);
-  // 「流式输出」开关（默认开）是第三方代理的逃生门：关闭后请求体不带 stream:true，
+  // 「流式输出」开关（默认开）是第三方代理的逃生门：关闭后请求体带 stream:false，
   // 走普通 JSON 响应 + 一次性渲染（与改造前一致），且不产生任何增量出口。
-  const streamEnabled = config.streamOutput !== false;
-  if (!streamEnabled) {
-    assembled.body.stream = false;
-    assembled.needsStreaming = false;
-  }
+  // 决定权在组装层（buildTextRequest）一处，这里只消费结果，不覆写请求体。
+  const streamEnabled = assembled.needsStreaming;
 
   debugLog('[AI Translator] Request:', {
     url: assembled.url,

@@ -223,7 +223,7 @@ async function readStream(response, opts, state) {
         }
       };
       // 已累积的部分译文（中途失败时随错误带出，UI 保留半截不清屏）
-      var partial = function () {
+      var takePartial = function () {
         return streamState.parser ? streamState.parser.text() : '';
       };
 
@@ -267,7 +267,7 @@ async function readStream(response, opts, state) {
         return { content: data };
       } catch (error) {
         cleanup();
-        var gotPartial = partial();
+        var gotPartial = takePartial();
 
         // 外部中止优先判定：abort 也可能以 AbortError / TypeError 的形式冒出来
         if (externalSignal && externalSignal.aborted) {

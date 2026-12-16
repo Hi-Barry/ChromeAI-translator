@@ -141,6 +141,16 @@ test('content.js：用户真实请求走限流器优先通道（预取让路）'
   assert.match(body, /user:\s*true/, '用户请求必须标记为高优先级');
 });
 
+test('page-translate.js：批量翻译同样接入全页限流器（用户请求也计入同一预算）', () => {
+  const src = read('page-translate.js');
+  ['translateSingleBlock', 'translatePdfParagraph'].forEach((name) => {
+    const body = extractBody(src, name);
+    assert.match(body, /pickerPrefetchLimiter\.run\(/,
+      `${name} 的请求必须经全页共享限流器记账（否则批量 5 路 + 预取 2 路 = 7 路）`);
+    assert.match(body, /user:\s*true/, `${name} 是用户真实请求，必须走优先通道`);
+  });
+});
+
 test('content.js：关闭弹窗只中止弹窗自己的请求，不得连带杀掉预取', () => {
   const content = read('content.js');
   const closeBody = extractBody(content, 'closeExistingPopup');

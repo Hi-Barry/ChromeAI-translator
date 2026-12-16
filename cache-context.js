@@ -4,10 +4,13 @@
  * interface: CacheContext.create() → { bind, getCache, setCache, withCache }
  *   - bind(storageArea)：读取初始配置并订阅 onChanged（chrome.storage 的区域对象：
  *     sync/local，有 get 方法与 onChanged；浏览器传 chrome.storage.sync，测试注入 fake）
- *   - getCache(text)：内存 LRU 快查（键由 TranslationCache.cacheKey 单点构造）
- *   - setCache(text, value, options)：写入 LRU + 持久层；options.memoryOnly = 预取产物只进内存
+ *   - getCache(text[, options])：内存 LRU 快查（键由 TranslationCache.cacheKey 单点构造）；
+ *     options.mode = 本次操作的实际生效模式（缺省按配置推导）
+ *   - setCache(text, value, options)：写入 LRU + 持久层；options.memoryOnly = 预取产物只进内存；
+ *     options.mode = 响应里返回的实际生效模式（执行期降级时不能记在偏好模式下）
  *   - withCache(text, fetchFn, options)：LRU → 持久层 → fetchFn → 回填，查询顺序单点实现；
  *     同键并发共享在途 Promise；options.memoryOnly = 结果只进内存，被真实请求命中共用后提升落盘
+ *     fetchFn 可 resolve 为 { value, mode }：mode 是本次请求实际生效的引擎，回填按它记账
  *
  * 设计说明（#73「缓存键换代与在途去重」）：
  *  缓存键按**实际生效引擎**记账，不再记用户偏好模式：
@@ -16,11 +19,10 @@
  *     这样本地降级产物记在 local 名下，配好 Key 后换成远程键，自然不会互相命中。
  *   - 远程引擎标识 = 模型（custom 时取 customModel，旧 ID 与后台 loadConfig 一样先迁移）
  *     + 端点摘要；换模型/换端点后旧译文不得命中（#72 用户故事 18）。
- *   - 取舍：后台还有一处执行期二次降级——用户偏好本地、但页面不可注入且配了 Key 时改走远程。
- *     要按响应模式记账，调用方必须把 response.mode 传回缓存上下文，而调用方（content.js）
- *     属于别的票；本票选择「读路径也按生效模式解析」这一侧，代价是该极端场景下的远程产物
- *     会记在 local 键下（只是归属不精确，绝不会被当成远程译文复用），收益是读/写永远同源、
- *     不产生永不可命中的条目。
+ *   - 执行期二次降级——用户偏好本地、但页面不可注入且配了 Key 时后台改走远程——产物必须
+ *     记在 **remote** 名下：调用方把响应里的实际 mode 显式传进来（withCache 的 { value, mode }
+ *     或 setCache 的 options.mode），读路径用同一维度（options.mode），PDF 等不可注入场景
+ *     因此不会把远程产物当成 local 译文复用。
  *
  * 双模式加载：浏览器 top-level var 全局，node require（module.exports）。
  * 无 top-level chrome/DOM 依赖（chrome.storage 由调用方经 bind 注入）。
@@ -110,15 +112,21 @@ var CacheContext = (function () {
      * 实际生效模式：远程但没配 Key 时后台实际跑本地，缓存也必须记在本地名下。
      * 规则单点来自 config.js 的 getEffectiveMode（与 background 完全同源）。
      */
-    function effectiveMode() {
-      var mod = configModule();
-      var resolve = mod && mod.getEffectiveMode;
-      if (typeof resolve === 'function') {
-        return resolve({ translationMode: config.translationMode, apiKey: config.apiKey });
-      }
-      // config.js 尚未加载时的兜底：与 getEffectiveMode 同一规则（仅此一处降级）
-      if (config.translationMode === 'local') return 'local';
-      return config.apiKey && String(config.apiKey).trim() ? 'remote' : 'local';
+  function modeConstants() {
+    var mod = configModule();
+    return (mod && mod.TRANSLATION_MODE) || { LOCAL: 'local', REMOTE: 'remote' };
+  }
+
+  function effectiveMode() {
+    var mod = configModule();
+    var resolve = mod && mod.getEffectiveMode;
+    if (typeof resolve === 'function') {
+      return resolve({ translationMode: config.translationMode, apiKey: config.apiKey });
+    }
+    // config.js 尚未加载时的兜底：与 getEffectiveMode 同一规则（仅此一处降级）
+    var MODE = modeConstants();
+    if (config.translationMode === MODE.LOCAL) return MODE.LOCAL;
+    return config.apiKey && String(config.apiKey).trim() ? MODE.REMOTE : MODE.LOCAL;
     }
 
     /**
@@ -142,104 +150,133 @@ var CacheContext = (function () {
      * @returns {{mode: string, model?: string, endpoint?: string}}
      */
     function currentEngine() {
-      if (effectiveMode() === 'local') return { mode: 'local' };
+      var MODE = modeConstants();
+      if (effectiveMode() === MODE.LOCAL) return { mode: MODE.LOCAL };
       var remote = remoteModel();
-      return { mode: 'remote', model: remote.model, endpoint: remote.endpoint };
+      return { mode: MODE.REMOTE, model: remote.model, endpoint: remote.endpoint };
+    }
+
+    /**
+     * 指定模式的引擎描述；mode 缺省/未知时按配置推导。
+     * 显式模式用于「响应里带回的实际生效引擎」——偏好本地但执行期转远程时必须记 remote。
+     */
+    function engineForMode(mode) {
+      var MODE = modeConstants();
+      if (mode === MODE.LOCAL) return { mode: MODE.LOCAL };
+      if (mode === MODE.REMOTE) {
+        var remote = remoteModel();
+        return { mode: MODE.REMOTE, model: remote.model, endpoint: remote.endpoint };
+      }
+      return currentEngine();
     }
 
     /** 一次缓存操作内固定的维度快照：避免中途配置变化导致读/写用不同键 */
-    function snapshot() {
-      return { targetLanguage: config.targetLanguage, engine: currentEngine() };
+    function snapshot(mode) {
+      return { targetLanguage: config.targetLanguage, engine: engineForMode(mode) };
     }
 
-    function getCache(text) {
+    function getCache(text, options) {
       // 维度还没就绪：宁可不命中，也不能拿别的模型/别种引擎的旧译文充数
       if (bindPending) return undefined;
-      var dims = snapshot();
+      var dims = snapshot(options && options.mode);
       return TranslationCache.get(text, dims.targetLanguage, dims.engine);
     }
 
     /**
-     * @param {Object} [options] { memoryOnly: true } —— 预取产物只进内存、不落盘
+     * @param {Object} [options] { memoryOnly: true, mode: 'local'|'remote' }
+     *        memoryOnly = 预取产物只进内存、不落盘；mode = 响应里的实际生效模式
      */
     function setCache(text, value, options) {
       if (value == null || value === '') return;
       // bind 未就绪时不写入：否则会拿默认维度产出永远无法命中的无效条目
       if (bindPending) return;
-      var dims = snapshot();
+      var dims = snapshot(options && options.mode);
       TranslationCache.set(text, dims.targetLanguage, dims.engine, value, options);
     }
 
+    /**
+     * fetchFn 的返回值可以是 { value, mode }：mode 是本次请求实际生效的引擎。
+     * 其余形状（字符串）保持原契约，按调用方给的维度记账。
+     */
+    function unwrapResult(result) {
+      if (result && typeof result === 'object' &&
+          typeof result.value === 'string' && typeof result.mode === 'string') {
+        return result;
+      }
+      return { value: result, mode: '' };
+    }
+
     /** LRU → 持久层 → fetchFn → 回填：查询顺序单点实现（一次调用固定维度） */
-    async function fill(text, dims, fetchFn, memoryOnly) {
+    async function fill(text, dims, fetchFn, shouldPersist) {
       var persisted = await TranslationCache.getPersisted(text, dims.targetLanguage, dims.engine);
       if (persisted !== undefined) {
         TranslationCache.set(text, dims.targetLanguage, dims.engine, persisted);
         return persisted;
       }
 
-      var result = await fetchFn();
-      if (result != null && result !== '') {
-        TranslationCache.set(text, dims.targetLanguage, dims.engine, result,
-          memoryOnly ? { memoryOnly: true } : undefined);
+      var payload = unwrapResult(await fetchFn());
+      if (payload.value != null && payload.value !== '') {
+        // 响应带回实际模式：按它记账（执行期降级时不能记在偏好模式名下）
+        var writeDims = payload.mode
+          ? { targetLanguage: dims.targetLanguage, engine: engineForMode(payload.mode) }
+          : dims;
+        TranslationCache.set(text, writeDims.targetLanguage, writeDims.engine, payload.value,
+          shouldPersist() ? undefined : { memoryOnly: true });
       }
-      return result;
+      return payload.value;
     }
 
     /**
      * 缓存感知取数。同键并发共享同一个在途 Promise（成功/失败都移除，
      * 否则失败过的键会永久挂住、预取与真实点击会各发一次请求）。
      *
-     * @param {Object} [options] { memoryOnly: true } —— 本次结果只进内存（预取）。
-     *        若真实请求此时加入同一条在途 Promise，结果会被提升为正式条目落盘。
+     * @param {Object} [options] { memoryOnly: true, mode: 'local'|'remote' } ——
+     *        memoryOnly：本次结果只进内存（预取）；若真实请求此时加入同一条在途 Promise，
+     *        结果会被提升为正式条目落盘。mode：已知道的实际生效模式（读/写同维度）。
      */
     function withCache(text, fetchFn, options) {
       var memoryOnly = !!(options && options.memoryOnly);
       if (bindPending) {
         // 维度未就绪：不读缓存（可能拿到别的模型/引擎的旧译文），但取到结果后照常回填——
         // 慢一点的 storage 读取不该让这次翻译永远不进缓存（冷启动窗口）
-        return Promise.resolve().then(fetchFn).then(function (value) {
-          setCache(text, value, options);
-          return value;
+        return Promise.resolve().then(fetchFn).then(function (result) {
+          var payload = unwrapResult(result);
+          var writeOptions = { memoryOnly: memoryOnly };
+          if (payload.mode) writeOptions.mode = payload.mode;
+          else if (options && options.mode) writeOptions.mode = options.mode;
+          setCache(text, payload.value, writeOptions);
+          return payload.value;
         });
       }
 
       // 一次调用固定维度：查/回填与去重都基于同一把键
-      var dims = snapshot();
+      var dims = snapshot(options && options.mode);
       var key = TranslationCache.cacheKey(text, dims.targetLanguage, dims.engine);
 
-      var hit = TranslationCache.get(text, dims.targetLanguage, dims.engine);
+      // 预取读不提升落盘：只有用户真实读取（memoryOnly=false）才允许把预取产物转为正式条目
+      var hit = TranslationCache.get(text, dims.targetLanguage, dims.engine, { promote: !memoryOnly });
       if (hit !== undefined) return Promise.resolve(hit);
 
       var pending = inFlight.get(key);
       if (pending) {
-        // 用户真实请求加入了预取的在途 Promise：结果一可用就提升为正式条目
-        if (!memoryOnly && memoryOnlyInFlight.has(key)) promote(pending, text, dims);
-        return pending;
+        // 用户真实请求加入了预取的在途 Promise：结果一可用就提升为正式条目（fill 内判定）
+        if (!memoryOnly) pending.persist = true;
+        return pending.promise;
       }
 
       // 同步登记在途 Promise：调用方连续两次同步发起时必须看到同一条
-      var task = fill(text, dims, fetchFn, memoryOnly);
-      if (memoryOnly) memoryOnlyInFlight.add(key);
+      var entry = { persist: !memoryOnly, promise: null };
+      var task = fill(text, dims, fetchFn, function () { return entry.persist; });
       var tracked = task.then(function (value) {
         inFlight.delete(key);
-        memoryOnlyInFlight.delete(key);
         return value;
       }, function (err) {
         inFlight.delete(key);
-        memoryOnlyInFlight.delete(key);
         throw err;
       });
-      inFlight.set(key, tracked);
+      entry.promise = tracked;
+      inFlight.set(key, entry);
       return tracked;
-    }
-
-    /** 把在途结果落盘为正式条目（失败静默：错误由各调用方自己处理） */
-    function promote(promise, text, dims) {
-      promise.then(function (value) {
-        if (value == null || value === '') return;
-        TranslationCache.set(text, dims.targetLanguage, dims.engine, value);
-      }).catch(function () { /* 取数失败不在这里提示 */ });
     }
 
     return {

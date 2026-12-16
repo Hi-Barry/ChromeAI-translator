@@ -155,3 +155,28 @@ test('预取与真实点击共享在途请求：只发一次请求，点击后�
     assert.equal(refetched, 0, '提升后新上下文直接命中');
   });
 });
+
+// ==================== 预取之间的重复读不落盘（#72 评审 P1） ====================
+
+test('再次进入选段模式重取同一批块：预取之间的重复读不得把未点击结果落盘', async () => {
+  await withFakeStorage(async ({ store, loadSession }) => {
+    const target = 'Prefetch the same block twice.';
+    const session = await loadSession();
+    await session.withCache(target, async () => '预取译文', { memoryOnly: true });
+    await wait(700);
+    assert.deepStrictEqual(store.translation_cache_v1 || {}, {}, '预取阶段不落盘');
+
+    // 退出后再次进入选段模式：同一块再预取一次，命中内存里的预取产物
+    const again = await session.withCache(target, async () => '不应被调用', { memoryOnly: true });
+    assert.equal(again, '预取译文', '同上下文里预取结果仍可命中（不重复请求）');
+    await wait(700);
+    assert.deepStrictEqual(store.translation_cache_v1 || {},
+      {}, '预取之间的重复读不得提升落盘（用户还没点击）');
+
+    // 用户真的点击（非 memoryOnly 读命中）时才允许提升
+    assert.equal(session.getCache(target), '预取译文');
+    await wait(700);
+    assert.ok(Object.keys(store.translation_cache_v1 || {}).length > 0,
+      '用户真实读取命中后必须提升为正式条目');
+  });
+});

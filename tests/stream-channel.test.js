@@ -6,9 +6,26 @@
  */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { StreamChannel } = require('../stream-channel.js');
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+test('模块头注释与实现一致：cancel 时点齐全，写清「断开时发不出 cancel」', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'stream-channel.js'), 'utf8');
+  assert.ok(!src.includes('只在三个时点'), 'cancel 时点早已不止三个，注释不得留在旧版本');
+  ['弹窗关闭', '重新翻译/清除', '选段模式退出', 'PDF 翻页'].forEach((point) => {
+    assert.ok(src.includes(point), `cancel 时点缺少「${point}」`);
+  });
+  assert.match(src, /断开时客户端\*\*发不出\*\* cancel|发不出\*\* cancel/,
+    '必须写清断开后客户端发不出 cancel（由服务端 onDisconnect 统一中止）');
+  assert.match(src, /onDisconnect/, '必须指出断线清理发生在服务端 onDisconnect');
+  // 客户端方法都保留了，且头注释写清了各自用途（translate/cancelAll/dispose 生产调用方少）
+  assert.match(src, /translate → Promise/, 'translate 的用途必须写清');
+  assert.match(src, /cancelAll →/, 'cancelAll 的用途与限制必须写清');
+  assert.match(src, /dispose\s*→/, 'dispose 的用途必须写清');
+});
 
 /** 与 chrome.runtime.Port 同形状的假端口：可驱动收消息/断开，记录发出的消息 */
 function fakePort(name) {

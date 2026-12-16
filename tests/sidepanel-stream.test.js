@@ -94,7 +94,8 @@ function createLocalStorage() {
 
 // ==================== 加载侧边栏脚本 ====================
 
-function loadSidePanel() {
+function loadSidePanel(options) {
+  const config = (options && options.config) || {};
   const doc = createDocument();
   const localStorage = createLocalStorage();
 
@@ -125,7 +126,7 @@ function loadSidePanel() {
       openOptionsPage() {},
     },
     storage: {
-      sync: { get: async () => ({}) },
+      sync: { get: async (defaults) => Object.assign({}, defaults, config) },
       local: { get: async () => ({}) },
       onChanged: { addListener() {} },
     },
@@ -319,6 +320,53 @@ test('长连接不可用：降级到一次性消息通道，结果照常落地',
   assert.strictEqual(chrome.__sent.length, 1, '必须降级到一次消息通道重发一次');
   assert.strictEqual(chrome.__sent[0].action, 'translate');
   assert.strictEqual(chrome.__sent[0].text, 'hello');
+  assert.strictEqual(sandbox.dom.resultText.textContent, '一次性结果');
+});
+
+test('已渲染增量后传输层断开：绝不降级重发，保留半截并提示错误', async () => {
+  const { sandbox, chrome, port } = loadSidePanel();
+  chrome.__reply = { success: true, translation: '一次性结果', mode: 'remote' };
+  const req = await start(sandbox, port, 'hello');
+  port.emit({ type: 'delta', requestId: req.requestId, delta: '半' });
+  await sleep(80);
+  assert.strictEqual(sandbox.dom.resultText.textContent, '半');
+
+  // 传输层断开：客户端以 transport 错误结算在途请求
+  port._disconnect();
+  await sleep(30);
+
+  assert.strictEqual(chrome.__sent.length, 0,
+    '已经出现过增量还重发，会在结果区出现重复文本并白烧配额');
+  assert.strictEqual(sandbox.dom.error.hidden, false, '必须提示错误');
+  assert.strictEqual(sandbox.dom.resultText.textContent, '半', '已渲染的半截必须留在原处');
+  assert.strictEqual(sandbox.dom.resultArea.hidden, false, '半截可见时结果区不得隐藏');
+});
+
+test('错误携带 partial：即使增量还没写进结果区也保留半截', async () => {
+  const { sandbox, chrome, port } = loadSidePanel();
+  const req = await start(sandbox, port, 'hello');
+  // 增量还在 50ms 合并窗口里，错误先到：服务端带回的半截是当前最完整的内容
+  port.emit({ type: 'error', requestId: req.requestId, error: '网络中断，请重试', partial: '半截译文' });
+  await sleep(20);
+
+  assert.strictEqual(sandbox.dom.error.hidden, false);
+  assert.strictEqual(sandbox.dom.resultArea.hidden, false, '有 partial 时不得清屏');
+  assert.strictEqual(sandbox.dom.resultText.textContent, '半截译文',
+    'error.partial 必须透传进半截保留逻辑');
+  assert.strictEqual(chrome.__sent.length, 0, '后台返回的翻译错误不得降级重发');
+});
+
+test('关闭「流式输出」：侧边栏不得建长连接请求，直接走一次性通道', async () => {
+  const { sandbox, chrome, port } = loadSidePanel({ config: { streamOutput: false } });
+  await sleep(0); // 等配置读取落地
+  chrome.__reply = { success: true, translation: '一次性结果', mode: 'remote' };
+
+  sandbox.runTranslation('hello');
+  await sleep(30);
+
+  assert.strictEqual(port.posted.length, 0, '关闭流式输出后不得再走长连接');
+  assert.strictEqual(chrome.__sent.length, 1, '必须走一次性消息通道');
+  assert.strictEqual(chrome.__sent[0].action, 'translate');
   assert.strictEqual(sandbox.dom.resultText.textContent, '一次性结果');
 });
 

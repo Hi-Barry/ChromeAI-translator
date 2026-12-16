@@ -181,6 +181,36 @@ test('默认配置的 deepseek-flash 被识别为思考模型（否则会走 30s
   assert.equal(r.needsStreaming, true);
 });
 
+// ==================== 「流式输出」开关：决定权收在组装层一处 ====================
+
+test('流式输出关闭：请求体显式 stream:false，且 needsStreaming 同步为 false', () => {
+  const r = RemoteAssembly.buildTextRequest(
+    Object.assign({}, baseConfig, { streamOutput: false }),
+    'Hello'
+  );
+  assert.equal(r.body.stream, false, '关闭时必须把 stream 置为 false（网关据此回普通 JSON）');
+  assert.equal(r.needsStreaming, false, '非流式请求不得再按 SSE 读取');
+});
+
+test('流式输出默认开启：配置缺 streamOutput 时仍按流式组装', () => {
+  const r = RemoteAssembly.buildTextRequest(baseConfig, 'Hello');
+  assert.equal(r.body.stream, true);
+  assert.equal(r.needsStreaming, true);
+});
+
+test('流式输出开启（显式 true）：思考模型照常流式', () => {
+  const r = RemoteAssembly.buildTextRequest(
+    Object.assign({}, baseConfig, {
+      model: 'deepseek-v4-pro',
+      apiBaseUrl: 'https://api.deepseek.com/v1',
+      streamOutput: true
+    }),
+    'Hello'
+  );
+  assert.equal(r.body.stream, true);
+  assert.equal(r.needsStreaming, true);
+});
+
 // ==================== 关闭思考：按供应商分支（字段写错 = 白等超时） ====================
 
 function thinkingBodyFor(model, apiBaseUrl, disableThinking) {

@@ -312,6 +312,19 @@ test('编排：预取失败完全静默（不抛出、不产生未处理拒绝�
   assert.deepStrictEqual(requests.calls.map((r) => r.text), ['boom', 'next']);
 });
 
+test('编排：预取失败后同一段文本仍可再次预取（失败不得永久记成「取过」）', async () => {
+  const { prefetcher, requests, limiter } = makePrefetcher();
+  prefetcher.prefetch([candidate('flaky')], 'html');
+  await limiter.flush();
+  requests.calls[0].reject(new Error('mock failure'));
+  await flush();
+
+  assert.strictEqual(prefetcher.prefetch([candidate('flaky')], 'html'), 1,
+    '失败后再次进入选段模式必须能重新预取同一段文本');
+  await limiter.flush();
+  assert.strictEqual(requests.calls.filter((r) => r.text === 'flaky').length, 2);
+});
+
 test('编排：退出模式取消在途预取（真正中止，而不是放着跑完）', async () => {
   const { prefetcher, requests, limiter } = makePrefetcher();
   prefetcher.prefetch([candidate('inflight')], 'html');
@@ -378,12 +391,25 @@ test('接线：点击先接管预取再翻译（否则退出模式会把点击�
     'PDF 段落路径同样要先接管');
 });
 
-test('接线：预取复用全页共享限流器 + 长连接请求（只有长连接能在后台真正中止 fetch）', () => {
+test('接线：预取复用全页共享限流器 + content.js 建好的那一条长连接', () => {
   const src = read('page-translate.js');
   assert.match(src, /PrefetchPolicy\.getSharedLimiter\(\)/, '必须复用 #77 的全页共享限流器');
   assert.doesNotMatch(src, /PrefetchPolicy\.createLimiter\(/, '不得自建并发池（会把 2 路预算变成 4 路）');
-  assert.match(src, /StreamChannel\.createClient\(/, '预取必须走长连接（带 cancel 能力）');
-  assert.match(src, /StreamChannel\.PORT_NAME/, '长连接必须用统一端口名');
+  assert.match(src, /window\.__aiTranslatorStreamClient/, '预取必须复用 content.js 暴露的长连接客户端');
+  assert.doesNotMatch(src, /StreamChannel\.createClient\(/,
+    '不得另开第二条长连接（会绕过共享在途表/取消语义，也没有必要开两条端口）');
+
+  // 加载顺序保证 content.js 先建好客户端；PDF viewer 直接加载脚本同样成立
+  const content = read('content.js');
+  assert.match(content, /window\.__aiTranslatorStreamClient\s*=\s*streamClient/,
+    'content.js 必须把共享客户端暴露到这个全局');
+  assert.match(content, /StreamChannel\.createClient\(/, '客户端由 content.js 负责创建');
+  const manifestJs = JSON.parse(read('manifest.json')).content_scripts.flatMap((entry) => entry.js);
+  assert.ok(manifestJs.indexOf('content.js') < manifestJs.indexOf('page-translate.js'),
+    'manifest 中 content.js 必须先于 page-translate.js');
+  const html = read('pdf-viewer.html');
+  assert.ok(html.indexOf('src="content.js"') < html.indexOf('src="page-translate.js"'),
+    'pdf-viewer.html 中 content.js 必须先于 page-translate.js');
 });
 
 test('接线：HTML 候选复用 collectLeafTextBlocks + buildTranslatableText（与点击同一把缓存键）', () => {
@@ -408,7 +434,7 @@ test('接线：PDF 只取当前页，翻页放弃旧页并按同一规则取新�
 
 test('点击命中：单块与 PDF 段落都有内存缓存快速路径（不出「正在翻译」、不重复请求）', () => {
   const leaf = extractFunction('translateSingleBlock');
-  assert.match(leaf, /blockCache\.getCache\(text\)/, '块翻译必须先查内存缓存并直接插入');
+  assert.match(leaf, /blockCache\.getCache\(text/, '块翻译必须先查内存缓存并直接插入');
   const pdf = extractFunction('translatePdfParagraph');
-  assert.match(pdf, /blockCache\.getCache\(para\.text\)/, 'PDF 段落同样先查内存缓存');
+  assert.match(pdf, /blockCache\.getCache\(para\.text/, 'PDF 段落同样先查内存缓存');
 });

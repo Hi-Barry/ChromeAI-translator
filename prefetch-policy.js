@@ -11,39 +11,61 @@
  *   2. 门控 decide({ enabled, mode, text, codeFragments })：开关 + **实际生效模式**
  *      （不是用户偏好模式：远程无 Key 时后台实际跑本地）+ 门槛，三者同时成立才预取。
  *      返回 { prefetch, reason }：reason 可进调试日志，且永远不含用户文本。
- *   3. 限流 createLimiter(max)：预取并发上限（默认 2 路），用户真实请求永远优先——
- *      用户请求不等预取槽位（run(fn, { user: true }) 立即开跑），且在其执行期间
- *      排队中的预取不发车。run(fn, { key }) 的任务可用 bump(key) 提到队首（点击优先）。
+ *   3. 限流 createLimiter(max?, prefetchMax?)：**全页总并发预算**（默认 6 路），用户真实请求
+ *      也计入同一预算（整页批量 5 路 + 预取 2 路 = 7 路的老问题）；预取最多占 2 路
+ *      （prefetchMax），且用户请求在跑或排队时预取不发车（用户优先）。
+ *      run(fn, { user: true }) 排队等待空槽（优先于预取）；run(fn, { key }) 的预取
+ *      任务可用 bump(key) 提到队首（点击优先）。
  *
  * interface:
  *   PrefetchPolicy.MAX_CHARS            = 100
- *   PrefetchPolicy.MAX_CONCURRENCY      = 2
+ *   PrefetchPolicy.MAX_CONCURRENCY      = 6   全页总并发（用户请求 + 预取）
+ *   PrefetchPolicy.MAX_PREFETCH         = 2   其中预取最多占几路
  *   PrefetchPolicy.shouldPrefetch(text, options?) -> boolean
  *       options.codeFragments: string[]  `[[cN]]` 按 codeFragments[N] 的实际长度计入；
  *                                        缺该索引时按占位符自身长度计（不抛错）
  *       options.maxChars: number         覆盖默认门槛（测试/#78 复用）
  *   PrefetchPolicy.decide({ enabled, mode, text, codeFragments?, maxChars? })
  *       -> { prefetch: boolean, reason: 'ok'|'disabled'|'mode'|'empty'|'too-long' }
- *   PrefetchPolicy.createLimiter(max?) -> {
- *       run(fn, options?) -> Promise   options.user = 用户真实请求（不排队、让预取让路）
+ *   PrefetchPolicy.createLimiter(max?, prefetchMax?) -> {
+ *       run(fn, options?) -> Promise   options.user = 用户真实请求（计入总预算、优先占槽）
  *                                      options.key  = 队列键（bump 用）
  *       bump(key) -> boolean           把该键的排队任务移到队首（已在队首/不存在时 false/true）
- *       inflight() -> number           正在执行的**预取**数（恒 ≤ max）
- *       pending() -> number            排队等待中的预取数
+ *       inflight() -> number           正在执行的**预取**数（恒 ≤ prefetchMax）
+ *       active() -> number             正在执行的全部请求数（恒 ≤ max）
+ *       pending() -> number            排队等待中的请求数（用户 + 预取）
  *   }
  *   PrefetchPolicy.getSharedLimiter() -> limiter
- *       全页共享的预取限流器（同一隔离世界内选区预取与区块/PDF 预取共用 2 路预算；
- *       各自的预取不单独开预算，否则总预取并发会翻倍）
+ *       全页共享的请求预算（同一隔离世界内选区预取、选段模式/PDF 预取与批量翻译
+ *       共用 6 路总预算、预取最多 2 路；各自的预取不单独开预算，否则总并发会翻倍）
+ *   PrefetchPolicy.createPrefetchGuard() -> {
+ *       begin(key) -> token|null   开始一次预取尝试；同一键已在途/已成功时返回 null
+ *       succeed(key, token)        标记本次尝试成功（此后永久去重）
+ *       fail(key, token)           取消/失败：释放本次尝试，允许再次预取
+ *       isRunning(key) / isDone(key)
+ *   }
+ *       只放行「取消/失败后重试」，不把失败也记成「取过」；旧尝试的迟到结算
+ *       不会清掉新一轮的在途状态（凭据不匹配即忽略）。
  *
  * 双模式加载：浏览器 top-level var 全局，node require（module.exports）。
  * 无 top-level chrome/DOM 依赖，纯逻辑。
  */
 
 var PrefetchPolicy = (function () {
+  // 模式常量单点来自 config.js（浏览器 window.TRANSLATION_MODE / node require）
+  var configModule;
+  if (typeof module !== 'undefined' && module.exports) {
+    configModule = require('./config.js');
+  } else {
+    configModule = globalThis;
+  }
+  var TRANSLATION_MODE = configModule.TRANSLATION_MODE || { LOCAL: 'local', REMOTE: 'remote' };
   // 原文去首尾空白后按码点计数的上限（spec #72 决策 14）
   var MAX_CHARS = 100;
-  // 预取并发上限：预取最多占两路，用户真实请求优先（spec #72 决策 19）
-  var MAX_CONCURRENCY = 2;
+  // 全页请求预算：总并发 6 路（用户请求也计入，整页 5 路 + 预取 2 路 = 7 路是缺陷），
+  // 其中预取最多占 2 路（spec #72 决策 19）
+  var MAX_CONCURRENCY = 6;
+  var MAX_PREFETCH = 2;
   // 与 code-fragments.js 同一占位符格式 `[[c0]]`（这里不依赖该模块，避免循环引用）
   var PLACEHOLDER_RE = /\[\[c(\d+)\]\]/g;
 
@@ -100,87 +122,104 @@ var PrefetchPolicy = (function () {
     var opts = options || {};
     if (!opts.enabled) return { prefetch: false, reason: 'disabled' };
     // 只认「实际生效模式」：远程无 Key 时后台实际跑本地，预取在本地是负收益
-    if (opts.mode !== 'remote') return { prefetch: false, reason: 'mode' };
+    if (opts.mode !== TRANSLATION_MODE.REMOTE) return { prefetch: false, reason: 'mode' };
     if (typeof opts.text !== 'string' || !opts.text.trim()) return { prefetch: false, reason: 'empty' };
     if (!shouldPrefetch(opts.text, opts)) return { prefetch: false, reason: 'too-long' };
     return { prefetch: true, reason: 'ok' };
   }
 
   /**
-   * 预取限流器：预取并发上限 + 用户请求优先
-   * @param {number} [max] 预取并发上限（非法值回落到 MAX_CONCURRENCY）
+   * 请求限流器：全页总并发预算 + 预取子预算 + 用户请求优先。
+   *
+   * 用户真实请求同样要占槽（否则 5 路批量 + 2 路预取 = 7 路）；同一条队列上的用户
+   * 请求先发车，用户请求在跑或排队时预取一律不发新的（在途的预取不打断）。
+   *
+   * @param {number} [max] 全页总并发（非法值回落到 MAX_CONCURRENCY）
+   * @param {number} [prefetchMax] 预取并发（非法值回落到 MAX_PREFETCH，且不超过 max）
    */
-  function createLimiter(max) {
+  function createLimiter(max, prefetchMax) {
     var limit = typeof max === 'number' && max >= 1 ? Math.floor(max) : MAX_CONCURRENCY;
-    var active = 0;      // 正在执行的预取数
-    var users = 0;       // 正在执行的用户真实请求数（>0 时排队预取不发车）
-    var queue = [];      // { key, fn, resolve, reject }
+    var prefetchLimit = typeof prefetchMax === 'number' && prefetchMax >= 1
+      ? Math.floor(prefetchMax)
+      : MAX_PREFETCH;
+    if (prefetchLimit > limit) prefetchLimit = limit;
+    var active = 0;           // 正在执行的全部请求（用户 + 预取）
+    var activePrefetch = 0;   // 其中预取的数量
+    var activeUsers = 0;      // 其中用户真实请求的数量
+    var userQueue = [];       // 待发车的用户请求（优先）
+    var prefetchQueue = [];   // 待发车的预取（{ key, fn, resolve, reject }）
 
-    function startPrefetch(entry) {
+    function finish(isPrefetch) {
+      active--;
+      if (isPrefetch) activePrefetch--;
+      else activeUsers--;
+      pump();
+    }
+
+    function start(entry, isPrefetch) {
       active++;
+      if (isPrefetch) activePrefetch++;
+      else activeUsers++;
       Promise.resolve()
         .then(function () { return entry.fn(); })
         .then(function (value) {
-          active--;
+          finish(isPrefetch);
           entry.resolve(value);
-          pump();
         }, function (error) {
-          active--;
+          finish(isPrefetch);
           entry.reject(error);
-          pump();
         });
     }
 
-    /** 发车：用户请求在跑时预取一律让路（在途的预取不打断，只停发新的） */
+    /**
+     * 发车：先填用户请求；用户请求在跑或排队时，预取一律让路
+     * （在途的预取不打断，只停发新的）。
+     */
     function pump() {
-      if (users > 0) return;
-      while (active < limit && queue.length > 0) {
-        startPrefetch(queue.shift());
+      while (active < limit && userQueue.length > 0) {
+        start(userQueue.shift(), false);
+      }
+      if (activeUsers > 0 || userQueue.length > 0) return;
+      while (active < limit && activePrefetch < prefetchLimit && prefetchQueue.length > 0) {
+        start(prefetchQueue.shift(), true);
       }
     }
 
     /**
      * @param {Function} fn 任务（返回 Promise 或值）
      * @param {{user?: boolean, key?: string}} [options]
-     *        user=true：用户真实请求，立即开跑（并让排队中的预取让路）
+     *        user=true：用户真实请求（计入总预算；空槽优先给它，预取让路）
      *        key：队列键，供 bump(key) 提优先级
      * @returns {Promise}
      */
     function run(fn, options) {
       var opts = options || {};
+      var entry = { fn: fn, resolve: null, reject: null };
       if (opts.user) {
-        users++;
-        return Promise.resolve()
-          .then(function () { return fn(); })
-          .then(function (value) {
-            users--;
-            pump();
-            return value;
-          }, function (error) {
-            users--;
-            pump();
-            throw error;
-          });
+        return new Promise(function (resolve, reject) {
+          entry.resolve = resolve;
+          entry.reject = reject;
+          userQueue.push(entry);
+          pump();
+        });
       }
       return new Promise(function (resolve, reject) {
-        queue.push({
-          key: opts.key === undefined || opts.key === null ? null : String(opts.key),
-          fn: fn,
-          resolve: resolve,
-          reject: reject
-        });
+        entry.key = opts.key === undefined || opts.key === null ? null : String(opts.key);
+        entry.resolve = resolve;
+        entry.reject = reject;
+        prefetchQueue.push(entry);
         pump();
       });
     }
 
-    /** 把某个键的排队任务提到队首（点击命中排队中的预取时用）；已在队首返回 true */
+    /** 把某个键的排队预取提到队首（点击命中排队中的预取时用）；已在队首返回 true */
     function bump(key) {
       if (key === undefined || key === null) return false;
       var target = String(key);
-      for (var i = 0; i < queue.length; i++) {
-        if (queue[i].key !== target) continue;
+      for (var i = 0; i < prefetchQueue.length; i++) {
+        if (prefetchQueue[i].key !== target) continue;
         if (i === 0) return true;
-        queue.unshift(queue.splice(i, 1)[0]);
+        prefetchQueue.unshift(prefetchQueue.splice(i, 1)[0]);
         return true;
       }
       return false;
@@ -189,8 +228,9 @@ var PrefetchPolicy = (function () {
     return {
       run: run,
       bump: bump,
-      inflight: function () { return active; },
-      pending: function () { return queue.length; }
+      inflight: function () { return activePrefetch; },
+      active: function () { return active; },
+      pending: function () { return userQueue.length + prefetchQueue.length; }
     };
   }
 
@@ -202,17 +242,84 @@ var PrefetchPolicy = (function () {
   var sharedLimiter = null;
 
   function getSharedLimiter() {
-    if (!sharedLimiter) sharedLimiter = createLimiter(MAX_CONCURRENCY);
+    if (!sharedLimiter) sharedLimiter = createLimiter(MAX_CONCURRENCY, MAX_PREFETCH);
     return sharedLimiter;
+  }
+
+  /**
+   * 预取去重状态机：区分「进行中」与「已完成」。
+   *
+   * 只用一个 Set 记「预取过」会把取消/失败也永久记住，用户再次选中同一段文本
+   * 就再也不预取；反过来，把已完成也释放掉，第二次读取预取产物会让未点击的结果
+   * 在缓存读路径被提升落盘。两者都必须避免，所以状态分成 running / done：
+   *  - begin 只放行全新的键；running 与 done 都返回 null；
+   *  - fail 只在凭据匹配时释放（旧尝试的迟到结算不得清掉新尝试的在途状态）；
+   *  - succeed 只在凭据匹配时把 running 转为 done（此后不再发车）。
+   */
+  function createPrefetchGuard() {
+    var states = new Map(); // key → { status: 'running'|'done', token }
+    var seq = 0;
+
+    function keyOf(key) {
+      return String(key);
+    }
+
+    function begin(key) {
+      var id = keyOf(key);
+      if (states.has(id)) return null;
+      var token = ++seq;
+      states.set(id, { status: 'running', token: token });
+      return token;
+    }
+
+    function stateFor(key, token) {
+      var state = states.get(keyOf(key));
+      if (!state || state.token !== token) return null;
+      return state;
+    }
+
+    function succeed(key, token) {
+      var state = stateFor(key, token);
+      if (!state || state.status !== 'running') return false;
+      state.status = 'done';
+      return true;
+    }
+
+    function fail(key, token) {
+      var state = stateFor(key, token);
+      if (!state || state.status !== 'running') return false;
+      states.delete(keyOf(key));
+      return true;
+    }
+
+    function isRunning(key) {
+      var state = states.get(keyOf(key));
+      return !!state && state.status === 'running';
+    }
+
+    function isDone(key) {
+      var state = states.get(keyOf(key));
+      return !!state && state.status === 'done';
+    }
+
+    return {
+      begin: begin,
+      succeed: succeed,
+      fail: fail,
+      isRunning: isRunning,
+      isDone: isDone
+    };
   }
 
   return {
     MAX_CHARS: MAX_CHARS,
     MAX_CONCURRENCY: MAX_CONCURRENCY,
+    MAX_PREFETCH: MAX_PREFETCH,
     countCodePoints: countCodePoints,
     shouldPrefetch: shouldPrefetch,
     decide: decide,
     createLimiter: createLimiter,
+    createPrefetchGuard: createPrefetchGuard,
     getSharedLimiter: getSharedLimiter
   };
 })();
