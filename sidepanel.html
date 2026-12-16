@@ -32,7 +32,7 @@
 
       <div class="sp-result-area" id="resultArea" hidden>
       <div class="sp-section-label">翻译结果</div>
-        <div id="resultText" class="sp-result-text"></div>
+        <div id="resultText" class="sp-result-text" aria-live="polite" aria-atomic="true"></div>
         <div class="sp-result-meta" id="resultMeta"></div>
       </div>
 
@@ -56,6 +56,9 @@
   </div>
 
   <script src="config.js"></script>
+  <script src="request-generation.js"></script>
+  <script src="delta-buffer.js"></script>
+  <script src="stream-channel.js"></script>
   <script src="sidepanel.js"></script>
 </body>
 </html>
