@@ -434,7 +434,7 @@ test('接线：PDF 只取当前页，翻页放弃旧页并按同一规则取新�
 
 test('点击命中：单块与 PDF 段落都有内存缓存快速路径（不出「正在翻译」、不重复请求）', () => {
   const leaf = extractFunction('translateSingleBlock');
-  assert.match(leaf, /blockCache\.getCache\(text\)/, '块翻译必须先查内存缓存并直接插入');
+  assert.match(leaf, /blockCache\.getCache\(text/, '块翻译必须先查内存缓存并直接插入');
   const pdf = extractFunction('translatePdfParagraph');
-  assert.match(pdf, /blockCache\.getCache\(para\.text\)/, 'PDF 段落同样先查内存缓存');
+  assert.match(pdf, /blockCache\.getCache\(para\.text/, 'PDF 段落同样先查内存缓存');
 });

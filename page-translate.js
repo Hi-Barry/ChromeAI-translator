@@ -191,6 +191,16 @@ var fabMenuHideTimer = null;
 
   // ==================== 翻译通道 ====================
 
+  // 最近一次响应带回的**实际生效模式**：偏好本地但页面不可注入（PDF/扩展页）时后台会
+  // 执行期转远程，缓存必须按实际引擎记账；读写路径都用这一个维度（空串 = 未知，按配置推导）
+  var pageActualMode = '';
+
+  function recordResponseMode(mode) {
+    if (mode === TRANSLATION_MODE.LOCAL || mode === TRANSLATION_MODE.REMOTE) {
+      pageActualMode = mode;
+    }
+  }
+
   function translateSingle(text) {
     return chrome.runtime.sendMessage({
       action: 'translate',
@@ -199,7 +209,9 @@ var fabMenuHideTimer = null;
       if (!response || response.success === false) {
         throw new Error(response ? response.error : '翻译请求无响应');
       }
-      return response.translation;
+      recordResponseMode(response.mode);
+      // 模式随请求带回：缓存上下文按实际生效引擎记账（见 translateSingleBlock）
+      return { translation: response.translation, mode: response.mode || '' };
     });
   }
 
@@ -214,12 +226,15 @@ var fabMenuHideTimer = null;
       return await translateSingle(text);
     }
     var results = [];
+    var mode = '';
     for (var i = 0; i < chunks.length; i++) {
-      results.push(await translateSingle(chunks[i]));
+      var part = await translateSingle(chunks[i]);
+      results.push(part.translation);
+      if (part.mode) mode = part.mode;
     }
     // 用空格拼接译文：英→英/英→法等非中文目标语言需要保留句间分隔；
     // 中文目标语言下译文本身的标点已含句号，多余空格不影响阅读
-    return results.join(' ');
+    return { translation: results.join(' '), mode: mode };
   }
 
   // ==================== 单块翻译 ====================
@@ -268,8 +283,8 @@ var fabMenuHideTimer = null;
     if (blockEl.hasAttribute('data-ai-translated')) return;
 
     // #78 预取命中：结果已在内存缓存里 → 同步插入（不出「正在翻译」骨架、绝不重复请求）；
-    // 读取动作本身会把预取条目提升为正式缓存条目（落盘），<code> 占位符照常还原
-    var prefetched = blockCache.getCache(text);
+    // 点击是用户真实读取：读取动作会把预取条目提升为正式缓存条目（落盘），<code> 占位符照常还原
+    var prefetched = blockCache.getCache(text, { mode: pageActualMode || undefined });
     if (prefetched !== undefined) {
       insertTranslation(blockEl, CodeFragments.restore(prefetched, built.fragments));
       return;
@@ -287,9 +302,10 @@ var fabMenuHideTimer = null;
           if (!pageGeneration.isCurrent(token)) {
             throw new Error('STALE_TRANSLATION');
           }
-          return value;
+          // 带出实际生效模式：执行期降级时缓存不能记在偏好模式下
+          return { value: value.translation, mode: value.mode };
         });
-      });
+      }, { mode: pageActualMode || undefined });
       if (!pageGeneration.isCurrent(token)) {
         blockEl.removeAttribute('data-ai-translated');
         return;
@@ -502,11 +518,12 @@ var fabMenuHideTimer = null;
         return deps.limiter.run(function () {
           // 排队期间已被取消：不发车（不白烧配额）
           if (state.cancelled) throw cancelledError();
-          state.request = deps.request(candidate.text);
-          return state.request.promise.then(function (response) {
-            if (!response || !response.translation) throw new Error('翻译结果为空');
-            return response.translation;
-          });
+        state.request = deps.request(candidate.text);
+        return state.request.promise.then(function (response) {
+          if (!response || !response.translation) throw new Error('翻译结果为空');
+          // 带出实际生效模式：预取产物同样按实际引擎记账
+          return { value: response.translation, mode: response.mode || '' };
+        });
         }, { key: candidate.text });
       }, { memoryOnly: true });
       // 预取失败完全静默：不提示、不写错误态、不打印用户文本
@@ -640,7 +657,14 @@ var fabMenuHideTimer = null;
       // 预取失败完全静默，用户点击仍走一次性通道，不影响翻译本身。
       throw new Error('翻译长连接未就绪');
     }
-    return client.request(text, {});
+    var handle = client.request(text, {});
+    return {
+      promise: handle.promise.then(function (response) {
+        if (response && response.mode) recordResponseMode(response.mode);
+        return response;
+      }),
+      cancel: handle.cancel
+    };
   }
 
   /** 预取编排器（依赖注入：缓存上下文、共享限流器、门控、长连接请求） */
@@ -1408,8 +1432,8 @@ var fabMenuHideTimer = null;
 
     var token = pageGeneration.epoch();
     // #78 预取命中：内存缓存直接出浮层（连骨架都不建、绝不重复请求），
-    // 读取动作会把预取条目提升为正式缓存条目（落盘）
-    var translation = blockCache.getCache(para.text);
+    // 点击是用户真实读取：读取动作会把预取条目提升为正式缓存条目（落盘）
+    var translation = blockCache.getCache(para.text, { mode: pageActualMode || undefined });
     if (translation === undefined) {
       // 进行中骨架只给 picker 单段入口；整页批量（translatePdfVisiblePages）保持原行为
       var skeleton = options && options.pending ? createPdfPendingSkeleton(pageEl, para) : null;
@@ -1417,9 +1441,9 @@ var fabMenuHideTimer = null;
         translation = await blockCache.withCache(para.text, function () {
           return translateWithSplitting(para.text).then(function (value) {
             if (!pageGeneration.isCurrent(token)) throw new Error('STALE_TRANSLATION');
-            return value;
+            return { value: value.translation, mode: value.mode };
           });
-        });
+        }, { mode: pageActualMode || undefined });
       } finally {
         // 成功/失败/过期都摘掉骨架；真实浮层随后一次性定位，绝不边流边重排
         if (skeleton) skeleton.remove();

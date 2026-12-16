@@ -20,6 +20,14 @@
  */
 
 var TranslationCache = (function () {
+  // 模式常量单点来自 config.js（浏览器 window.TRANSLATION_MODE / node require）
+  var configModule;
+  if (typeof module !== 'undefined' && module.exports) {
+    configModule = require('./config.js');
+  } else {
+    configModule = globalThis;
+  }
+  var TRANSLATION_MODE = configModule.TRANSLATION_MODE || { LOCAL: 'local', REMOTE: 'remote' };
   var MAX_SIZE = 100;
   var map = new Map();
   // 仅内存条目的键集合：预取产物不落盘，命中时提升（写入持久层并移出本集合）
@@ -75,7 +83,7 @@ var TranslationCache = (function () {
 
   function engineId(engine) {
     var e = normalizeEngine(engine);
-    if (e.mode === 'remote') {
+    if (e.mode === TRANSLATION_MODE.REMOTE) {
       return 'remote:' + e.model + ':' + endpointDigest(e.endpoint);
     }
     return e.mode || '';
@@ -297,17 +305,21 @@ var TranslationCache = (function () {
   }
 
   /**
-   * 同步快路径：内存 LRU 查找（命中提升为最近使用）
-   * 预取条目（memoryOnly）在这里被真实命中时提升为正式条目：写持久层并移出仅内存集合。
+   * 同步快路径：内存 LRU 查找（命中提升为最近使用）。
+   * 预取条目（memoryOnly）只有在**用户真实读取**（或被点击接管的读取）命中时才提升为
+   * 正式条目落盘：预取之间的重复读（options.promote === false）一律不落盘，否则
+   * 「再次进入选段模式重取同一批块」会把用户从未点击的结果写进持久层。
+   * @param {{promote?: boolean}} [options] promote=false：本次是预取读，不得提升落盘
    * @returns {string|undefined}
    */
-  function get(text, targetLanguage, engine) {
+  function get(text, targetLanguage, engine, options) {
     var key = cacheKey(text, targetLanguage, engine);
     if (!map.has(key)) return undefined;
     var value = map.get(key);
     map.delete(key);
     map.set(key, value);
-    if (memoryOnlyKeys.has(key)) {
+    var promote = !(options && options.promote === false);
+    if (promote && memoryOnlyKeys.has(key)) {
       memoryOnlyKeys.delete(key);
       persist(key, value);
     }

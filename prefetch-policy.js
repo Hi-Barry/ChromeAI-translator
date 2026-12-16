@@ -48,6 +48,14 @@
  */
 
 var PrefetchPolicy = (function () {
+  // 模式常量单点来自 config.js（浏览器 window.TRANSLATION_MODE / node require）
+  var configModule;
+  if (typeof module !== 'undefined' && module.exports) {
+    configModule = require('./config.js');
+  } else {
+    configModule = globalThis;
+  }
+  var TRANSLATION_MODE = configModule.TRANSLATION_MODE || { LOCAL: 'local', REMOTE: 'remote' };
   // 原文去首尾空白后按码点计数的上限（spec #72 决策 14）
   var MAX_CHARS = 100;
   // 预取并发上限：预取最多占两路，用户真实请求优先（spec #72 决策 19）
@@ -108,7 +116,7 @@ var PrefetchPolicy = (function () {
     var opts = options || {};
     if (!opts.enabled) return { prefetch: false, reason: 'disabled' };
     // 只认「实际生效模式」：远程无 Key 时后台实际跑本地，预取在本地是负收益
-    if (opts.mode !== 'remote') return { prefetch: false, reason: 'mode' };
+    if (opts.mode !== TRANSLATION_MODE.REMOTE) return { prefetch: false, reason: 'mode' };
     if (typeof opts.text !== 'string' || !opts.text.trim()) return { prefetch: false, reason: 'empty' };
     if (!shouldPrefetch(opts.text, opts)) return { prefetch: false, reason: 'too-long' };
     return { prefetch: true, reason: 'ok' };

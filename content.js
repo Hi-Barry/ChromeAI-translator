@@ -771,7 +771,7 @@ if (window.translatorContentScriptLoaded) {
   function translateTextDirectly(text) {
     if (!text || text.length < 2) return;
 
-    const cachedResult = popupCache.getCache(text);
+    const cachedResult = popupCache.getCache(text, { mode: currentEffectiveMode() });
     if (cachedResult) {
       createTranslatorPopup(text);
       renderCompletedText(cachedResult);
@@ -810,10 +810,11 @@ if (window.translatorContentScriptLoaded) {
       return prefetchLimiter.run(function () {
         return requestTranslationStream(text, handlers, trackPopupStreamRequest).then(function (response) {
           if (response.mode) mode = response.mode;
-          return response.translation;
+          // 带出响应里的实际生效模式：执行期降级（偏好本地但页面不可注入）时按 remote 记账
+          return { value: response.translation, mode: response.mode };
         });
       }, { user: true });
-    });
+    }, { mode: mode });
     return { translation, mode };
   }
 
@@ -848,7 +849,8 @@ if (window.translatorContentScriptLoaded) {
     }, { user: true })
       .then((response) => {
         if (!popupGeneration.isCurrent(token)) return;
-        popupCache.setCache(selectedText, response.translation);
+        // 重新翻译的产物按响应里的实际生效引擎记账（不按偏好模式）
+        popupCache.setCache(selectedText, response.translation, { mode: response.mode });
         writer.finish(response.translation);
       })
       .catch(error => {
@@ -878,7 +880,7 @@ if (window.translatorContentScriptLoaded) {
     const popup = document.getElementById('ai-translator-popup');
     if (!popup) {
       // 弹窗不存在（异常情况），降级为正常创建
-      const cached = popupCache.getCache(text);
+      const cached = popupCache.getCache(text, { mode: currentEffectiveMode() });
       if (cached) {
         createTranslatorPopup(text);
         renderCompletedText(cached);
@@ -922,7 +924,7 @@ if (window.translatorContentScriptLoaded) {
     startLongWaitTimer();
 
     // 检查缓存
-    const cachedResult = popupCache.getCache(text);
+    const cachedResult = popupCache.getCache(text, { mode: currentEffectiveMode() });
     if (cachedResult) {
       if (loadingTimer !== null) {
         clearTimeout(loadingTimer);
@@ -1588,7 +1590,7 @@ if (window.translatorContentScriptLoaded) {
       // 快捷键/右键菜单也是用户主动翻译：领取同一段文本的预取，别把它取消掉
       adoptActivePrefetch(text);
 
-      const cachedResult = popupCache.getCache(text);
+      const cachedResult = popupCache.getCache(text, { mode: currentEffectiveMode() });
       if (cachedResult) {
         debugLog('[AI Translator] Cache hit (shortcut)');
         createTranslatorPopup(text);
