@@ -868,6 +868,27 @@ var fabMenuHideTimer = null;
   }
 
   /**
+   * PDF 单段点击后的进行中骨架：按段落坐标盖一块静态占位，提示“正在翻译”。
+   * 只是视觉占位——类名与 .ai-pdf-translation 区分开，不参与 usedBands/碰撞裁剪；
+   * 译文到达后摘掉骨架，再由 insertPdfTranslationBox 一次性估算并定位真实浮层。
+   */
+  function createPdfPendingSkeleton(pageEl, para) {
+    var box = document.createElement('div');
+    box.className = 'ai-pdf-translation-pending';
+    box.setAttribute('data-ai-translated', 'pending');
+    box.setAttribute('aria-hidden', 'true');
+    box.style.setProperty('left', para.left + 'px', 'important');
+    box.style.setProperty('top', para.top + 'px', 'important');
+    box.style.setProperty('width', Math.max(16, para.right - para.left) + 'px', 'important');
+    box.style.setProperty('height', Math.max(14, para.bottom - para.top) + 'px', 'important');
+    if (window.getComputedStyle(pageEl).position === 'static') {
+      pageEl.style.setProperty('position', 'relative');
+    }
+    pageEl.appendChild(box);
+    return box;
+  }
+
+  /**
    * 插入后再量一次真实位置，与已有浮层碰撞就裁高度（或放弃）。
    * 前面的估算受"并发翻译完成顺序"影响，不能保证零重叠；这里做最后的硬保证。
    */
@@ -900,18 +921,26 @@ var fabMenuHideTimer = null;
   }
 
   /** 翻译单个 PDF 段落（复用缓存上下文与请求代际） */
-  async function translatePdfParagraph(pageEl, para, blocks) {
+  async function translatePdfParagraph(pageEl, para, blocks, options) {
     if (!para || !para.text || para.text.length < MIN_TEXT_LENGTH) return null;
     var key = para.topPct.toFixed(2) + ':' + para.leftPct.toFixed(2);
     if (pageEl.querySelector('.' + PDF_TRANSLATION_CLASS + '[data-key="' + key + '"]')) return null;
 
     var token = pageGeneration.epoch();
-    var translation = await blockCache.withCache(para.text, function () {
-      return translateWithSplitting(para.text).then(function (value) {
-        if (!pageGeneration.isCurrent(token)) throw new Error('STALE_TRANSLATION');
-        return value;
+    // 进行中骨架只给 picker 单段入口；整页批量（translatePdfVisiblePages）保持原行为
+    var skeleton = options && options.pending ? createPdfPendingSkeleton(pageEl, para) : null;
+    var translation;
+    try {
+      translation = await blockCache.withCache(para.text, function () {
+        return translateWithSplitting(para.text).then(function (value) {
+          if (!pageGeneration.isCurrent(token)) throw new Error('STALE_TRANSLATION');
+          return value;
+        });
       });
-    });
+    } finally {
+      // 成功/失败/过期都摘掉骨架；真实浮层随后一次性定位，绝不边流边重排
+      if (skeleton) skeleton.remove();
+    }
     if (!pageGeneration.isCurrent(token)) return null;
     return insertPdfTranslationBox(pageEl, para, translation, blocks);
   }
@@ -1156,7 +1185,7 @@ var fabMenuHideTimer = null;
     if (isPdfViewerPage() && currentPdfPara) {
       var job = currentPdfPara;
       currentPdfPara = null;
-      translatePdfParagraph(job.pageEl, job.para)
+      translatePdfParagraph(job.pageEl, job.para, null, { pending: true })
         .catch(function (err) {
           console.warn(LOG_PREFIX, 'PDF paragraph translation failed:', err);
           Toast.show(err.message || '翻译失败', 'error');

@@ -241,6 +241,25 @@ body {
   border-top: 2px solid #FAF6F2;
 }
 
+/* 流式翻译：结果区限高并内部滚动，输入框与按钮保持原位。
+   上限跟着视口走（预留头部/引擎/输入/加载态的高度），完成后移除
+   sp-result-streaming 即恢复自然高度，长文本不被裁切。 */
+.sp-result-area.sp-result-streaming {
+  display: flex;
+  flex-direction: column;
+  max-height: max(120px, calc(100vh - 360px));
+  overflow: hidden;
+}
+.sp-result-area.sp-result-streaming .sp-result-text {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+/* 状态类会压过 UA 的 [hidden]；显式保留隐藏语义 */
+.sp-result-area[hidden] { display: none; }
+
 /* 加载 */
 .sp-loading {
   display: flex;
