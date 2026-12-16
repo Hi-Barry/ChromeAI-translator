@@ -280,6 +280,34 @@
   cursor: nwse-resize !important;
 }
 
+/* ==================== 进行中骨架（非流式入口） ==================== */
+/* 区块翻译点击后、译文到达前，在原文块上叠一层扫光提示“正在翻译”。
+   只动背景，不动尺寸/间距/定位/流——整页与批量翻译的版式不得被推挤。
+   `data-ai-translated="pending"` 由 page-translate.js 在请求期间设置，
+   译文到达后由 insertTranslation 改写成 "true"。 */
+[data-ai-translated="pending"],
+.ai-pdf-translation-pending {
+  background-image: linear-gradient(
+    100deg,
+    rgba(255, 244, 236, 0) 20%,
+    rgba(255, 138, 61, 0.22) 42%,
+    rgba(255, 244, 236, 0) 64%
+  ) !important;
+  background-repeat: no-repeat !important;
+  background-size: 220% 100% !important;
+  background-position: -120% 0 !important;
+  animation: ai-translate-pending-sweep 1.15s ease-in-out infinite !important;
+}
+
+[data-ai-translated="pending"] {
+  border-radius: 8px !important;
+}
+
+@keyframes ai-translate-pending-sweep {
+  0%   { background-position: -120% 0; }
+  100% { background-position: 220% 0; }
+}
+
 /* ==================== 菜单 / Toast 入场动画 ==================== */
 /* .ai-fab-menu 的 animation 与 page-translate.js 中 toast 的 inline animation
    都引用这个名字——此前没有定义对应的 @keyframes，动画实际从未生效。 */
@@ -314,9 +342,35 @@
   .ai-translation-cancel:hover {
     transform: none !important;
   }
+
+  /* 进行中骨架静止：不再扫动，保留静态高亮提示 */
+  [data-ai-translated="pending"],
+  .ai-pdf-translation-pending {
+    animation: none !important;
+    background-image: none !important;
+  }
+  [data-ai-translated="pending"] {
+    box-shadow: inset 0 0 0 2px rgba(255, 138, 61, 0.38) !important;
+    border-radius: 8px !important;
+  }
+  .ai-pdf-translation-pending {
+    background-color: rgba(255, 244, 236, 0.5) !important;
+  }
 }
 
 /* ==================== PDF 文本层原位译文浮层 ==================== */
+/* 单段翻译的进行中骨架：按段落坐标绝对定位，不拦截点击，也不带 .ai-pdf-translation
+   类名（usedBands / 碰撞裁剪只认后者）。译文到达后由 JS 摘掉，浮层一次性定位。 */
+.ai-pdf-translation-pending {
+  position: absolute !important;
+  z-index: 5 !important;
+  box-sizing: border-box !important;
+  border: 2px dashed rgba(255, 138, 61, 0.5) !important;
+  border-radius: 8px !important;
+  background-color: rgba(255, 244, 236, 0.4) !important;
+  pointer-events: none !important;
+}
+
 /* 贴在原段落下方的浅色卡片：不遮挡原文，位置用百分比随缩放对齐 */
 .ai-pdf-translation {
   position: absolute !important;
@@ -375,6 +429,20 @@
   .ai-pdf-translation .ai-pdf-translation-cancel {
     background: rgba(255, 138, 61, 0.2) !important;
     color: #FFB86B !important;
+  }
+  /* 深色页面上骨架用更亮的橙色，保持可见 */
+  [data-ai-translated="pending"],
+  .ai-pdf-translation-pending {
+    background-image: linear-gradient(
+      100deg,
+      rgba(255, 158, 94, 0) 20%,
+      rgba(255, 158, 94, 0.24) 42%,
+      rgba(255, 158, 94, 0) 64%
+    ) !important;
+  }
+  .ai-pdf-translation-pending {
+    background-color: rgba(255, 158, 94, 0.14) !important;
+    border-color: rgba(255, 158, 94, 0.55) !important;
   }
 }
 

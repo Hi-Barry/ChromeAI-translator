@@ -1252,6 +1252,11 @@ See https://github.com/adobe-type-tools/cmap-resources
   <script src="request-generation.js"></script>
   <script src="code-fragments.js"></script>
   <script src="message-utils.js"></script>
+  <!-- 流式弹窗：长连接通道与 50ms 增量合并缓冲（content.js 依赖） -->
+  <script src="stream-channel.js"></script>
+  <script src="delta-buffer.js"></script>
+  <!-- prefetch-policy.js：预取门槛/门控/并发预算（content.js 依赖，纯逻辑） -->
+  <script src="prefetch-policy.js"></script>
   <script src="toast.js"></script>
   <!-- watermark.js：水印识别纯逻辑（图层名/文字特征/算子走查），pdf-viewer-init 依赖它 -->
   <script src="watermark.js"></script>

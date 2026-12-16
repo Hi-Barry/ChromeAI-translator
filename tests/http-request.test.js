@@ -352,6 +352,65 @@ test('stream: true 且服务端返回 SSE：仍返回累积字符串', async () 
   assert.equal(r.content, '流式');
 });
 
+// ==================== 增量出口（onDelta）：保留整串契约 ====================
+
+test('流式 + onDelta：按 SSE 事件逐片回调已解析增量，返回值仍是完整整串', async () => {
+  const deltas = [];
+  const fetch = fetchWith(() => mockResponse({ body: STREAM_BODY }));
+  const r = await request('u', {}, {}, {
+    stream: true,
+    onDelta: (d) => deltas.push(d),
+    fetch
+  });
+  assert.deepEqual(deltas, ['你', '好'], '每次 delta.content 回调一次，reasoning/空增量不回调');
+  assert.equal(r.content, '你好');
+  assert.equal(r.format, 'sse');
+});
+
+test('流式 + onDelta：增量在请求完成之前送达（次序早于 resolve）', async () => {
+  const events = [];
+  const fetch = fetchWith(() => mockResponse({ body: STREAM_BODY }));
+  await request('u', {}, {}, {
+    stream: true,
+    onDelta: (d) => events.push('delta:' + d),
+    fetch
+  });
+  events.push('done');
+  assert.deepEqual(events, ['delta:你', 'delta:好', 'done']);
+});
+
+test('流式 + onDelta：多字节字符跨 chunk 时增量无乱码', async () => {
+  const full = STREAM_BODY;
+  const cut = full.indexOf('[DONE]') - 4; // 切在某个中文/字符边界附近
+  const deltas = [];
+  const fetch = fetchWith(() => mockResponse({ body: [encode(full.substring(0, cut)), encode(full.substring(cut))] }));
+  const r = await request('u', {}, {}, { stream: true, onDelta: (d) => deltas.push(d), fetch });
+  assert.equal(deltas.join(''), '你好');
+  assert.equal(r.content, '你好');
+});
+
+test('流式 + onDelta：[DONE] 之后的内容不再回调', async () => {
+  const body =
+    'data: {"choices":[{"delta":{"content":"a"}}]}\n' +
+    'data: [DONE]\n' +
+    'data: {"choices":[{"delta":{"content":"不该出现"}}]}\n';
+  const deltas = [];
+  const fetch = fetchWith(() => mockResponse({ body }));
+  const r = await request('u', {}, {}, { stream: true, onDelta: (d) => deltas.push(d), fetch });
+  assert.deepEqual(deltas, ['a']);
+  assert.equal(r.content, 'a');
+});
+
+test('stream: true 但网关返回普通 JSON：不回调增量（整段由上层降级为全量增量）', async () => {
+  const deltas = [];
+  const payload = { choices: [{ message: { content: '回退译文' } }] };
+  const fetch = fetchWith(() => mockResponse({ body: JSON.stringify(payload) }));
+  const r = await request('u', {}, {}, { stream: true, onDelta: (d) => deltas.push(d), fetch });
+  assert.deepEqual(deltas, []);
+  assert.equal(r.format, 'json');
+  assert.equal(r.content.choices[0].message.content, '回退译文');
+});
+
 // ==================== 失败路径：真实原因保留 + 429 策略 ====================
 
 test('未重试的网络错误保留真实 message（不再固定为“网络请求失败”）', async () => {
@@ -397,4 +456,161 @@ test('HTTP 错误保留 status 供上层按状态码归一化', async () => {
   }).then(() => null).catch((e) => e);
   assert.equal(err.status, 401);
   assert.match(err.message, /Incorrect API key/);
+});
+
+// ==================== 部分内容：中途超时/断网时带出已累积文本 ====================
+
+/** 可控 SSE 响应：先吐两片正文，然后在第 3 次 read 时按 mode 失败
+ *  - 'hang'   ：挂起直到传入的 AbortSignal 中止（复现真实 fetch 在 abort 时的 AbortError）
+ *  - 'network'：直接抛连接类错误
+ */
+function stallingStream(mode, signal) {
+  const chunks = [
+    encode('data: {"choices":[{"delta":{"content":"半截"}}]}\n'),
+    encode('data: {"choices":[{"delta":{"content":"译文"}}]}\n'),
+  ];
+  let index = 0;
+  const reader = {
+    read: function () {
+      if (index < chunks.length) return Promise.resolve({ done: false, value: chunks[index++] });
+      if (mode === 'network') return Promise.reject(new TypeError('network error'));
+      return new Promise((resolve, reject) => {
+        if (!signal) return; // 无中止信号：永久挂起（由测试超时暴露问题）
+        signal.addEventListener('abort', () => {
+          const e = new Error('The user aborted a request.');
+          e.name = 'AbortError';
+          reject(e);
+        }, { once: true });
+      });
+    },
+    cancel: async function () {}
+  };
+  return { ok: true, status: 200, statusText: 'OK', headers: { get: () => null }, body: { getReader: () => reader } };
+}
+
+test('流式超时：错误携带已累积的部分内容（不清屏重来的根因）', async () => {
+  const deltas = [];
+  const err = await request('u', {}, {}, {
+    stream: true,
+    timeout: 20,
+    retries: 2,
+    retryDelay: 0,
+    onDelta: (d) => deltas.push(d),
+    fetch: async (url, init) => stallingStream('hang', init.signal)
+  }).then(() => null).catch((e) => e);
+  assert.ok(err, '必须抛错');
+  assert.equal(err.type, 'timeout');
+  assert.equal(err.partial, '半截译文', '错误对象必须带出已累积文本');
+  assert.deepEqual(deltas, ['半截', '译文'], '已推送的增量不会被撤回');
+});
+
+test('外部中止信号：中止请求 → type=aborted、带部分内容、不重试', async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const promise = request('u', {}, {}, {
+    stream: true,
+    timeout: 30000,
+    retries: 2,
+    retryDelay: 0,
+    signal: controller.signal,
+    fetch: async (url, init) => { calls++; return stallingStream('hang', init.signal); }
+  }).then(() => null).catch((e) => e);
+
+  await new Promise((r) => setTimeout(r, 10));
+  controller.abort();
+  const err = await promise;
+  assert.ok(err, '必须抛错');
+  assert.equal(err.type, 'aborted', '外部中止必须与超时区分（上层据此静默处理）');
+  assert.equal(err.partial, '半截译文');
+  assert.equal(calls, 1, '中止后不得重试');
+});
+
+test('外部中止：请求尚未返回时中止 → type=aborted，无部分内容', async () => {
+  const controller = new AbortController();
+  const promise = request('u', {}, {}, {
+    retries: 2,
+    retryDelay: 0,
+    signal: controller.signal,
+    fetch: async (url, init) => new Promise((resolve, reject) => {
+      init.signal.addEventListener('abort', () => {
+        const e = new Error('aborted');
+        e.name = 'AbortError';
+        reject(e);
+      });
+    })
+  }).then(() => null).catch((e) => e);
+  setTimeout(() => controller.abort(), 10);
+  const err = await promise;
+  assert.equal(err.type, 'aborted');
+  assert.equal(err.partial, '');
+});
+
+test('流式中途网络断流：带部分内容，且不重试（重试会重复推送增量）', async () => {
+  let calls = 0;
+  const deltas = [];
+  const err = await request('u', {}, {}, {
+    stream: true,
+    retries: 2,
+    retryDelay: 0,
+    onDelta: (d) => deltas.push(d),
+    fetch: async () => { calls++; return stallingStream('network'); }
+  }).then(() => null).catch((e) => e);
+  assert.equal(err.type, 'network');
+  assert.equal(err.partial, '半截译文');
+  assert.equal(calls, 1, '已收到部分内容时不得重试');
+  assert.deepEqual(deltas, ['半截', '译文'], '不得重复推送增量');
+});
+
+test('未收到任何内容时的网络错误仍按 retries 重试（行为不变）', async () => {
+  let calls = 0;
+  const err = await request('u', {}, {}, {
+    stream: true,
+    retries: 2,
+    retryDelay: 0,
+    fetch: async () => {
+      calls++;
+      return { ok: true, status: 200, statusText: 'OK', headers: { get: () => null },
+        body: { getReader: () => ({ read: () => Promise.reject(new TypeError('Failed to fetch')), cancel: async () => {} }) } };
+    }
+  }).then(() => null).catch((e) => e);
+  assert.equal(calls, 3);
+  assert.equal(err.type, 'network');
+  assert.equal(err.partial, '');
+});
+
+test('推理增量出口：onReasoning 收到推理分片，不混入 content/onDelta', async () => {
+  const body =
+    'data: {"choices":[{"delta":{"reasoning_content":"想"}}]}\n' +
+    'data: {"choices":[{"delta":{"content":"译"}}]}\n';
+  const reasoning = [];
+  const deltas = [];
+  const r = await request('u', {}, {}, {
+    stream: true,
+    onDelta: (d) => deltas.push(d),
+    onReasoning: (t) => reasoning.push(t),
+    fetch: async () => mockResponse({ body })
+  });
+  assert.deepEqual(reasoning, ['想']);
+ assert.deepEqual(deltas, ['译']);
+ assert.equal(r.content, '译');
+});
+
+test('外部中止：发生在重试等待期间 → 不再发下一次请求，直接以 aborted 结束', async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const promise = request('u', {}, {}, {
+    retries: 2,
+    retryDelay: 60,
+    signal: controller.signal,
+    fetch: async () => {
+      calls++;
+      throw new TypeError('Failed to fetch');
+    }
+  }).then(() => null).catch((e) => e);
+  // 第一次失败后进入退避等待；等待期间用户关掉弹窗 → 不得再发第二次请求
+  setTimeout(() => controller.abort(), 15);
+  const err = await promise;
+  assert.ok(err, '必须抛错');
+  assert.equal(err.type, 'aborted');
+  assert.equal(calls, 1, '中止后不得在退避结束时重发');
 });

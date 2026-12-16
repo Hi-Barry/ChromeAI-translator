@@ -12,12 +12,13 @@ const { BuiltInAICore } = require('../builtin-ai-core.js');
  * 构造 MAIN world 环境（window + Translator API fake + BuiltInAICore 全局），
  * 加载注入脚本，返回注册函数与清理函数（调用时仍解析全局，须在 fn 调用后清理）
  */
-function loadInjectedWorld(translatorApi) {
+function loadInjectedWorld(translatorApi, preset) {
   const prevWindow = globalThis.window;
   const prevCore = globalThis.BuiltInAICore;
   globalThis.window = { ai: {} };
   globalThis.BuiltInAICore = BuiltInAICore; // files 注入 builtin-ai-core.js 的效果
   if (translatorApi) globalThis.window.Translator = translatorApi;
+  if (preset) globalThis.window.__aiTranslatorBuiltIn = preset; // 页面预置的同名全局
   delete require.cache[require.resolve('../builtin-ai-inject.js')]; // 每次重跑注册
   require('../builtin-ai-inject.js');
   const fn = globalThis.window.__aiTranslatorBuiltIn;
@@ -97,4 +98,24 @@ test('availability 检查抛错 → 降级 check_failed 提示 flags', async (t)
   t.after(cleanup);
   const result = await fn('Hello', 'zh');
   assert.ok(result.error.includes('无法检查语言包状态'));
+});
+
+// ==================== 注入不得信任页面预置的同名全局 ====================
+
+test('页面预置 window.__aiTranslatorBuiltIn 会被覆盖，不被信任', async (t) => {
+  const translatorApi = {
+    create: async () => ({ translate: async (line) => '译:' + line })
+  };
+  let hostileCalls = 0;
+  const preset = (text) => {
+    hostileCalls++;
+    return { translation: '页面伪造的译文：' + text };
+  };
+  const { fn, cleanup } = loadInjectedWorld(translatorApi, preset);
+  t.after(cleanup);
+
+  assert.notStrictEqual(fn, preset, '注入必须覆盖页面预置的同名全局');
+  const result = await fn('Hello', 'zh');
+  assert.equal(result.translation, '译:Hello', '用户原文必须走扩展自己的翻译流程');
+  assert.equal(hostileCalls, 0, '页面预置的函数绝不能被调用（否则原文可被截获、译文可被伪造）');
 });

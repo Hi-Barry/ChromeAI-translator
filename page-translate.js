@@ -191,6 +191,16 @@ var fabMenuHideTimer = null;
 
   // ==================== 翻译通道 ====================
 
+  // 最近一次响应带回的**实际生效模式**：偏好本地但页面不可注入（PDF/扩展页）时后台会
+  // 执行期转远程，缓存必须按实际引擎记账；读写路径都用这一个维度（空串 = 未知，按配置推导）
+  var pageActualMode = '';
+
+  function recordResponseMode(mode) {
+    if (mode === TRANSLATION_MODE.LOCAL || mode === TRANSLATION_MODE.REMOTE) {
+      pageActualMode = mode;
+    }
+  }
+
   function translateSingle(text) {
     return chrome.runtime.sendMessage({
       action: 'translate',
@@ -199,7 +209,9 @@ var fabMenuHideTimer = null;
       if (!response || response.success === false) {
         throw new Error(response ? response.error : '翻译请求无响应');
       }
-      return response.translation;
+      recordResponseMode(response.mode);
+      // 模式随请求带回：缓存上下文按实际生效引擎记账（见 translateSingleBlock）
+      return { translation: response.translation, mode: response.mode || '' };
     });
   }
 
@@ -214,12 +226,15 @@ var fabMenuHideTimer = null;
       return await translateSingle(text);
     }
     var results = [];
+    var mode = '';
     for (var i = 0; i < chunks.length; i++) {
-      results.push(await translateSingle(chunks[i]));
+      var part = await translateSingle(chunks[i]);
+      results.push(part.translation);
+      if (part.mode) mode = part.mode;
     }
     // 用空格拼接译文：英→英/英→法等非中文目标语言需要保留句间分隔；
     // 中文目标语言下译文本身的标点已含句号，多余空格不影响阅读
-    return results.join(' ');
+    return { translation: results.join(' '), mode: mode };
   }
 
   // ==================== 单块翻译 ====================
@@ -266,6 +281,15 @@ var fabMenuHideTimer = null;
     // 但属性是在 insertTranslation 才设置的——API 请求期间用户可能再次进
     // picker 模式点同一块，触发重复 API 调用。这里用 'pending' 占位
     if (blockEl.hasAttribute('data-ai-translated')) return;
+
+    // #78 预取命中：结果已在内存缓存里 → 同步插入（不出「正在翻译」骨架、绝不重复请求）；
+    // 点击是用户真实读取：读取动作会把预取条目提升为正式缓存条目（落盘），<code> 占位符照常还原
+    var prefetched = blockCache.getCache(text, { mode: pageActualMode || undefined });
+    if (prefetched !== undefined) {
+      insertTranslation(blockEl, CodeFragments.restore(prefetched, built.fragments));
+      return;
+    }
+
     blockEl.setAttribute('data-ai-translated', 'pending');
     // 并发表面：只读取当前代，不推进（否则并发的块会互相作废）
     var token = pageGeneration.epoch();
@@ -274,13 +298,18 @@ var fabMenuHideTimer = null;
       // 查询顺序 LRU → IndexedDB → API → 回填，由缓存上下文模块单点实现。
       // 代际校验放在取数回调内：过期结果不进入缓存（缓存模块只在 fetchFn 成功时回填）
       var translation = await blockCache.withCache(text, function () {
-        return translateWithSplitting(text).then(function (value) {
-          if (!pageGeneration.isCurrent(token)) {
-            throw new Error('STALE_TRANSLATION');
-          }
-          return value;
-        });
-      });
+        // 用户真实请求也计入全页预算（整页 5 路 + 预取 2 路不得变成 7 路）；
+        // 与选区预取共用同一个限流器，用户请求优先占槽
+        return pickerPrefetchLimiter.run(function () {
+          return translateWithSplitting(text).then(function (value) {
+            if (!pageGeneration.isCurrent(token)) {
+              throw new Error('STALE_TRANSLATION');
+            }
+            // 带出实际生效模式：执行期降级时缓存不能记在偏好模式下
+            return { value: value.translation, mode: value.mode };
+          });
+        }, { user: true });
+      }, { mode: pageActualMode || undefined });
       if (!pageGeneration.isCurrent(token)) {
         blockEl.removeAttribute('data-ai-translated');
         return;
@@ -378,6 +407,488 @@ var fabMenuHideTimer = null;
     }
   }
 
+  // ==================== 选段模式预取（#78） ====================
+  // 进入选段模式时，首屏内、光标附近真正会被点的通常只有几个短块：提前翻 ≤3 个，
+  // 用户点哪个都快。门槛/门控沿用 #77 的 PrefetchPolicy（码点 ≤100、只认*实际生效*的
+  // 远程模式），并发预算取全页共享限流器（预取最多两路，用户真实请求优先）。
+
+  /**
+   * 候选排序（纯几何）：先丢掉与视口无交集的块（首屏之外不预取），再按
+   * 「光标附近优先、其余自上而下」排序。等距时按文档顺序，避免同一屏内排序抖动。
+   *
+   * @param {Array<{order:number,left:number,top:number,right:number,bottom:number}>} candidates
+   *        order = 文档顺序（自上而下、同一行从左到右）
+   * @param {{x:number,y:number}|null} cursor 视口坐标；未知时为 null（退化为自上而下）
+   * @param {{width:number,height:number}} viewport
+   * @returns {Array} 新数组（不改入参）
+   */
+  function rankPickerPrefetchCandidates(candidates, cursor, viewport) {
+    var width = (viewport && viewport.width) || 0;
+    var height = (viewport && viewport.height) || 0;
+    var hasCursor = !!(cursor && typeof cursor.x === 'number' && typeof cursor.y === 'number');
+    var decorated = [];
+    var list = candidates || [];
+    for (var i = 0; i < list.length; i++) {
+      var candidate = list[i];
+      if (!candidate) continue;
+      // 与视口有交集才算首屏内（滚出屏幕的块不预取）
+      if (candidate.right <= 0 || candidate.left >= width) continue;
+      if (candidate.bottom <= 0 || candidate.top >= height) continue;
+      var distance = 0;
+      if (hasCursor) {
+        // 点到矩形的距离：光标落在块内即 0
+        var dx = Math.max(candidate.left - cursor.x, 0, cursor.x - candidate.right);
+        var dy = Math.max(candidate.top - cursor.y, 0, cursor.y - candidate.bottom);
+        distance = dx * dx + dy * dy;
+      }
+      decorated.push({ candidate: candidate, distance: distance, order: candidate.order || 0 });
+    }
+    decorated.sort(function (a, b) {
+      if (a.distance !== b.distance) return a.distance - b.distance;
+      return a.order - b.order;
+    });
+    return decorated.map(function (entry) { return entry.candidate; });
+  }
+
+  /**
+   * 预取门控：开关 + **实际生效**模式 + 门槛，单点交给 PrefetchPolicy.decide
+   * （与 #77 选区预取同一套判断，不在这里另写一份规则）。
+   *
+   * 「实际生效」必须用 config.js 的 getEffectiveMode：用户选了远程但没配 Key 时
+   * 后台实际跑本地，那种情况下预取是负收益。config.js 未加载时不预取（绝不自行推断模式）。
+   *
+   * @param {string} text 与点击路径完全相同的可翻译文本（含 [[cN]] 占位符）
+   * @param {string[]|null} codeFragments 占位符对应的代码片段（按实际长度计入门槛）
+   * @param {Object} config 配置快照（含 translationMode / apiKey / prefetchTranslation）
+   * @returns {{prefetch: boolean, reason: string}}
+   */
+  function decidePickerPrefetch(text, codeFragments, config) {
+    var mode = TRANSLATION_MODE.LOCAL;
+    try {
+      if (typeof getEffectiveMode === 'function') {
+        mode = getEffectiveMode(config) || TRANSLATION_MODE.LOCAL;
+      }
+    } catch (e) {
+      mode = TRANSLATION_MODE.LOCAL;
+    }
+    return PrefetchPolicy.decide({
+      enabled: !!(config && config.prefetchTranslation !== false),
+      mode: mode,
+      text: text,
+      codeFragments: codeFragments || undefined
+    });
+  }
+
+  /** 一次进入选段模式最多预取几个块（spec #72 决策 13） */
+  var PICKER_PREFETCH_MAX = 3;
+
+  /**
+   * 预取编排（依赖全注入：node 里可直接测编排行为）。
+   *
+   * 三件事：
+   *  1. prefetch(candidates, pageKey)：按给定顺序取**最多 3 个**过门槛的候选发预取；
+   *     同一页同一段文本不重复外发（再次进入模式不会再烧一次配额）。
+   *  2. adopt(texts)：用户点了某段文本 → 领取它的预取，排队中的提到队首；
+   *     被接管的预取不会被随后的退出取消（结果留给真实请求，绝不重复发请求）。
+   *  3. cancelAll() / cancelPage(pageKey)：退出模式 / PDF 翻页时**真正中止**在途 fetch
+   *     （取消能力来自长连接的 cancel；排队中的则不再发车）。
+   *
+   * @param {{cache: Object, limiter: Object, decide: Function, request: Function}} deps
+   *        cache: CacheContext 形状（withCache(text, fetchFn, {memoryOnly:true})）
+   *        limiter: PrefetchPolicy 限流器形状（run(fn, {key}) / bump(key)）
+   *        decide(text, codeFragments) -> {prefetch, reason}
+   *        request(text) -> {promise, cancel}（长连接请求，cancel 会让后台中止 fetch）
+   */
+  function createPickerPrefetcher(deps) {
+    // 默认 3 与 PICKER_PREFETCH_MAX 同义；调用方显式传入常量，编排逻辑本身不依赖外部全局
+    // （单测按函数名截取源码后独立执行，不能引用 page-translate.js 的闭包变量）
+    var max = typeof deps.max === 'number' && deps.max > 0 ? deps.max : 3;
+    var slots = [];    // 在途/排队中的预取句柄
+    var taken = {};    // 已预取（或正在预取）的「页 + 文本」，避免重复外发
+
+    function dedupeKey(pageKey, text) {
+      return String(pageKey) + '\u0000' + String(text);
+    }
+
+    function cancelledError() {
+      var err = new Error('预取已取消');
+      err.cancelled = true;
+      return err;
+    }
+
+    function start(candidate, pageKey) {
+      var state = { cancelled: false, request: null };
+      var promise = deps.cache.withCache(candidate.text, function () {
+        return deps.limiter.run(function () {
+          // 排队期间已被取消：不发车（不白烧配额）
+          if (state.cancelled) throw cancelledError();
+          state.request = deps.request(candidate.text);
+          return state.request.promise.then(function (response) {
+            if (!response || !response.translation) throw new Error('翻译结果为空');
+            // 带出实际生效模式：预取产物同样按实际引擎记账
+            return { value: response.translation, mode: response.mode || '' };
+          });
+        }, { key: candidate.text });
+      }, { memoryOnly: true });
+      // 预取失败完全静默：不提示、不写错误态、不打印用户文本
+      promise.catch(function () {});
+      return {
+        text: candidate.text,
+        pageKey: pageKey,
+        promise: promise,
+        adopted: false,
+        cancel: function () {
+          if (state.cancelled) return;
+          state.cancelled = true;
+          if (state.request) {
+            if (typeof state.request.cancel === 'function') state.request.cancel();
+            return;
+          }
+          // 还在限流器队列里（没发车）：同步作废缓存上下文登记的在途条目。
+          // 否则随后对同一段文本的真实点击会接续这条注定抛 cancelled 的在途 Promise，
+          // 只收到「翻译已取消」而静默失败。
+          if (deps.cache && typeof deps.cache.forgetInFlight === 'function') {
+            deps.cache.forgetInFlight(candidate.text);
+          }
+        }
+      };
+    }
+
+    /**
+     * 对一批候选发起预取（候选应已按「光标附近优先、其余自上而下」排好）。
+     * @returns {number} 实际发起的预取数量（≤max）
+     */
+    function prefetch(candidates, pageKey) {
+      var started = 0;
+      var list = candidates || [];
+      for (var i = 0; i < list.length && started < max; i++) {
+        var candidate = list[i];
+        if (!candidate || typeof candidate.text !== 'string' || !candidate.text) continue;
+        var id = dedupeKey(pageKey, candidate.text);
+        if (taken[id]) continue;
+        if (!deps.decide(candidate.text, candidate.codeFragments).prefetch) continue;
+        started++;
+        var handle = start(candidate, pageKey);
+        taken[id] = handle;
+        slots.push(handle);
+        // 只有成功才永久去重：取消/失败释放记录，用户再次进入模式仍可预取同一段
+        // （旧一轮的迟到结算不得删掉新一轮的记录 —— 凭据按句柄比对）。
+        // IIFE 固定本轮 id/handle：var 只有函数作用域，闭包会串到最后一轮。
+        (function (entryId, entryHandle) {
+          entryHandle.promise.then(function () {
+            // 成功：保留 taken，第二次读取才不会把未点击的结果提升落盘
+          }, function () {
+            if (taken[entryId] === entryHandle) delete taken[entryId];
+          });
+        })(id, handle);
+      }
+      return started;
+    }
+
+    /**
+     * 用户点了某段文本：领取它的预取（不取消，交给真实请求复用），排队中的提到队首。
+     * @param {string[]} texts
+     * @returns {number} 被接管的预取数量
+     */
+    function adopt(texts) {
+      var wanted = {};
+      (texts || []).forEach(function (text) {
+        if (typeof text === 'string') wanted[text] = true;
+      });
+      var adopted = 0;
+      slots.forEach(function (handle) {
+        if (!wanted[handle.text]) return;
+        handle.adopted = true;
+        adopted++;
+        if (deps.limiter && typeof deps.limiter.bump === 'function') {
+          deps.limiter.bump(handle.text);
+        }
+      });
+      return adopted;
+    }
+
+    /** 退出选段模式：中止全部在途预取（被点击接管的除外），排队中的不再发车 */
+    function cancelAll() {
+      var handles = slots;
+      slots = [];
+      handles.forEach(function (handle) {
+        if (handle.adopted) return;
+        delete taken[dedupeKey(handle.pageKey, handle.text)];
+        handle.cancel();
+      });
+    }
+
+    /** PDF 翻页：只放弃上一页的预取，新页不受影响（被点击接管的同样除外） */
+    function cancelPage(pageKey) {
+      var keep = [];
+      slots.forEach(function (handle) {
+        if (handle.pageKey !== pageKey || handle.adopted) {
+          keep.push(handle);
+          return;
+        }
+        delete taken[dedupeKey(handle.pageKey, handle.text)];
+        handle.cancel();
+      });
+      slots = keep;
+    }
+
+    return {
+      prefetch: prefetch,
+      adopt: adopt,
+      cancelAll: cancelAll,
+      cancelPage: cancelPage
+    };
+  }
+
+  // ---- 页面侧的预取接线 ----
+  // 并发预算：取全页共享限流器（与 content.js 的选区预取共用 2 路；预取绝不单独开池）
+  var pickerPrefetchLimiter = PrefetchPolicy.getSharedLimiter();
+  var pickerPrefetcher = null;        // createPickerPrefetcher 实例（惰性创建）
+  var pickerPrefetchConfig = null;    // 进入模式时读到的配置快照（门控用）
+  var pickerPrefetchPage = null;      // 当前预取的页（HTML 固定 'html'；PDF 为 'pdf:N'）
+  var pickerCursor = null;            // 最近一次指针位置（视口坐标）
+  var pdfPageWatchEl = null;          // PDF 翻页监听的滚动容器
+  var pdfPageWatchTimer = null;       // 翻页防抖
+
+  // 进入选段模式时并没有 mousemove 事件，用进入前最近的一次指针位置判断「光标附近」
+  document.addEventListener('mousemove', function (e) {
+    pickerCursor = { x: e.clientX, y: e.clientY };
+  }, { capture: true, passive: true });
+
+  /**
+   * 预取请求：复用 content.js 已经建好的长连接（window.__aiTranslatorStreamClient），
+   * 不是一次性 sendMessage，也不另开第二条端口——只有长连接的 request() 给出
+   * { promise, cancel }，退出模式/翻页时后台能真正中止 fetch；共享同一条连接还保证
+   * 预取与弹窗请求共用后台在途表与中止语义。
+   */
+  function pickerPrefetchRequest(text) {
+    var client = window.__aiTranslatorStreamClient;
+    if (!client || typeof client.request !== 'function') {
+      // content.js 尚未就绪（加载顺序异常）：这次预取直接失败，绝不另建连接。
+      // 预取失败完全静默，用户点击仍走一次性通道，不影响翻译本身。
+      throw new Error('翻译长连接未就绪');
+    }
+    var handle = client.request(text, {});
+    return {
+      promise: handle.promise.then(function (response) {
+        if (response && response.mode) recordResponseMode(response.mode);
+        return response;
+      }),
+      cancel: handle.cancel
+    };
+  }
+
+  /** 预取编排器（依赖注入：缓存上下文、共享限流器、门控、长连接请求） */
+  function getPickerPrefetcher() {
+    if (!pickerPrefetcher) {
+      pickerPrefetcher = createPickerPrefetcher({
+        cache: blockCache,
+        limiter: pickerPrefetchLimiter,
+        max: PICKER_PREFETCH_MAX,
+        decide: function (text, codeFragments) {
+          return decidePickerPrefetch(text, codeFragments, pickerPrefetchConfig);
+        },
+        request: pickerPrefetchRequest
+      });
+    }
+    return pickerPrefetcher;
+  }
+
+  /**
+   * HTML 候选：复用整页/批量用的 collectLeafTextBlocks（可见性、交互元素、代码块、
+   * 折叠、已翻译、控件附属文本等过滤全都在这一处），再按视口 + 光标排序。
+   * 文本来自与点击路径完全相同的 buildTranslatableText → 缓存键一致，点击才能命中。
+   */
+  function collectPickerPrefetchCandidates() {
+    var blocks = collectLeafTextBlocks(document.body);
+    var candidates = [];
+    var viewportWidth = window.innerWidth;
+    var viewportHeight = window.innerHeight;
+    for (var i = 0; i < blocks.length; i++) {
+      var rect = blocks[i].getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) continue;
+      // 视口外的块先跳过：长页面上不必为它们构造文本（排序还会再判一次）
+      if (rect.right <= 0 || rect.left >= viewportWidth) continue;
+      if (rect.bottom <= 0 || rect.top >= viewportHeight) continue;
+      var built = buildTranslatableText(blocks[i]);
+      candidates.push({
+        order: candidates.length,
+        left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom,
+        text: built.text,
+        codeFragments: built.fragments
+      });
+    }
+    return rankPickerPrefetchCandidates(candidates, pickerCursor, {
+      width: viewportWidth,
+      height: viewportHeight
+    });
+  }
+
+  /**
+   * PDF 候选：只取**当前页**的段落模型（点击命中的 para.text 就是这把缓存键）。
+   * 密集表格单元这类「不值得原位翻译」的碎片不预取（用户点了仍然照常翻译）。
+   */
+  function collectPdfPickerPrefetchCandidates(pageEl) {
+    var candidates = [];
+    if (!pageEl) return candidates;
+    var paras = collectPdfParagraphs(pageEl);
+    var pageRect = pageEl.getBoundingClientRect();
+    for (var i = 0; i < paras.length; i++) {
+      var para = paras[i];
+      if (!para || !para.text || para.text.trim().length < MIN_TEXT_LENGTH) continue;
+      if (!isTranslatablePdfBlock(para)) continue;
+      candidates.push({
+        order: candidates.length,
+        left: pageRect.left + para.left, top: pageRect.top + para.top,
+        right: pageRect.left + para.right, bottom: pageRect.top + para.bottom,
+        text: para.text,
+        codeFragments: null
+      });
+    }
+    return rankPickerPrefetchCandidates(candidates, pickerCursor, {
+      width: window.innerWidth,
+      height: window.innerHeight
+    });
+  }
+
+  /**
+   * PDF 当前页：光标所在页优先，否则取视口内可见面积最大的一页。
+   * 只看一页——进入模式时不预取别的页。
+   */
+  function currentPdfPage() {
+    var pages = [].slice.call(document.querySelectorAll('#viewerContainer .page, .pdfViewer .page'));
+    if (!pages.length) return null;
+    var best = null;
+    var bestVisible = 0;
+    for (var i = 0; i < pages.length; i++) {
+      var rect = pages[i].getBoundingClientRect();
+      var visibleY = Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, 0);
+      var visibleX = Math.min(rect.right, window.innerWidth) - Math.max(rect.left, 0);
+      if (visibleY <= 0 || visibleX <= 0) continue;
+      // 光标落在这页上：就是当前页
+      if (pickerCursor && pickerCursor.x >= rect.left && pickerCursor.x <= rect.right &&
+          pickerCursor.y >= rect.top && pickerCursor.y <= rect.bottom) {
+        return pages[i];
+      }
+      if (visibleY > bestVisible) {
+        bestVisible = visibleY;
+        best = pages[i];
+      }
+    }
+    return best;
+  }
+
+  /** 页标识：PDF.js 的 data-page-number 优先，其次文档顺序 */
+  function pdfPageKey(pageEl) {
+    var number = pageEl.getAttribute('data-page-number');
+    if (number) return 'pdf:' + number;
+    var pages = [].slice.call(document.querySelectorAll('#viewerContainer .page, .pdfViewer .page'));
+    return 'pdf:' + (pages.indexOf(pageEl) + 1);
+  }
+
+  /** 对某一页发起预取（进入模式与 PDF 翻页共用同一条路径） */
+  function prefetchPickerPage(pageEl, pageKey) {
+    // 页变了：先放弃旧页在途的预取（真正中止 fetch，不等它跑完）
+    if (pickerPrefetchPage !== null && pickerPrefetchPage !== pageKey && pickerPrefetcher) {
+      pickerPrefetcher.cancelPage(pickerPrefetchPage);
+    }
+    pickerPrefetchPage = pageKey;
+    getPickerPrefetcher().prefetch(collectPdfPickerPrefetchCandidates(pageEl), pageKey);
+  }
+
+  /**
+   * 进入选段模式即预取：首屏内、光标附近最多 3 个短块。
+   * 门控（开关 + 实际生效的远程模式 + ≤100 码点）单点在 decidePickerPrefetch 里判定；
+   * 任何失败都完全静默，不影响 picker 的进入、点选与译文插入。
+   */
+  function startPickerPrefetch() {
+    pickerPrefetchPage = null;
+    bindPdfPageWatch();
+    window.loadConfig().then(function (config) {
+      // 配置异步到达：期间已退出选段模式就不再发车
+      if (!pickerActive) return;
+      pickerPrefetchConfig = config || {};
+      if (isPdfViewerPage()) {
+        var pageEl = currentPdfPage();
+        if (!pageEl) return;
+        prefetchPickerPage(pageEl, pdfPageKey(pageEl));
+        return;
+      }
+      pickerPrefetchPage = 'html';
+      getPickerPrefetcher().prefetch(collectPickerPrefetchCandidates(), 'html');
+    }).catch(function () {
+      // 预取失败（含配置读取失败）完全静默：只有用户主动发起的请求失败才提示
+    });
+  }
+
+  /** 退出选段模式（Esc / 取消 / 还原 / 点击完成）：中止全部在途预取 */
+  function stopPickerPrefetch() {
+    if (pickerPrefetcher) pickerPrefetcher.cancelAll();
+    pickerPrefetchPage = null;
+    unbindPdfPageWatch();
+  }
+
+  /** 用户点了某段文本：领取它的预取，退出模式就不会把这次请求掐掉 */
+  function adoptPickerPrefetchTexts(texts) {
+    if (!pickerPrefetcher) return;
+    pickerPrefetcher.adopt(texts || []);
+  }
+
+  /** 点击的是块（可能是容器）：接管这一块（或它的全部叶子块）的预取 */
+  function adoptPickerPrefetch(blockEl) {
+    if (!pickerPrefetcher || !blockEl) return;
+    var texts = [];
+    if (isLeafTextBlock(blockEl)) {
+      texts.push(buildTranslatableText(blockEl).text);
+    } else {
+      collectLeafTextBlocks(blockEl).forEach(function (el) {
+        texts.push(buildTranslatableText(el).text);
+      });
+    }
+    adoptPickerPrefetchTexts(texts);
+  }
+
+  /** PDF 翻页监听：只监听当前文档的滚动容器（滚动/缩放都会改变「当前页」） */
+  function bindPdfPageWatch() {
+    if (!isPdfViewerPage() || pdfPageWatchEl) return;
+    var container = document.getElementById('viewerContainer');
+    if (!container) return;
+    pdfPageWatchEl = container;
+    container.addEventListener('scroll', onPdfPageChange, { capture: true, passive: true });
+    window.addEventListener('resize', onPdfPageChange);
+  }
+
+  function unbindPdfPageWatch() {
+    if (pdfPageWatchTimer !== null) {
+      clearTimeout(pdfPageWatchTimer);
+      pdfPageWatchTimer = null;
+    }
+    if (!pdfPageWatchEl) return;
+    pdfPageWatchEl.removeEventListener('scroll', onPdfPageChange, true);
+    pdfPageWatchEl = null;
+    window.removeEventListener('resize', onPdfPageChange);
+  }
+
+  /**
+   * PDF 翻页/换页：放弃上一页在途的预取（后台真正中止 fetch，不等它跑完），
+   * 新页按同一规则重新取 ≤3 块。同一页内滚动不产生任何请求（防抖后 key 不变）。
+   */
+  function onPdfPageChange() {
+    if (!pickerActive || !isPdfViewerPage()) return;
+    if (pdfPageWatchTimer !== null) clearTimeout(pdfPageWatchTimer);
+    pdfPageWatchTimer = setTimeout(function () {
+      pdfPageWatchTimer = null;
+      if (!pickerActive) return;
+      // 配置还没读到：进入模式那次加载会预取当时的当前页
+      if (!pickerPrefetchConfig) return;
+      var pageEl = currentPdfPage();
+      if (!pageEl) return;
+      var pageKey = pdfPageKey(pageEl);
+      if (pageKey === pickerPrefetchPage) return;
+      prefetchPickerPage(pageEl, pageKey);
+    }, 180);
+  }
+
   // ==================== 选区模式 ====================
 
   var pickerActive = false;
@@ -408,12 +919,15 @@ var fabMenuHideTimer = null;
 
     Toast.show('点击要翻译的区块，按 Esc 退出', 'info');
     debugLog(LOG_PREFIX, 'Picker mode entered');
+    // 进入即预取：首屏内、光标附近最多 3 个短块（失败静默，不影响点选）
+    startPickerPrefetch();
   }
 
   function exitPickerMode() {
     if (!pickerActive) return;
     pickerActive = false;
     currentPick = null;
+    currentPdfPara = null;
 
     document.removeEventListener('mousemove', onPickerMove, true);
     document.removeEventListener('click', onPickerClick, true);
@@ -425,6 +939,8 @@ var fabMenuHideTimer = null;
       overlay = null;
     }
     document.body.style.userSelect = savedUserSelect || '';
+    // 退出即取消：在途预取真正中止（点击接管的那些由请求方继续）
+    stopPickerPrefetch();
     debugLog(LOG_PREFIX, 'Picker mode exited');
   }
 
@@ -868,6 +1384,27 @@ var fabMenuHideTimer = null;
   }
 
   /**
+   * PDF 单段点击后的进行中骨架：按段落坐标盖一块静态占位，提示“正在翻译”。
+   * 只是视觉占位——类名与 .ai-pdf-translation 区分开，不参与 usedBands/碰撞裁剪；
+   * 译文到达后摘掉骨架，再由 insertPdfTranslationBox 一次性估算并定位真实浮层。
+   */
+  function createPdfPendingSkeleton(pageEl, para) {
+    var box = document.createElement('div');
+    box.className = 'ai-pdf-translation-pending';
+    box.setAttribute('data-ai-translated', 'pending');
+    box.setAttribute('aria-hidden', 'true');
+    box.style.setProperty('left', para.left + 'px', 'important');
+    box.style.setProperty('top', para.top + 'px', 'important');
+    box.style.setProperty('width', Math.max(16, para.right - para.left) + 'px', 'important');
+    box.style.setProperty('height', Math.max(14, para.bottom - para.top) + 'px', 'important');
+    if (window.getComputedStyle(pageEl).position === 'static') {
+      pageEl.style.setProperty('position', 'relative');
+    }
+    pageEl.appendChild(box);
+    return box;
+  }
+
+  /**
    * 插入后再量一次真实位置，与已有浮层碰撞就裁高度（或放弃）。
    * 前面的估算受"并发翻译完成顺序"影响，不能保证零重叠；这里做最后的硬保证。
    */
@@ -900,18 +1437,33 @@ var fabMenuHideTimer = null;
   }
 
   /** 翻译单个 PDF 段落（复用缓存上下文与请求代际） */
-  async function translatePdfParagraph(pageEl, para, blocks) {
+  async function translatePdfParagraph(pageEl, para, blocks, options) {
     if (!para || !para.text || para.text.length < MIN_TEXT_LENGTH) return null;
     var key = para.topPct.toFixed(2) + ':' + para.leftPct.toFixed(2);
     if (pageEl.querySelector('.' + PDF_TRANSLATION_CLASS + '[data-key="' + key + '"]')) return null;
 
     var token = pageGeneration.epoch();
-    var translation = await blockCache.withCache(para.text, function () {
-      return translateWithSplitting(para.text).then(function (value) {
-        if (!pageGeneration.isCurrent(token)) throw new Error('STALE_TRANSLATION');
-        return value;
-      });
-    });
+    // #78 预取命中：内存缓存直接出浮层（连骨架都不建、绝不重复请求），
+    // 点击是用户真实读取：读取动作会把预取条目提升为正式缓存条目（落盘）
+    var translation = blockCache.getCache(para.text, { mode: pageActualMode || undefined });
+    if (translation === undefined) {
+      // 进行中骨架只给 picker 单段入口；整页批量（translatePdfVisiblePages）保持原行为
+      var skeleton = options && options.pending ? createPdfPendingSkeleton(pageEl, para) : null;
+      try {
+        translation = await blockCache.withCache(para.text, function () {
+          // PDF 批量（并发 3）与 picker 单段同样计入全页预算
+          return pickerPrefetchLimiter.run(function () {
+            return translateWithSplitting(para.text).then(function (value) {
+              if (!pageGeneration.isCurrent(token)) throw new Error('STALE_TRANSLATION');
+              return { value: value.translation, mode: value.mode };
+            });
+          }, { user: true });
+        }, { mode: pageActualMode || undefined });
+      } finally {
+        // 成功/失败/过期都摘掉骨架；真实浮层随后一次性定位，绝不边流边重排
+        if (skeleton) skeleton.remove();
+      }
+    }
     if (!pageGeneration.isCurrent(token)) return null;
     return insertPdfTranslationBox(pageEl, para, translation, blocks);
   }
@@ -1156,7 +1708,9 @@ var fabMenuHideTimer = null;
     if (isPdfViewerPage() && currentPdfPara) {
       var job = currentPdfPara;
       currentPdfPara = null;
-      translatePdfParagraph(job.pageEl, job.para)
+      // 点击接管这次预取：紧接着的退出模式不会把它掐掉（结果由同键请求复用，不重复发）
+      adoptPickerPrefetchTexts([job.para.text]);
+      translatePdfParagraph(job.pageEl, job.para, null, { pending: true })
         .catch(function (err) {
           console.warn(LOG_PREFIX, 'PDF paragraph translation failed:', err);
           Toast.show(err.message || '翻译失败', 'error');
@@ -1167,6 +1721,8 @@ var fabMenuHideTimer = null;
 
     var target = currentPick;
     if (target) {
+      // 点击接管预取（容器块接管它的全部叶子块）：退出模式时这支请求继续跑
+      adoptPickerPrefetch(target);
       translatePickedBlock(target).then(function (result) {
         // PDF 文本层没有可翻译块时不再是"点了没反应"
         if (result && result.translated === 0) {
@@ -1195,8 +1751,10 @@ var fabMenuHideTimer = null;
     if (e.target && e.target.closest && e.target.closest('.ai-translate-fab, .ai-fab-menu, #ai-translate-toast')) {
       return;
     }
-    // 点空白（无 currentPick）退出
-    if (!currentPick) {
+    // 点空白退出：HTML 路径看 currentPick，PDF 段落只记在 currentPdfPara 上
+    // （真实鼠标序列 mousemove → mousedown → click 里，PDF 的 currentPick 恒为 null）。
+    // 只看 currentPick 会让 mousedown 先退出模式并移除 click 监听，PDF 段落永远点不翻译。
+    if (!currentPick && !currentPdfPara) {
       exitPickerMode();
     }
   }
@@ -1206,6 +1764,8 @@ var fabMenuHideTimer = null;
   function revertAll() {
     // 推进代际：所有在途翻译（单块 + 整页批次 + PDF 段落）立即作废，不再插入译文
     pageGeneration.invalidate();
+    // 还原也是「退出/放弃」：在途预取一并中止（后台真正断开 fetch）
+    stopPickerPrefetch();
     revertPdfTranslations();
     var translations = document.querySelectorAll('.ai-translation');
     for (var i = 0; i < translations.length; i++) {
@@ -1640,7 +2200,13 @@ var fabMenuHideTimer = null;
   // UI 主题切换：设置页改 uiTheme 后，已存在的 FAB/菜单/译文块即时换肤
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener(function (changes, area) {
-      if (area !== 'sync' || !changes.uiTheme) return;
+      if (area !== 'sync') return;
+      // 翻译模式/密钥/模型/端点变化：此前记录的实际生效模式可能已过期，交给下一次响应重新确定
+      if (changes.translationMode || changes.apiKey || changes.model ||
+          changes.customModel || changes.apiBaseUrl) {
+        pageActualMode = '';
+      }
+      if (!changes.uiTheme) return;
       uiTheme = normalizeTheme(changes.uiTheme.newValue);
       Toast.setTheme(uiTheme);
       syncThemeToExisting();

@@ -28,6 +28,79 @@ const HEADED = process.argv.includes('--headed');
 const SHARED_TEXT = 'The quick brown fox jumps over the lazy dog for the smoke test.';
 const EXPECTED = '[译]' + SHARED_TEXT;
 
+// 流式用例：mock 只在「请求真的带 stream:true」且文本带标记时回 SSE，
+// 其余请求继续回普通 JSON——顺带覆盖「网关无视流式参数」的降级路径。
+const STREAM_TEXT = '[stream] The quick brown fox jumps over the lazy dog for the streaming smoke test.';
+const STREAM_EXPECTED = '[译]' + STREAM_TEXT;
+const BURST_TEXT = '[burst] Dense streaming chunks should be merged before hitting the DOM.';
+const BURST_EXPECTED = '[译]' + BURST_TEXT;
+// 推理原文：解析层必须丢弃，绝不能进结果区
+const STREAM_REASONING = 'THINKING-DRAFT-MUST-NOT-RENDER';
+// 分片间隔可由环境变量拉长，避免「首增量先于完成」的断言被调度抖动影响
+const STREAM_CHUNK_DELAY_MS = Number(process.env.E2E_STREAM_DELAY_MS || 120);
+const STREAM_TAIL_DELAY_MS = Number(process.env.E2E_STREAM_TAIL_MS || 500);
+
+// 流式健壮性用例（issue #75）。夹具按文本标记选择行为，并记录请求/断连观测：
+//   [stream] / [burst]  正常 SSE（已有用例）
+//   [think]             先推 3 段推理（每段间隔 > 1s）再推正文 →「思考中 · Ns」计时
+//   [abortmid]          吐 2 片正文后直接掐断连接（模拟超时/断网）→ 半截必须保留；
+//                       同一文本的第二次请求恢复正常，用于验证「重试」按钮
+//   [sseempty]          声明流式但解析为空 → 既有错误文案
+const THINK_TEXT = '[think] Reasoning chunks must drive the thinking stopwatch, never render.';
+const ABORT_TEXT = '[abortmid] Streaming text that gets cut in the middle of a shard.';
+const EMPTY_SSE_TEXT = '[sseempty] A gateway that claims streaming but produces no content.';
+const JSON_TEXT = 'A gateway that ignores the stream flag and returns plain JSON.';
+const CLOSE_TEXT = '[stream] Closing the popup must abort the in-flight request.';
+const SLOW_TEXT = '[slow] Sparse chunks keep the in-progress state beyond eight seconds.';
+
+// 预取用例（ticket #77）：图标出现即预取（用户还没点），点击命中预取结果 →
+// 立即出译文且**不再发请求**。长文本（>100 码点）不预取；标记 [prefail] 的
+// 文本让 mock 一律返回 400，用来证明预取失败完全静默、点击时才走正常报错。
+const PREFETCH_TEXT = '[prefetch] The quick brown fox jumps over the lazy dog six times.';
+const PREFETCH_EXPECTED = '[译]' + PREFETCH_TEXT;
+const PREFETCH_LONG_TEXT =
+  '[prefetch-long] ' + 'The quick brown fox jumps over the lazy dog again and again.'.repeat(2);
+const PREFETCH_FAIL_TEXT = '[prefail] A failing prefetch must stay completely silent for the user.';
+const PREFETCH_CANCEL_TEXT = '[slow] A newer selection must abort this prefetch request.';
+const PREFETCH_OFF_TEXT = '[prefetch-off] The switch must stop prefetch requests entirely.';
+const PREFETCH_INFLIGHT_TEXT = '[delay] Clicking while the prefetch is still in flight shares it.';
+
+// 选段模式预取用例（ticket #78）：进入选段模式即预取首屏内最多 3 个短块（不点也发），
+// 点击命中不再发第二次请求；首屏之外与超过门槛的块不预取；Esc 退出真正中止在途请求。
+const PICKER_SHORT_A = '[pk-a] The first short block on the first screen is prefetched before any click.';
+const PICKER_SHORT_B = '[pk-b] The second short block on the first screen completes the picker budget.';
+const PICKER_SHORT_C = '[pk-c] The third short block on the first screen is prefetched as well.';
+const PICKER_LONG_TEXT =
+  '[pk-long] ' + 'This block is far too long to be prefetched by the picker. '.repeat(2);
+const PICKER_FAR_TEXT = '[pk-far] This block sits below the first screen and must never be prefetched.';
+const PICKER_SLOW_A = '[slow] The first slow picker prefetch must be aborted when the mode is cancelled.';
+const PICKER_SLOW_B = '[slow] The second slow picker prefetch must also be aborted on cancellation.';
+const PICKER_SLOW_C = '[slow] The third slow picker prefetch must never start after cancellation.';
+
+// 侧边栏流式（spec #72「侧边栏流式」）：侧边栏页当普通标签页打开，结果区按 50ms 合并逐片增长，
+// 期间输入框与「翻译」按钮的屏幕坐标必须一点不动，完成后移除流式类恢复自然高度。
+// 末尾不留空格：sidepanel.js 的 doTranslate → runTranslation 拿的是 textarea.value.trim()，
+// 常量带尾随空格会让「发出的文本」与断言用的常量差一个字符（请求数断言会莫名变 0）。
+const SIDEPANEL_TEXT = ('[stream] ' +
+  ('The side panel result area keeps growing while the input box and the translate button stay ' +
+    'exactly where they were. ').repeat(10)).trim();
+
+// 区块骨架（spec #72「骨架出现但译文一次性插入」）：这个块 203 码点 > 预取门槛 100，
+// 所以进入选段模式不会被预取，点击必然走「pending 骨架 → 真实请求 → 一次性插入」。
+// [delay] 让 mock 把响应压 2 秒，骨架留出可观测窗口（不是靠调度抖动抢一帧）。
+const SKELETON_TEXT = '[delay] ' +
+  'This long block is never prefetched because it is far longer than one hundred code points, ' +
+  'so clicking it always shows the pending skeleton before the translated text arrives in one single piece.';
+
+// PDF 单段骨架（同一条规格）：用独立的一份单页 PDF，避免与「翻译本页」互踩缓存与浮层。
+// 文本 105 码点 > 100（不预取），单行 10pt（高度 < 16px，也不进 PDF 预取候选），
+// [delay] 给骨架同样留出 2 秒窗口。
+const PDF_SKELETON_TEXT =
+  '[delay] A PDF paragraph shows the pending skeleton while the slow translation request is still in flight.';
+
+/** 夹具观测：请求日志（含 stream 标记）与「客户端提前断开」计数 */
+const fixtureState = { requests: [], earlyCloses: 0 };
+
 const results = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -59,16 +132,19 @@ function findChrome() {
 
 // ---------- 测试页 + OpenAI 兼容 mock ----------
 
-// 最小合法 PDF（带 xref 偏移）：单页 + Helvetica 文本，用来实测 vendored PDF.js 能否加载/渲染文本层
-function makeMinimalPdf() {
-  const content = 'BT /F1 24 Tf 40 120 Td (Hello PDF.js vendored) Tj ET';
+// 最小合法 PDF（带 xref 偏移）：单页 + Helvetica 文本，用来实测 vendored PDF.js 能否加载/渲染文本层。
+// options.content / options.mediaBox 用于第二份「慢速单段」PDF（骨架用例）——默认值保持既有夹具原样。
+function makeMinimalPdf(options) {
+  const opts = options || {};
+  const content = opts.content || 'BT /F1 24 Tf 40 120 Td (Hello PDF.js vendored) Tj ET';
+  const mediaBox = opts.mediaBox || '0 0 400 200';
   const objects = [
     // 关键：必须带一个 AcroForm 文本域。PDFScriptingManager.setDocument 在「无表单字段
     // 且无 JS 动作」时会提前 return，永远不会去建 QuickJS 沙箱——那样 sandbox 包装丢了
     // 具名导出也测不出来（表现为 PDF 表单脚本静默坏掉 + 控制台一条 setDocument 报错）。
     '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >> >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Resources << /Font << /F1 5 0 R /Helv 7 0 R >> >> /Contents 4 0 R /Annots [6 0 R] >>',
+    `<< /Type /Page /Parent 2 0 R /MediaBox [${mediaBox}] /Resources << /Font << /F1 5 0 R /Helv 7 0 R >> >> /Contents 4 0 R /Annots [6 0 R] >>`,
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     '<< /Type /Annot /Subtype /Widget /FT /Tx /T (smokeField) /Rect [40 40 240 70] /P 3 0 R /F 4 /DA (/Helv 12 Tf 0 g) >>',
@@ -89,6 +165,77 @@ function makeMinimalPdf() {
   return Buffer.from(out, 'latin1');
 }
 
+function sseData(payload) {
+  return 'data: ' + JSON.stringify(payload) + '\n\n';
+}
+
+/** 把完整译文切成 n 片（按码点切，避免切断代理对） */
+function splitForStream(text, n) {
+  const chars = Array.from(text);
+  const size = Math.max(1, Math.ceil(chars.length / n));
+  const pieces = [];
+  for (let i = 0; i < chars.length; i += size) pieces.push(chars.slice(i, i + size).join(''));
+  return pieces;
+}
+
+/**
+ * 按分片、带延迟地写 SSE（mode 决定夹具行为）：
+ *  - 'normal'  ：先发一条 reasoning_content 增量（证明推理原文被忽略），正文分片间隔
+ *                > 50ms 节流窗口，[DONE] 前再压一段长延迟，让「首个增量进入 DOM」
+ *                与「完成」之间有可观测的时间差
+ *  - 'burst'   ：分片密集到达，用于断言 DOM 更新次数被节流合并
+ *  - 'think'   ：先推 3 段推理（每段间隔 > 1s，驱动「思考中 · Ns」）再推正文
+ *  - 'abortmid'：吐 2 片正文后 destroy() 掐断连接（模拟超时/断网），半截必须留在 DOM
+ *  - 'empty'   ：只有推理 + [DONE]，正文为空 → 声明流式却解析为空
+ */
+async function writeSseStream(res, full, mode) {
+  const write = (payload) => {
+    if (res.destroyed || res.writableEnded) return false;
+    res.write(sseData(payload));
+    return true;
+  };
+  if (mode === 'think') {
+    for (const piece of splitForStream(STREAM_REASONING, 3)) {
+      await sleep(1100);
+      if (!write({ choices: [{ delta: { reasoning_content: piece } }] })) return;
+    }
+  } else {
+    if (!write({ choices: [{ delta: { reasoning_content: STREAM_REASONING } }] })) return;
+  }
+  if (mode === 'empty') {
+    if (res.destroyed || res.writableEnded) return;
+    res.write('data: [DONE]\n\n');
+    res.end();
+    return;
+  }
+  // 稀疏分片：让「进行中」持续 8 秒以上（验证显式状态驱动的长耗时提示，不靠占位文案比较）
+  if (mode === 'slow') {
+    for (const piece of splitForStream(full, 5)) {
+      await sleep(1800);
+      if (!write({ choices: [{ delta: { content: piece } }] })) return;
+    }
+    if (res.destroyed || res.writableEnded) return;
+    res.write('data: [DONE]\n\n');
+    res.end();
+    return;
+  }
+  const pieces = splitForStream(full, mode === 'burst' ? 8 : 5);
+  for (let i = 0; i < pieces.length; i++) {
+    await sleep(mode === 'burst' ? 5 : STREAM_CHUNK_DELAY_MS);
+    if (!write({ choices: [{ delta: { content: pieces[i] } }] })) return;
+    // 半截中断：给客户端 200ms 把前两片渲染出来，然后掐断连接（不写 [DONE]）
+    if (mode === 'abortmid' && i === 1) {
+      await sleep(200);
+      res.destroy();
+      return;
+    }
+  }
+  if (mode !== 'burst') await sleep(STREAM_TAIL_DELAY_MS);
+  if (res.destroyed || res.writableEnded) return;
+  res.write('data: [DONE]\n\n');
+  res.end();
+}
+
 function startFixture() {
   // 除正文段落外，再放一组「控件附属文本」：复制按钮的 hover 提示 / sr-only 标签 /
   // role=tooltip / aria-hidden。这些不该被整页翻译当成正文（真实案例：文档站的
@@ -102,6 +249,14 @@ function startFixture() {
 </style></head>
 <body style="font:16px system-ui;max-width:720px;margin:40px auto">
 <p id="target">${SHARED_TEXT}</p>
+<!-- 预取用例（ticket #77）：短文本 → 图标出现即预取；长文本 → 不预取；
+     [prefail] → mock 返回 400，预取失败必须完全静默 -->
+<p id="prefetch-target">${PREFETCH_TEXT}</p>
+<p id="prefetch-long">${PREFETCH_LONG_TEXT}</p>
+<p id="prefetch-fail">${PREFETCH_FAIL_TEXT}</p>
+<p id="prefetch-cancel">${PREFETCH_CANCEL_TEXT}</p>
+<p id="prefetch-off">${PREFETCH_OFF_TEXT}</p>
+<p id="prefetch-inflight">${PREFETCH_INFLIGHT_TEXT}</p>
 <div class="code-wrap">
   <pre><code>go build -o lattice ./cmd/server</code></pre>
   <div class="hover-tip shown" id="tip">Copy code to clipboard</div>
@@ -120,16 +275,60 @@ function startFixture() {
   <p id="abs-wide">This paragraph sits in a wide absolutely positioned panel and must still be translated.</p>
 </div>
 </body></html>`;
+
+  // 选段模式预取夹具（ticket #78）：首屏内 3 个短块 + 1 个超门槛块 + 1 个首屏外块。
+  // 视口内可预取的正好 3 个 → 请求数必须是 3，且不点也会发。
+  const pickerHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Picker Prefetch</title>
+<style>body{font:16px system-ui;margin:0;padding:24px;max-width:720px}</style></head>
+<body>
+<p id="pk-a">${PICKER_SHORT_A}</p>
+<p id="pk-b">${PICKER_SHORT_B}</p>
+<p id="pk-c">${PICKER_SHORT_C}</p>
+<p id="pk-long">${PICKER_LONG_TEXT}</p>
+<p id="pk-far" style="margin-top:2400px">${PICKER_FAR_TEXT}</p>
+</body></html>`;
+
+  // 取消夹具：首屏内 3 个慢速短块。预取预算只有 2 路 → 2 条在途、1 条排队；
+  // Esc 退出必须把在途的两条 truly 中止（mock 观测到连接提前关闭），排队的那条不得发车。
+  const pickerCancelHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Picker Cancel</title>
+<style>body{font:16px system-ui;margin:0;padding:24px;max-width:720px}</style></head>
+<body>
+<p id="ck-a">${PICKER_SLOW_A}</p>
+<p id="ck-b">${PICKER_SLOW_B}</p>
+<p id="ck-c">${PICKER_SLOW_C}</p>
+</body></html>`;
+
+  // 区块骨架夹具（spec #72「骨架出现但译文一次性插入」）：整页只有一个块，且 203 码点 > 100，
+  // 所以进入选段模式不会预取它 —— 点击必然走真实请求，「pending 骨架」也就必然出现。
+  const skeletonHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Block Skeleton</title>
+<style>body{font:16px system-ui;margin:0;padding:24px;max-width:720px}</style></head>
+<body>
+<p id="sk-block">${SKELETON_TEXT}</p>
+</body></html>`;
+
   const pdfBytes = makeMinimalPdf();
+  // 第二份单页 PDF（PDF 单段骨架用例）：单行 10pt、105 码点、带 [delay] 标记。
+  // 文本来自字符串字面量，不含需要转义的括号，可以直接嵌进 PDF 字符串。
+  const slowPdfBytes = makeMinimalPdf({
+    content: `BT /F1 10 Tf 24 100 Td (${PDF_SKELETON_TEXT}) Tj ET`,
+    mediaBox: '0 0 900 200',
+  });
   const server = createServer((req, res) => {
-    if (req.url === '/test.pdf') {
+    if (req.url === '/test.pdf' || req.url === '/slow.pdf') {
+      const bytes = req.url === '/test.pdf' ? pdfBytes : slowPdfBytes;
       res.writeHead(200, {
         'Content-Type': 'application/pdf',
-        'Content-Length': pdfBytes.length,
+        'Content-Length': bytes.length,
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Headers': '*',
       });
-      res.end(pdfBytes);
+      res.end(bytes);
+      return;
+    }
+    if (req.url === '/picker' || req.url === '/picker-cancel' || req.url === '/skeleton') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      const html = { '/picker': pickerHtml, '/picker-cancel': pickerCancelHtml, '/skeleton': skeletonHtml }[req.url];
+      res.end(html);
       return;
     }
     if (req.url.startsWith('/v1/')) {
@@ -143,15 +342,74 @@ function startFixture() {
           /* 忽略非 JSON 请求体 */
         }
         const userText = parsed?.messages?.find((m) => m.role === 'user')?.content ?? '';
+        const burst = userText.includes('[burst]');
+        const isThink = userText.includes('[think]');
+        const isEmptySse = userText.includes('[sseempty]');
+        const isAbort = userText.includes('[abortmid]');
+        const isSlow = userText.includes('[slow]');
+        const record = {
+          text: userText,
+          stream: parsed?.stream === true,
+          earlyClose: false,
+          // 响应体已完整写出：预取用例据此判断「结果已经回到内容脚本」，避免按固定时长猜
+          finished: false,
+        };
+        // [abortmid] 只在首次请求时掐断：重试（同文本第二次请求）必须能成功
+        const abortThisTime = isAbort && !fixtureState.requests.some((r) => r.text === userText);
+        fixtureState.requests.push(record);
+        // [prefail]：预取失败静默用例的注入点。4xx 不重试 → 失败确定且很快。
+        if (userText.includes('[prefail]')) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'mock rejects this text' } }));
+          return;
+        }
+        const wantsSse = parsed?.stream === true && (
+          burst || isThink || isEmptySse || isAbort || isSlow || userText.includes('[stream]')
+        );
+        if (wantsSse) {
+          let mode = 'normal';
+          if (burst) mode = 'burst';
+          else if (isThink) mode = 'think';
+          else if (isEmptySse) mode = 'empty';
+          else if (isSlow) mode = 'slow';
+          else if (abortThisTime) mode = 'abortmid';
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache',
+          });
+          // 观测「客户端提前断开」：后台中止在途请求时 fetch 会真的断开连接
+          res.on('close', () => {
+            if (!res.writableEnded) {
+              fixtureState.earlyCloses++;
+              record.earlyClose = true;
+            }
+          });
+          writeSseStream(res, '[译]' + userText, mode).catch(() => {
+            /* 客户端提前断开：忽略 */
+          });
+          return;
+        }
+        // [delay]：慢一点返回普通 JSON，制造「预取还在途中，用户已经点了」的窗口，
+        // 用来验证同键在途去重（点击复用那一次请求，而不是再发一次）
+        if (userText.includes('[delay]')) {
+          setTimeout(() => {
+            if (res.destroyed || res.writableEnded) return;
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '[译]' + userText } }] }));
+            record.finished = true;
+          }, 2000);
+          return;
+        }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '[译]' + userText } }] }));
+        record.finished = true;
       });
       return;
     }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(html);
   });
-  return new Promise((resolve) => server.listen(FIXTURE_PORT, '127.0.0.1', () => resolve(server)));
+  return new Promise((resolve) => server.listen(FIXTURE_PORT, '127.0.0.1', () => resolve({ server, state: fixtureState })));
 }
 
 // ---------- 最小 CDP 客户端 ----------
@@ -210,6 +468,7 @@ async function main() {
   }
 
   const fixture = await startFixture();
+  const fixtureState = fixture.state;
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ext-e2e-'));
   const args = [
     ...(HEADED ? [] : ['--headless=new']),
@@ -285,6 +544,77 @@ async function main() {
     check('当前选中项为写入的 deepseek-flash',
       modelList.selected === 'deepseek-flash' && modelList.imageSelected === 'deepseek-flash', JSON.stringify(modelList));
 
+    // 2.1.1) 「流式输出」开关：默认开启（config.js 默认值 → 设置页控件）
+    const streamSwitch = await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+        const el = document.getElementById('streamOutput');
+        return JSON.stringify({ exists: !!el, checked: !!(el && el.checked), label: el ? (el.closest('label') || {}).textContent : '' });
+      })()`,
+      returnByValue: true,
+    }, optSession);
+    const streamSwitchState = JSON.parse(streamSwitch.result?.result?.value || '{}');
+    check('设置页「流式输出」开关存在且默认开启',
+      streamSwitchState.exists === true && streamSwitchState.checked === true &&
+        String(streamSwitchState.label).includes('流式输出'),
+      JSON.stringify(streamSwitchState));
+
+    // 2.1.2) 「预翻译」开关：默认开启 + 内联隐私说明；本地模式下置灰并解释原因
+    const prefetchSwitch = await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+        const el = document.getElementById('prefetchTranslation');
+        const row = el ? el.closest('.form-row') : null;
+        const hint = document.getElementById('prefetchLocalHint');
+        return JSON.stringify({
+          exists: !!el,
+          checked: !!(el && el.checked),
+          disabled: !!(el && el.disabled),
+          row: row ? row.textContent : '',
+          localHintHidden: !!(hint && hint.hidden),
+        });
+      })()`,
+      returnByValue: true,
+    }, optSession);
+    const prefetchSwitchState = JSON.parse(prefetchSwitch.result?.result?.value || '{}');
+    check('设置页「预翻译」开关存在且远程默认开启，内联说明会把未点击的短文本发给 API',
+      prefetchSwitchState.exists === true && prefetchSwitchState.checked === true &&
+        prefetchSwitchState.disabled === false &&
+        String(prefetchSwitchState.row).includes('未点击的短文本发送到翻译 API') &&
+        String(prefetchSwitchState.row).includes('只存在内存'),
+      JSON.stringify(prefetchSwitchState));
+    check('远程模式下不显示「本地模式暂不支持预取」说明',
+      prefetchSwitchState.localHintHidden === true, JSON.stringify(prefetchSwitchState));
+
+    // 切到本地模式再切回：复选框必须置灰并给出原因（只验证界面表达，不保存设置）
+    const localModeState = await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+        const el = document.getElementById('prefetchTranslation');
+        const hint = document.getElementById('prefetchLocalHint');
+        const local = document.getElementById('modeLocal');
+        local.checked = true;
+        local.dispatchEvent(new Event('change'));
+        const snapshot = {
+          disabled: !!(el && el.disabled),
+          hintVisible: !!(hint && !hint.hidden),
+          hintText: hint ? hint.textContent : '',
+        };
+        const remote = document.getElementById('modeRemote');
+        remote.checked = true;
+        remote.dispatchEvent(new Event('change'));
+        snapshot.restoredEnabled = !(el && el.disabled);
+        snapshot.restoredHintHidden = !!(hint && hint.hidden);
+        return JSON.stringify(snapshot);
+      })()`,
+      returnByValue: true,
+    }, optSession);
+    const localMode = JSON.parse(localModeState.result?.result?.value || '{}');
+    check('本地模式：预翻译开关置灰并说明「本地模式暂不支持预取」',
+      localMode.disabled === true && localMode.hintVisible === true &&
+        String(localMode.hintText).includes('本地模式暂不支持预取'),
+      JSON.stringify(localMode));
+    check('切回远程模式：预翻译开关恢复可交互、原因说明撤下',
+      localMode.restoredEnabled === true && localMode.restoredHintHidden === true,
+      JSON.stringify(localMode));
+
     // 2.2) 选中清单内模型应自动回填它的 API 地址（防「模型/地址错配」404）
     const autofill = await cdp.send('Runtime.evaluate', {
       expression: `(() => {
@@ -356,12 +686,745 @@ async function main() {
       createTranslatorPopup(text);
       var res = await chrome.runtime.sendMessage({ action: 'translate', text: text });
       if (!res || res.success === false) return 'ERROR: ' + (res && res.error);
-      updateTranslationResult(res.translation);
+      renderCompletedText(res.translation);
       return res.translation;
     })()`);
     check('选区翻译返回 mock 译文', translated === EXPECTED, String(translated));
     const popupText = await evalInWorld(`(document.getElementById('ai-translator-popup') || {}).innerText || ''`);
     check('弹窗渲染出译文', String(popupText).includes(EXPECTED), String(popupText).slice(0, 120));
+
+    // 4.0) 流式最小闭环：真实 SSE 分片 + 延迟 → 长连接增量 → 弹窗 DOM
+    // 时刻用页面内 performance.now() 记录，避免 Node 侧轮询间隔掩盖先后关系。
+    // 断言的是顺序：首个（不完整的）增量进入 DOM 的时刻早于完成。
+    const installStreamProbe = () => evalInWorld(`(function(){
+      if (window.__streamProbeObserver) window.__streamProbeObserver.disconnect();
+      window.__streamProbe = { expected: '', first: 0, firstText: '', firstLen: 0, complete: 0,
+        updates: 0, finalText: '', seen: [], sawCursor: false, streamState: null, finalWrites: 0 };
+      var probe = window.__streamProbe;
+      var mo = new MutationObserver(function(){
+        var el = document.querySelector('#ai-translator-popup .translated-text');
+        if (!el) return;
+        if (document.querySelector('#ai-translator-popup .translator-cursor')) probe.sawCursor = true;
+        var t = el.textContent || '';
+        if (!t || t.indexOf('正在翻译') >= 0 || t.indexOf('⏳') >= 0) return;
+        probe.updates++;
+        probe.seen.push(t.length);
+        if (!probe.first) { probe.first = performance.now(); probe.firstText = t; probe.firstLen = t.length; }
+        // 流式期间的无障碍状态：忙碌 + 暂停播报
+        if (!probe.streamState && probe.sawCursor) {
+          probe.streamState = {
+            busy: el.getAttribute('aria-busy'),
+            live: el.getAttribute('aria-live'),
+            cursor: true,
+          };
+        }
+        if (probe.expected && t === probe.expected && !probe.complete) {
+          probe.complete = performance.now();
+          probe.finalText = t;
+          probe.finalWrites++;
+        } else if (probe.expected && t === probe.expected) {
+          probe.finalWrites++;
+        }
+      });
+      mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+      window.__streamProbeObserver = mo;
+      return 'ok';
+    })()`);
+    const startStreamTranslation = (text, expected) => evalInWorld(`(function(){
+      if (typeof translateTextDirectly !== 'function') return 'MISSING translateTextDirectly';
+      window.__streamProbe.expected = ${JSON.stringify(expected)};
+      translateTextDirectly(${JSON.stringify(text)});
+      return 'started';
+    })()`);
+    const readStreamProbe = async () => {
+      const raw = await evalInWorld('JSON.stringify(window.__streamProbe || null)');
+      if (typeof raw !== 'string' || raw[0] !== '{') return null;
+      return JSON.parse(raw);
+    };
+    const waitStreamComplete = async (maxMs) => {
+      const startedAt = Date.now();
+      let probe = null;
+      while (Date.now() - startedAt < maxMs) {
+        await sleep(50);
+        probe = await readStreamProbe();
+        if (probe && probe.complete) return probe;
+      }
+      return probe;
+    };
+
+    await installStreamProbe();
+    const streamStarted = await startStreamTranslation(STREAM_TEXT, STREAM_EXPECTED);
+    check('流式用例已启动（translateTextDirectly 可达）', streamStarted === 'started', String(streamStarted));
+    const streamProbe = await waitStreamComplete(8000);
+    check('流式：首个增量进入弹窗 DOM 的时刻早于完成（首段不完整却已可见）',
+      !!streamProbe && streamProbe.first > 0 && streamProbe.complete > 0 &&
+        streamProbe.first < streamProbe.complete &&
+        streamProbe.firstLen > 0 && streamProbe.firstLen < STREAM_EXPECTED.length,
+      JSON.stringify(streamProbe && {
+        firstMs: Math.round(streamProbe.first),
+        completeMs: Math.round(streamProbe.complete),
+        firstLen: streamProbe.firstLen,
+        expectedLen: STREAM_EXPECTED.length
+      }));
+    if (streamProbe && streamProbe.first > 0) {
+      console.log(`  · 流式时序：首增量 ${Math.round(streamProbe.first)}ms / 完成 ${Math.round(streamProbe.complete)}ms` +
+        `（首段可见时 ${streamProbe.firstLen}/${STREAM_EXPECTED.length} 字符）`);
+    }
+    check('流式：完成文本与网关返回的完整译文逐字一致',
+      !!streamProbe && streamProbe.finalText === STREAM_EXPECTED,
+      String(streamProbe && streamProbe.finalText).slice(0, 160));
+    const streamPopupText = await evalInWorld(`(document.getElementById('ai-translator-popup') || {}).innerText || ''`);
+    check('流式：结果区始终不含模型推理原文',
+      !!streamProbe && !String(streamProbe.firstText).includes(STREAM_REASONING) &&
+        !String(streamProbe.finalText).includes(STREAM_REASONING) &&
+        !String(streamPopupText).includes(STREAM_REASONING),
+      String(streamPopupText).slice(0, 160));
+
+    // 4.0.1) 节流：分片密集到达时结果区不是每片重排一次（8 片 → DOM 更新次数上限 4）
+    await installStreamProbe();
+    const burstStarted = await startStreamTranslation(BURST_TEXT, BURST_EXPECTED);
+    check('节流用例已启动', burstStarted === 'started', String(burstStarted));
+    const burstProbe = await waitStreamComplete(8000);
+    check('流式：密集分片按 50ms 合并写入（DOM 更新次数远小于分片数 8）',
+      !!burstProbe && burstProbe.complete > 0 && burstProbe.updates > 0 && burstProbe.updates <= 4,
+      JSON.stringify(burstProbe && { updates: burstProbe.updates, seenLens: burstProbe.seen }));
+    check('流式（密集分片）：最终文本逐字一致',
+      !!burstProbe && burstProbe.finalText === BURST_EXPECTED,
+      String(burstProbe && burstProbe.finalText).slice(0, 160));
+
+    // 4.0.2) 未改造的一次性消息通道（侧边栏/整页/PDF 都走它）：网关真流式时仍拿完整整串
+    const oneShotText = '[stream] One-shot callers still receive the complete translation.';
+    const oneShotExpected = '[译]' + oneShotText;
+    const oneShot = await evalInWorld(
+      `chrome.runtime.sendMessage({ action: 'translate', text: ${JSON.stringify(oneShotText)} })`
+    );
+    check('一次性通道：网关真流式时仍返回完整整串（旧契约不变）',
+      !!oneShot && oneShot.success === true && oneShot.translation === oneShotExpected,
+      String(oneShot && oneShot.translation).slice(0, 160));
+
+    // ==================== 4.0.3+) 流式健壮性（issue #75） ====================
+
+    const readPopupState = async () => {
+      const raw = await evalInWorld(`(function(){
+        var popup = document.getElementById('ai-translator-popup');
+        if (!popup) return JSON.stringify({ exists: false });
+        var el = popup.querySelector('.translated-text');
+        var bar = popup.querySelector('.translator-errorbar');
+        var btn = bar ? bar.querySelector('button') : null;
+        var status = popup.querySelector('.translator-status');
+        return JSON.stringify({
+          exists: true,
+          text: el ? (el.textContent || '') : '',
+          partial: el ? el.classList.contains('is-partial') : false,
+          busy: el ? el.getAttribute('aria-busy') : null,
+          live: el ? el.getAttribute('aria-live') : null,
+          barVisible: !!bar && !bar.hidden,
+          barText: bar ? (bar.textContent || '') : '',
+          retryLabel: btn ? (btn.textContent || '') : '',
+          hintVisible: !!status && !status.hidden,
+          cursor: !!popup.querySelector('.translator-cursor')
+        });
+      })()`);
+      if (typeof raw !== 'string' || raw[0] !== '{') return null;
+      return JSON.parse(raw);
+    };
+    const waitPopup = async (predicate, maxMs) => {
+      const startedAt = Date.now();
+      let state = null;
+      while (Date.now() - startedAt < maxMs) {
+        await sleep(100);
+        state = await readPopupState();
+        if (state && predicate(state)) return state;
+      }
+      return state;
+    };
+    /** 求值一段返回 JSON 字符串的表达式并解析（跨世界传值只保证原始类型） */
+    const evalJson = async (expression) => {
+      const raw = await evalInWorld(expression);
+      if (typeof raw !== 'string' || raw[0] !== '{') return null;
+      return JSON.parse(raw);
+    };
+    const requestsFor = (text) => fixtureState.requests.filter((r) => r.text === text);
+    const lastRequestFor = (text) => requestsFor(text)[requestsFor(text).length - 1] || null;
+
+    // (1) 无障碍：流式期间忙碌 + 暂停播报 + 出现细竖线光标；完成时恢复播报
+    check('流式：结果区出现细竖线光标', !!streamProbe && streamProbe.sawCursor === true,
+      JSON.stringify(streamProbe && { sawCursor: streamProbe.sawCursor }));
+    check('流式期间结果区标记忙碌（aria-busy=true）且暂停逐次播报（aria-live=off）',
+      !!streamProbe && streamProbe.streamState &&
+        streamProbe.streamState.busy === 'true' && streamProbe.streamState.live === 'off',
+      JSON.stringify(streamProbe && streamProbe.streamState));
+    const doneState = await readPopupState();
+    check('完成时缓冲已停用播报并整段写入（aria-busy=false / aria-live=polite / 无光标）',
+      !!doneState && doneState.busy === 'false' && doneState.live === 'polite' && doneState.cursor === false,
+      JSON.stringify(doneState && { busy: doneState.busy, live: doneState.live, cursor: doneState.cursor }));
+
+    // (2) 网关降级：无视 stream:true 返回普通 JSON → 只渲染一次全量，无光标、无错误条、不再发请求
+    const jsonRequestsBefore = fixtureState.requests.length;
+    await installStreamProbe();
+    const jsonStarted = await startStreamTranslation(JSON_TEXT, '[译]' + JSON_TEXT);
+    check('网关降级用例已启动', jsonStarted === 'started', String(jsonStarted));
+    const jsonProbe = await waitStreamComplete(8000);
+    check('网关降级 JSON：只渲染一次全量（无增量过程、无流式光标）',
+      !!jsonProbe && jsonProbe.complete > 0 && jsonProbe.finalText === '[译]' + JSON_TEXT &&
+        jsonProbe.updates === 1 && jsonProbe.sawCursor === false,
+      JSON.stringify(jsonProbe && { updates: jsonProbe.updates, sawCursor: jsonProbe.sawCursor }));
+    const jsonState = await readPopupState();
+    check('网关降级 JSON：不出现错误条、不提示用户',
+      !!jsonState && jsonState.barVisible === false && jsonState.text === '[译]' + JSON_TEXT,
+      JSON.stringify(jsonState && { bar: jsonState.barVisible, text: String(jsonState.text).slice(0, 80) }));
+    check('网关降级 JSON：只发一次请求（不重发、不只拿半截）',
+      fixtureState.requests.length === jsonRequestsBefore + 1,
+      `${fixtureState.requests.length - jsonRequestsBefore}`);
+
+    // (3) 思考计时：推理阶段「思考中 · Ns」按秒刷新，推理原文始终不出现
+    await installStreamProbe();
+    const thinkStarted = await startStreamTranslation(THINK_TEXT, '[译]' + THINK_TEXT);
+    check('思考计时用例已启动', thinkStarted === 'started', String(thinkStarted));
+    const thinkSamples = [];
+    for (let i = 0; i < 90; i++) {
+      await sleep(100);
+      const raw = await evalInWorld(
+        `((document.querySelector('#ai-translator-popup .translated-text') || {}).textContent) || ''`
+      );
+      if (typeof raw === 'string' && raw) thinkSamples.push(raw);
+      if (raw === '[译]' + THINK_TEXT) break;
+    }
+    const thinkingLabels = [...new Set(thinkSamples.filter((s) => /^思考中 · \d+s$/.test(s.trim())))];
+    check('思考阶段显示「思考中 · Ns」并按秒刷新（观察到至少两个不同秒数）',
+      thinkingLabels.length >= 2, JSON.stringify(thinkingLabels));
+    check('思考计时：推理原文从不进入结果区',
+      !thinkSamples.some((s) => s.includes(STREAM_REASONING)),
+      JSON.stringify(thinkSamples.filter((s) => s.includes(STREAM_REASONING)).slice(0, 1)));
+    const thinkProbe = await waitStreamComplete(10000);
+    check('思考计时：正文到达后切换为流式渲染并完成',
+      !!thinkProbe && thinkProbe.complete > 0 && thinkProbe.finalText === '[译]' + THINK_TEXT,
+      String(thinkProbe && thinkProbe.finalText).slice(0, 120));
+
+    // (3.5) 加载态由显式状态驱动：已有增量写入后，「耗时较长」提示依然有效
+    await installStreamProbe();
+    const slowStarted = await startStreamTranslation(SLOW_TEXT, '[译]' + SLOW_TEXT);
+    check('长耗时用例已启动', slowStarted === 'started', String(slowStarted));
+    let slowHintState = null;
+    for (let i = 0; i < 130; i++) {
+      await sleep(150);
+      const state = await readPopupState();
+      if (!state || !state.exists) continue;
+      // 提示出现时结果区已经有增量内容（证明不再依赖「占位文案严格相等」判断）
+      if (state.hintVisible && state.text.length > 0 && state.text !== '[译]' + SLOW_TEXT) {
+        slowHintState = state;
+        break;
+      }
+      if (state.text === '[译]' + SLOW_TEXT) break;
+    }
+    check('增量已写入后 8 秒「耗时较长」提示仍然有效（显式进行中状态驱动）',
+      !!slowHintState && slowHintState.hintVisible === true && slowHintState.text.length > 0,
+      JSON.stringify(slowHintState && { hint: slowHintState.hintVisible, len: slowHintState.text.length }));
+    const slowProbe = await waitStreamComplete(15000);
+    check('长耗时用例完成后正常出完整译文',
+      !!slowProbe && slowProbe.finalText === '[译]' + SLOW_TEXT,
+      String(slowProbe && slowProbe.finalText).slice(0, 120));
+    const slowDoneState = await readPopupState();
+    check('完成后「耗时较长」提示撤下',
+      !!slowDoneState && slowDoneState.hintVisible === false,
+      JSON.stringify(slowDoneState && { hint: slowDoneState.hintVisible }));
+
+    // (4) 半截保留：流式中途断流 → 已渲染部分留在 DOM（灰化、可复制）+ 错误条 + 重试
+    const abortExpected = '[译]' + ABORT_TEXT;
+    await installStreamProbe();
+    const abortStarted = await startStreamTranslation(ABORT_TEXT, abortExpected);
+    check('半截保留用例已启动', abortStarted === 'started', String(abortStarted));
+    const partialState = await waitPopup((s) => s.exists && s.barVisible, 10000);
+    check('断流后结果区保留已渲染半截（非空且是完整译文的前缀，未清屏）',
+      !!partialState && partialState.text.length > 0 &&
+        partialState.text.length < abortExpected.length &&
+        abortExpected.startsWith(partialState.text),
+      JSON.stringify(partialState && { len: partialState.text.length, expectedLen: abortExpected.length }));
+    check('半截译文灰化（is-partial）且仍可选中复制（同一文本节点）',
+      !!partialState && partialState.partial === true,
+      JSON.stringify(partialState && { partial: partialState.partial }));
+    check('半截下方出现错误条与「重试」按钮',
+      !!partialState && partialState.retryLabel === '重试' && partialState.barText.length > 0,
+      JSON.stringify(partialState && { retry: partialState.retryLabel, bar: partialState.barText }));
+    check('断流来自真实的分片中途断开（mock 按 stream:true 喂过增量后掐断连接）',
+      (lastRequestFor(ABORT_TEXT) || {}).stream === true,
+      JSON.stringify(lastRequestFor(ABORT_TEXT)));
+
+    // 半截不得写缓存：内存 LRU 与持久层都不能有这条
+    // 用一个新的 CacheContext 实例读缓存：它的语言/引擎维度与内容脚本同源（订阅 storage），
+    // 不依赖在测试里手写引擎标识（模型/端点摘要一变就会误判）
+    const readCacheViaContext = (text) => evalJson(`(function(){
+      var probe = CacheContext.create();
+      probe.bind(chrome.storage.sync);
+      return new Promise(function(resolve){
+        setTimeout(function(){
+          var hit = probe.getCache(${JSON.stringify(text)});
+          resolve(JSON.stringify({ hit: (hit === undefined || hit === null) ? null : String(hit) }));
+        }, 400);
+      });
+    })()`);
+    const cacheAfterFail = await readCacheViaContext(ABORT_TEXT);
+    check('半截不写缓存：内存缓存没有这条记录',
+      !!cacheAfterFail && cacheAfterFail.hit === null,
+      JSON.stringify(cacheAfterFail));
+    await sleep(700); // 持久层写入有 500ms 防抖：等窗口过去再确认「确实没写」
+    const storedAfterFail = await evalJson(`chrome.storage.local.get('translation_cache_v1').then(function(r){
+      var mirror = (r && r.translation_cache_v1) || {};
+      var values = Object.keys(mirror).map(function(k){ return String(mirror[k]); });
+      var keys = Object.keys(mirror);
+      var partial = ${JSON.stringify(partialState ? partialState.text : '')};
+      return JSON.stringify({
+        count: values.length,
+        hasPartial: values.indexOf(partial) !== -1,
+        hasEntry: keys.some(function(k){ return k.slice(-${ABORT_TEXT.length + 1}) === '|' + ${JSON.stringify(ABORT_TEXT)}; }),
+      });
+    })`);
+    check('半截不写缓存：持久层也没有这条记录',
+      !!storedAfterFail && storedAfterFail.hasPartial === false && storedAfterFail.hasEntry === false,
+      JSON.stringify(storedAfterFail));
+
+    // 重试：一次点击在原窗口重新开始，新请求返回完整译文并覆盖渲染
+    const retryClicked = await evalInWorld(`(function(){
+      var btn = document.querySelector('#translator-errorbar button');
+      if (!btn) return 'NO_BUTTON';
+      btn.click();
+      return 'clicked';
+    })()`);
+    check('点「重试」在原窗口重新开始', retryClicked === 'clicked', String(retryClicked));
+    const retriedProbe = await waitStreamComplete(12000);
+    check('重试发出一次新请求并继续在原窗口渲染为完整译文',
+      !!retriedProbe && retriedProbe.finalText === abortExpected && requestsFor(ABORT_TEXT).length === 2,
+      JSON.stringify({
+        final: String(retriedProbe && retriedProbe.finalText).slice(0, 80),
+        requests: requestsFor(ABORT_TEXT).length,
+      }));
+    const retriedState = await waitPopup((s) => s.exists && s.barVisible === false, 3000);
+    check('重试成功后错误条与灰化态被清除',
+      !!retriedState && retriedState.barVisible === false && retriedState.partial === false,
+      JSON.stringify(retriedState && { bar: retriedState.barVisible, partial: retriedState.partial }));
+    // 持久层断言（引擎标识无关）：按缓存键后缀找到这条文本的条目，值必须是完整译文。
+    // 内存 LRU 可能被并发的持久层回声清理（缓存模块既有行为），所以以落盘结果为准。
+    await sleep(900);
+    const storedAfterRetry = await evalJson(`chrome.storage.local.get('translation_cache_v1').then(function(r){
+      var mirror = (r && r.translation_cache_v1) || {};
+      var suffix = '|' + ${JSON.stringify(ABORT_TEXT)};
+      var key = Object.keys(mirror).find(function(k){ return k.slice(-suffix.length) === suffix; });
+      return JSON.stringify({ found: !!key, value: key ? String(mirror[key]) : null });
+    })`);
+    check('重试成功后完整译文正常写缓存（半截没写、完整写了）',
+      !!storedAfterRetry && storedAfterRetry.found === true && storedAfterRetry.value === abortExpected,
+      JSON.stringify(storedAfterRetry && { found: storedAfterRetry.found, value: String(storedAfterRetry.value).slice(0, 80) }));
+
+    // (5) 声明流式但解析为空：沿用既有错误文案（不静默、不显示光标）
+    await installStreamProbe();
+    const emptyStarted = await startStreamTranslation(EMPTY_SSE_TEXT, '[译]' + EMPTY_SSE_TEXT);
+    check('空流用例已启动', emptyStarted === 'started', String(emptyStarted));
+    const emptyState = await waitPopup((s) => s.exists && s.text.indexOf('流式响应为空') !== -1, 10000);
+    check('声明流式但解析为空：报既有错误文案',
+      !!emptyState && emptyState.text.indexOf('流式响应为空') !== -1,
+      JSON.stringify(emptyState && { text: String(emptyState.text).slice(0, 120) }));
+
+    // (6) 「流式输出」开关关闭：请求非流式、UI 一次性渲染（旧路径）
+    const setStreamOutput = (value) => evalInWorld(
+      `chrome.storage.sync.set({ streamOutput: ${value} }).then(function(){ return 'ok'; })`
+    );
+    check('关闭「流式输出」开关（写入 storage）', (await setStreamOutput(false)) === 'ok');
+    await sleep(600); // 等内容脚本的 storage.onChanged 生效
+    const offRequestsBefore = requestsFor(STREAM_TEXT).length;
+    await installStreamProbe();
+    const offStarted = await startStreamTranslation(STREAM_TEXT, STREAM_EXPECTED);
+    check('开关关闭用例已启动', offStarted === 'started', String(offStarted));
+    const offProbe = await waitStreamComplete(10000);
+    check('开关关闭：请求不带 stream:true（后台按非流式发起）',
+      requestsFor(STREAM_TEXT).length === offRequestsBefore + 1 &&
+        (lastRequestFor(STREAM_TEXT) || {}).stream === false,
+      JSON.stringify(lastRequestFor(STREAM_TEXT)));
+    check('开关关闭：结果仍正常产出，且一次性渲染（无增量、无光标）',
+      !!offProbe && offProbe.finalText === STREAM_EXPECTED && offProbe.updates === 1 && offProbe.sawCursor === false,
+      JSON.stringify(offProbe && { updates: offProbe.updates, cursor: offProbe.sawCursor }));
+    const offState = await readPopupState();
+    check('开关关闭：不出现错误条', !!offState && offState.barVisible === false,
+      JSON.stringify(offState && { bar: offState.barVisible }));
+    check('恢复「流式输出」开关', (await setStreamOutput(true)) === 'ok');
+    await sleep(400);
+
+    // (7) 减少动效：流式光标动画关闭（真实浏览器计算样式）
+    const measureCursorAnimation = async () => evalInWorld(`(function(){
+      var el = document.querySelector('#ai-translator-popup .translated-text');
+      if (!el) return 'NO_POPUP';
+      var old = el.querySelector('.translator-cursor');
+      if (old) old.remove();
+      el.insertAdjacentHTML('beforeend', '<span class="translator-cursor" aria-hidden="true"></span>');
+      var cursor = el.querySelector('.translator-cursor');
+      return getComputedStyle(cursor).animationName;
+    })()`);
+    const normalCursorAnim = await measureCursorAnimation();
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }, pageSession);
+    const reducedCursorAnim = await measureCursorAnimation();
+    await cdp.send('Emulation.setEmulatedMedia', { features: [] }, pageSession);
+    check('流式光标默认为闪烁动画',
+      typeof normalCursorAnim === 'string' && normalCursorAnim.indexOf('translator-cursor-blink') !== -1,
+      String(normalCursorAnim));
+    check('prefers-reduced-motion 下流式光标动画关闭',
+      reducedCursorAnim === 'none', String(reducedCursorAnim));
+
+    // (8) 弹窗关闭 → 后台中止在途请求（mock 观测到连接被提前关闭）
+    const closesBefore = fixtureState.earlyCloses;
+    await installStreamProbe();
+    const closeStarted = await startStreamTranslation(CLOSE_TEXT, '[译]' + CLOSE_TEXT);
+    check('中止用例已启动', closeStarted === 'started', String(closeStarted));
+    await waitPopup((s) => s.exists && s.text.length > 0 && s.text.indexOf('正在翻译') === -1, 6000);
+    const escSent = await evalInWorld(
+      `(function(){ document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return 'esc'; })()`
+    );
+    check('弹出关闭事件已派发（Esc）', escSent === 'esc', String(escSent));
+    let closedAfter = closesBefore;
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      if (fixtureState.earlyCloses > closesBefore) {
+        closedAfter = fixtureState.earlyCloses;
+        break;
+      }
+    }
+    check('弹窗关闭 → 后台中止在途请求（mock 端点观测到连接提前关闭）',
+      closedAfter > closesBefore, `earlyCloses ${closesBefore} → ${closedAfter}`);
+    const closedPopup = await readPopupState();
+    check('弹窗关闭后结果区不再存在（迟到的增量不得写回 UI）',
+      !!closedPopup && closedPopup.exists === false,
+      JSON.stringify(closedPopup));
+
+    // ==================== 4.0.4) 预取：图标出现即预取，点击即秒出（ticket #77） ====================
+    // 唯一能证明「预取命中不再发第二次网络请求」的接缝：真实 Chrome + 夹具请求计数。
+    // 断言链：选中 → 图标出现 → 恰好 1 次预取请求（此时没有弹窗/错误条/提示）→
+    // 点击 → 同一次页面求值内出现完整译文（无 loading 阶段）→ 请求数仍然是 1。
+    // 真实用户手势：合成 MouseEvent 的 isTrusted 恒为 false（页面脚本可伪造），
+    // content.js 只响应可信 mouseup（审计 P1 加固），所以这里用 CDP 派发真事件。
+    // 只发 mouseReleased 不碰选区：实测（Chrome headless）程序化选区会保留。
+    const dispatchTrustedMouseUp = (x, y) => cdp.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1
+    }, pageSession);
+
+    const selectTextInPage = (elementId) => evalJson(`(function(){
+      var el = document.getElementById(${JSON.stringify(elementId)});
+      if (!el) return JSON.stringify({ ok: false, reason: 'NO_ELEMENT' });
+      var range = document.createRange();
+      range.selectNodeContents(el);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      var rect = el.getBoundingClientRect();
+      return JSON.stringify({
+        ok: true,
+        x: Math.round(rect.left + 8),
+        y: Math.round(rect.bottom - 4)
+      });
+    })()`);
+
+    const waitSelectionIcon = async (maxMs) => {
+      const startedAt = Date.now();
+      while (Date.now() - startedAt < maxMs) {
+        if (await evalInWorld(`!!document.querySelector('.ai-translator-selection-icon')`) === true) {
+          return Math.round(Date.now() - startedAt);
+        }
+        await sleep(25);
+      }
+      return -1;
+    };
+
+    const selectAndShowIcon = async (elementId) => {
+      const selected = await selectTextInPage(elementId);
+      if (!selected || selected.ok !== true) {
+        return JSON.stringify(selected || { ok: false, reason: 'NO_ELEMENT' });
+      }
+      await dispatchTrustedMouseUp(selected.x, selected.y);
+      const iconMs = await waitSelectionIcon(4000);
+      return JSON.stringify(iconMs >= 0 ? { ok: true, iconMs } : { ok: false, reason: 'NO_ICON' });
+    };
+
+    const pressEscape = () => evalInWorld(
+      `(function(){ document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return 'esc'; })()`
+    );
+
+    /** 点击选区图标并在**同一次页面求值**里读弹窗：证明没有 loading 阶段 */
+    const clickIconAndReadPopup = () => evalJson(`(function(){
+      var icon = document.querySelector('.ai-translator-selection-icon');
+      if (!icon) return JSON.stringify({ ok: false, reason: 'NO_ICON' });
+      var startedAt = performance.now();
+      icon.click();
+      var elapsed = performance.now() - startedAt;
+      var popup = document.getElementById('ai-translator-popup');
+      var textEl = popup ? popup.querySelector('.translated-text') : null;
+      var bar = popup ? popup.querySelector('.translator-errorbar') : null;
+      return JSON.stringify({
+        ok: true,
+        elapsed: Math.round(elapsed),
+        text: textEl ? (textEl.textContent || '') : '',
+        loadingDots: !!(popup && popup.querySelector('.translator-dots')),
+        loadingLabel: !!(popup && popup.querySelector('.translator-loading')),
+        barVisible: !!bar && !bar.hidden,
+        iconLeft: !!document.querySelector('.ai-translator-selection-icon')
+      });
+    })()`);
+
+    const waitRequestCount = async (text, target, maxMs) => {
+      const startedAt = Date.now();
+      let count = requestsFor(text).length;
+      while (Date.now() - startedAt < maxMs) {
+        count = requestsFor(text).length;
+        if (count >= target) return count;
+        await sleep(100);
+      }
+      return count;
+    };
+
+    // (9.0) 安全加固：合成 mouseup（isTrusted=false）不得触发图标/预取。
+    // 页面脚本可以用「程序化选区 + document.dispatchEvent(new MouseEvent('mouseup'))」
+    // 在用户没点的情况下烧掉一次 ≤100 码点的外发；这里用真实浏览器证明它被拦下，
+    // 随后同一次选中仍能被可信手势正常触发（下面 9.1 走 CDP 真事件）。
+    const syntheticMouseUp = await evalJson(`(function(){
+      var el = document.getElementById('prefetch-target');
+      if (!el) return JSON.stringify({ ok: false, reason: 'NO_ELEMENT' });
+      var range = document.createRange();
+      range.selectNodeContents(el);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      var rect = el.getBoundingClientRect();
+      var evt = new MouseEvent('mouseup', {
+        bubbles: true, cancelable: true,
+        clientX: Math.round(rect.left + 8), clientY: Math.round(rect.bottom - 4)
+      });
+      document.dispatchEvent(evt);
+      return JSON.stringify({ ok: true, trusted: evt.isTrusted });
+    })()`);
+    check('合成事件守卫：派发的 mouseup 确实是 isTrusted=false（用例有效）',
+      !!syntheticMouseUp && syntheticMouseUp.ok === true && syntheticMouseUp.trusted === false,
+      JSON.stringify(syntheticMouseUp));
+    await sleep(900); // 跨过 200ms 防抖 + 发请求窗口
+    const syntheticAfter = await evalJson(`(function(){
+      return JSON.stringify({
+        icon: !!document.querySelector('.ai-translator-selection-icon'),
+        popup: !!document.getElementById('ai-translator-popup')
+      });
+    })()`);
+    check('合成 mouseup 不出现翻译图标、不打开弹窗',
+      !!syntheticAfter && syntheticAfter.icon === false && syntheticAfter.popup === false,
+      JSON.stringify(syntheticAfter));
+    check('合成 mouseup 不产生预取外发（合成事件没有消耗用户配额）',
+      requestsFor(PREFETCH_TEXT).length === 0,
+      `requests=${requestsFor(PREFETCH_TEXT).length}`);
+
+    // (9.1) 短文本：图标出现即预取，用户还没点就已经发出 1 次请求
+    const prefetchIcon = JSON.parse(await selectAndShowIcon('prefetch-target'));
+    check('预取：选中短文本后出现翻译图标', !!prefetchIcon && prefetchIcon.ok === true,
+      JSON.stringify(prefetchIcon));
+    const prefetchBeforeClick = await waitRequestCount(PREFETCH_TEXT, 1, 8000);
+    check('预取：用户还没点，图标出现即发出 1 次预取请求',
+      prefetchBeforeClick === 1, `requests=${prefetchBeforeClick}`);
+    const quietState = await evalJson(`(function(){
+      var popup = document.getElementById('ai-translator-popup');
+      var bar = popup ? popup.querySelector('.translator-errorbar') : null;
+      return JSON.stringify({
+        popup: !!popup,
+        barVisible: !!bar && !bar.hidden,
+        toast: !!document.getElementById('ai-translate-toast'),
+        icon: !!document.querySelector('.ai-translator-selection-icon')
+      });
+    })()`);
+    check('预取：预取期间不打开弹窗、不弹提示、无错误条（图标仍在）',
+      !!quietState && quietState.popup === false && quietState.toast === false &&
+        quietState.barVisible === false && quietState.icon === true,
+      JSON.stringify(quietState));
+
+    // (9.2) 点击即秒出：同一次页面求值里已经有完整译文，没有 loading 阶段
+    const prefetchClick = await clickIconAndReadPopup();
+    check('预取命中：点击后结果立即出现（同一次求值内已是完整译文，无 loading 阶段）',
+      !!prefetchClick && prefetchClick.ok === true &&
+        prefetchClick.text === PREFETCH_EXPECTED &&
+        prefetchClick.loadingDots === false && prefetchClick.loadingLabel === false &&
+        prefetchClick.barVisible === false && prefetchClick.iconLeft === false,
+      JSON.stringify(prefetchClick && {
+        text: String(prefetchClick.text).slice(0, 80),
+        elapsed: prefetchClick.elapsed,
+        dots: prefetchClick.loadingDots
+      }));
+    console.log(`  · 预取点击耗时：${prefetchClick && prefetchClick.elapsed}ms（同一次求值内出结果）`);
+
+    // (9.3) 关键的「不重复发请求」：预取 1 次 + 点击 0 次 = 合计 1 次
+    await sleep(700);
+    check('预取 + 点击合计只产生 1 次网络请求（点击命中预取结果，未重复外发）',
+      requestsFor(PREFETCH_TEXT).length === 1,
+      `requests=${requestsFor(PREFETCH_TEXT).length}`);
+
+    // (9.4) 命中后提升为正式缓存条目（点击前只在内存，点击后落盘）
+    await sleep(400);
+    const prefetchStored = await evalJson(`chrome.storage.local.get('translation_cache_v1').then(function(r){
+      var mirror = (r && r.translation_cache_v1) || {};
+      var suffix = '|' + ${JSON.stringify(PREFETCH_TEXT)};
+      var key = Object.keys(mirror).find(function(k){ return k.slice(-suffix.length) === suffix; });
+      return JSON.stringify({ found: !!key, value: key ? String(mirror[key]) : null });
+    })`);
+    check('预取命中后被提升为正式缓存条目（点击后落盘）',
+      !!prefetchStored && prefetchStored.found === true && prefetchStored.value === PREFETCH_EXPECTED,
+      JSON.stringify(prefetchStored && { found: prefetchStored.found,
+        value: String(prefetchStored.value).slice(0, 60) }));
+    await pressEscape();
+    await sleep(300);
+
+    // (9.5) 门槛：超过 100 码点不预取；点击后按常规请求走一次并正常出译文
+    const longIcon = JSON.parse(await selectAndShowIcon('prefetch-long'));
+    check('预取门槛：长文本的图标照常出现', !!longIcon && longIcon.ok === true, JSON.stringify(longIcon));
+    await sleep(1200); // 留出发请求的窗口：预取若发生，这里必然能观察到
+    check('预取门槛：超过 100 码点的文本不产生预取请求',
+      requestsFor(PREFETCH_LONG_TEXT).length === 0,
+      `requests=${requestsFor(PREFETCH_LONG_TEXT).length}`);
+    const longClick = await clickIconAndReadPopup();
+    check('预取门槛：超长文本点击后按常规请求开始翻译（走了 loading 态）',
+      !!longClick && longClick.ok === true && longClick.loadingDots === true,
+      JSON.stringify(longClick && { dots: longClick.loadingDots, text: String(longClick.text).slice(0, 60) }));
+    const longDone = await waitPopup((s) => s.text === '[译]' + PREFETCH_LONG_TEXT, 8000);
+    check('预取门槛：超长文本点击后正常产出完整译文',
+      !!longDone && longDone.text === '[译]' + PREFETCH_LONG_TEXT,
+      String(longDone && longDone.text).slice(0, 120));
+    check('预取门槛：超长文本的请求次数与未做预取时一致（点击恰好 1 次）',
+      requestsFor(PREFETCH_LONG_TEXT).length === 1,
+      `requests=${requestsFor(PREFETCH_LONG_TEXT).length}`);
+    await pressEscape();
+    await sleep(300);
+
+    // (9.6) 预取失败完全静默；随后点击走正常流程并正常报错
+    const failIcon = JSON.parse(await selectAndShowIcon('prefetch-fail'));
+    check('预取失败：图标照常出现', !!failIcon && failIcon.ok === true, JSON.stringify(failIcon));
+    const failRequested = await waitRequestCount(PREFETCH_FAIL_TEXT, 1, 8000);
+    check('预取失败：预取请求确实发出过（用例有效，mock 对其返回 400）',
+      failRequested >= 1, `requests=${failRequested}`);
+    await sleep(1200); // 等失败结算：这段窗口里不该出现任何提示
+    const failQuiet = await evalJson(`(function(){
+      var popup = document.getElementById('ai-translator-popup');
+      var bar = popup ? popup.querySelector('.translator-errorbar') : null;
+      var textEl = popup ? popup.querySelector('.translated-text') : null;
+      return JSON.stringify({
+        popup: !!popup,
+        barVisible: !!bar && !bar.hidden,
+        text: textEl ? (textEl.textContent || '') : '',
+        toast: !!document.getElementById('ai-translate-toast'),
+        icon: !!document.querySelector('.ai-translator-selection-icon')
+      });
+    })()`);
+    check('预取失败完全静默：不弹窗、无错误条、无 toast（图标仍在等待点击）',
+      !!failQuiet && failQuiet.popup === false && failQuiet.barVisible === false &&
+        failQuiet.toast === false && failQuiet.icon === true,
+      JSON.stringify(failQuiet));
+    const failClick = await clickIconAndReadPopup();
+    const failPopup = await waitPopup((s) => s.exists && s.text.indexOf('❌') !== -1, 10000);
+    check('预取失败后点击仍走正常流程并正常报错（用户主动请求才有错误提示）',
+      !!failClick && failClick.ok === true && !!failPopup &&
+        failPopup.text.indexOf('❌') !== -1 && failPopup.barVisible === false,
+      JSON.stringify(failPopup && { text: String(failPopup.text).slice(0, 100) }));
+    await pressEscape();
+    await sleep(300);
+    // 清掉失败标记段落：后面的「整页翻译」不该再去请求它（否则会插出错误块）
+    await evalInWorld(`(function(){
+      var el = document.getElementById('prefetch-fail');
+      if (el) el.remove();
+      return 'removed';
+    })()`);
+
+    // (9.7) 被新的选中取代：旧预取被真正中止（mock 观测到连接提前关闭），且完全静默
+    const cancelIcon = JSON.parse(await selectAndShowIcon('prefetch-cancel'));
+    check('预取取消：第一段选中出现图标', !!cancelIcon && cancelIcon.ok === true, JSON.stringify(cancelIcon));
+    const cancelRequests = await waitRequestCount(PREFETCH_CANCEL_TEXT, 1, 8000);
+    check('预取取消：第一段选中已发出预取请求（慢速流，给取消留出窗口）',
+      cancelRequests === 1, `requests=${cancelRequests}`);
+    await sleep(600); // 让慢速 SSE 真的开始吐分片，此时取消才有可观测的「连接提前关闭」
+    const cancelReselect = JSON.parse(await selectAndShowIcon('prefetch-target'));
+    check('预取取消：新的选中出现图标（旧预取被取代）',
+      !!cancelReselect && cancelReselect.ok === true, JSON.stringify(cancelReselect));
+    let cancelRecord = null;
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      cancelRecord = fixtureState.requests.filter((r) => r.text === PREFETCH_CANCEL_TEXT)[0] || null;
+      if (cancelRecord && cancelRecord.earlyClose) break;
+    }
+    check('预取被新的选中取代：旧请求被真正中止（mock 观测到连接提前关闭，未白烧配额）',
+      !!cancelRecord && cancelRecord.earlyClose === true, JSON.stringify(cancelRecord));
+    const cancelQuiet = await evalJson(`(function(){
+      var popup = document.getElementById('ai-translator-popup');
+      var bar = popup ? popup.querySelector('.translator-errorbar') : null;
+      return JSON.stringify({
+        popup: !!popup,
+        barVisible: !!bar && !bar.hidden,
+        toast: !!document.getElementById('ai-translate-toast')
+      });
+    })()`);
+    check('预取取消完全静默：不弹窗、无错误条、无 toast',
+      !!cancelQuiet && cancelQuiet.popup === false && cancelQuiet.barVisible === false &&
+        cancelQuiet.toast === false,
+      JSON.stringify(cancelQuiet));
+    await pressEscape();
+    await sleep(300);
+    // 清掉慢速标记段落：后面的「整页翻译」不该再触发一条 9 秒的慢速请求
+    await evalInWorld(`(function(){
+      var el = document.getElementById('prefetch-cancel');
+      if (el) el.remove();
+      return 'removed';
+    })()`);
+
+    // (9.8) 关闭「预翻译」开关：图标出现不再预取，点击行为与改动前一致
+    const setPrefetchTranslation = (value) => evalInWorld(
+      `chrome.storage.sync.set({ prefetchTranslation: ${value} }).then(function(){ return 'ok'; })`
+    );
+    check('关闭「预翻译」开关（写入 storage）', (await setPrefetchTranslation(false)) === 'ok');
+    await sleep(600); // 等内容脚本的 storage.onChanged 生效
+    const offIcon = JSON.parse(await selectAndShowIcon('prefetch-off'));
+    check('预翻译开关关闭：图标照常出现', !!offIcon && offIcon.ok === true, JSON.stringify(offIcon));
+    await sleep(1200); // 留出发请求的窗口：关了开关就不该有预取
+    check('预翻译开关关闭：图标出现不再发起预取',
+      requestsFor(PREFETCH_OFF_TEXT).length === 0,
+      `requests=${requestsFor(PREFETCH_OFF_TEXT).length}`);
+    const offClick = await clickIconAndReadPopup();
+    const offDone = await waitPopup((s) => s.text === '[译]' + PREFETCH_OFF_TEXT, 8000);
+    check('预翻译开关关闭：点击后按常规请求开始翻译并正常出译文',
+      !!offClick && offClick.ok === true && offClick.loadingDots === true && !!offDone &&
+        offDone.text === '[译]' + PREFETCH_OFF_TEXT,
+      JSON.stringify(offClick && { dots: offClick.loadingDots, text: String(offDone && offDone.text).slice(0, 80) }));
+    check('预翻译开关关闭：点击恰好 1 次网络请求（与改动前一致）',
+      requestsFor(PREFETCH_OFF_TEXT).length === 1,
+      `requests=${requestsFor(PREFETCH_OFF_TEXT).length}`);
+    check('恢复「预翻译」开关', (await setPrefetchTranslation(true)) === 'ok');
+    await pressEscape();
+    await sleep(300);
+    await evalInWorld(`(function(){
+      var el = document.getElementById('prefetch-off');
+      if (el) el.remove();
+      return 'removed';
+    })()`);
+
+    // (9.9) 预取还在途中就被点击：同键在途去重必须让点击复用那一次请求（不重发）
+    const inflightIcon = JSON.parse(await selectAndShowIcon('prefetch-inflight'));
+    check('预取在途：图标照常出现', !!inflightIcon && inflightIcon.ok === true, JSON.stringify(inflightIcon));
+    const inflightRequested = await waitRequestCount(PREFETCH_INFLIGHT_TEXT, 1, 8000);
+    check('预取在途：预取请求已发出且 mock 尚未返回（延迟 2s 制造窗口）',
+      inflightRequested === 1, `requests=${inflightRequested}`);
+    const inflightClick = await clickIconAndReadPopup();
+    check('预取在途：点击后先进入进行中（结果还没回来，不是缓存命中）',
+      !!inflightClick && inflightClick.ok === true && inflightClick.loadingDots === true &&
+        inflightClick.barVisible === false,
+      JSON.stringify(inflightClick && { dots: inflightClick.loadingDots, text: String(inflightClick.text).slice(0, 60) }));
+    const inflightDone = await waitPopup((s) => s.text === '[译]' + PREFETCH_INFLIGHT_TEXT, 10000);
+    check('预取在途：点击后正常拿到译文（来自同一次在途请求）',
+      !!inflightDone && inflightDone.text === '[译]' + PREFETCH_INFLIGHT_TEXT,
+      String(inflightDone && inflightDone.text).slice(0, 120));
+    check('预取在途：点击没有产生第二次网络请求（同键在途去重生效）',
+      requestsFor(PREFETCH_INFLIGHT_TEXT).length === 1,
+      `requests=${requestsFor(PREFETCH_INFLIGHT_TEXT).length}`);
+    await pressEscape();
+    await sleep(300);
+    await evalInWorld(`(function(){
+      var el = document.getElementById('prefetch-inflight');
+      if (el) el.remove();
+      return 'removed';
+    })()`);
 
     // 4.1) 整页翻译：正文要翻，控件附属文本不能翻
     const swTargetsPage = await cdp.send('Target.getTargets');
@@ -428,6 +1491,617 @@ async function main() {
     })()`);
     check('控件附属文本未被翻译（tooltip / sr-only / aria-hidden / button）',
       controlProbe === '{"hit":[]}', String(controlProbe));
+
+    // ==================== 4.3) 选段模式预取（ticket #78） ====================
+    // 唯一能证明「进入模式不点也发预取、点中后不再发第二次请求」的接缝：
+    // 真实 Chrome + 夹具请求计数 + 同一次页面求值内读 DOM（没有等待态）。
+    //
+    // 先关掉主夹具页：预取产物只在**本页**内存 LRU 里，而缓存模块把「持久层被外部改写」
+    // 视为失效（清空本页 LRU + 用本页镜像改写持久层）。主夹具页此时还持有整页翻译的镜像，
+    // 它延迟落盘的一次回写足以在「预取 → 点击」之间抹掉预取结果（实测复现），
+    // 让断言变成在测另一条路径。后续段落都不再使用主夹具页，所以这里直接关掉它。
+    await cdp.send('Target.closeTarget', { targetId: pageTarget.result.targetId });
+    await sleep(400);
+
+    const attachSwSession = async () => {
+      const targets = await cdp.send('Target.getTargets');
+      const swTarget = (targets.result?.targetInfos || []).find(
+        (t) => t.type === 'service_worker' && String(t.url || '').includes(extId)
+      );
+      if (!swTarget) return null;
+      const attached = await cdp.send('Target.attachToTarget', { targetId: swTarget.targetId, flatten: true });
+      return attached.result?.sessionId || null;
+    };
+
+    /** 打开一个夹具页，并等 page-translate 注入完成（隔离世界里的加载标志） */
+    const openPickerPage = async (pathname) => {
+      const target = await cdp.send('Target.createTarget', { url: 'about:blank' });
+      const targetId = target.result.targetId;
+      const sessionId = (await cdp.send('Target.attachToTarget', { targetId, flatten: true })).result.sessionId;
+      const created = [];
+      const previousOnEvent = cdp.onEvent;
+      cdp.onEvent = (msg) => {
+        if (msg.sessionId === sessionId && msg.method === 'Runtime.executionContextCreated') {
+          created.push(msg.params.context);
+        }
+      };
+      await cdp.send('Runtime.enable', {}, sessionId);
+      await cdp.send('Page.navigate', { url: `http://127.0.0.1:${FIXTURE_PORT}${pathname}` }, sessionId);
+      let injected = false;
+      let worldCtx = null;
+      for (let i = 0; i < 60; i++) {
+        await sleep(150);
+        worldCtx = created.filter((c) => String(c.origin ?? '').includes(extId)).pop() || null;
+        if (!worldCtx) continue;
+        const res = await cdp.send('Runtime.evaluate', {
+          expression: 'window.aiPageTranslateLoaded === true',
+          returnByValue: true,
+          contextId: worldCtx.id,
+        }, sessionId);
+        if (res.result?.result?.value === true) {
+          injected = true;
+          break;
+        }
+      }
+      cdp.onEvent = previousOnEvent;
+      const evalInPage = async (expression) => {
+        const res = await cdp.send('Runtime.evaluate', {
+          expression,
+          returnByValue: true,
+          awaitPromise: true,
+        }, sessionId);
+        if (res.result?.exceptionDetails) {
+          return `EXCEPTION: ${res.result.exceptionDetails.exception?.description?.slice(0, 200)}`;
+        }
+        return res.result?.result?.value;
+      };
+      const evalInWorldOfPage = async (expression) => {
+        if (!worldCtx) return 'NO_WORLD';
+        const res = await cdp.send('Runtime.evaluate', {
+          expression,
+          returnByValue: true,
+          awaitPromise: true,
+          contextId: worldCtx.id,
+        }, sessionId);
+        if (res.result?.exceptionDetails) {
+          return `EXCEPTION: ${res.result.exceptionDetails.exception?.description?.slice(0, 300)}`;
+        }
+        return res.result?.result?.value;
+      };
+      return { targetId, sessionId, evalInPage, evalInWorldOfPage, injected };
+    };
+
+    /** 用后台的 tabs.sendMessage 进入选段模式（等价右键菜单「选区翻译」） */
+    const enterPickerOn = async (pathname, swSession) => {
+      const res = await cdp.send('Runtime.evaluate', {
+        expression: `chrome.tabs.query({}, function (tabs) {
+          var t = tabs.find(function (x) {
+            var u = String(x.url || '').split('?')[0];
+            return u.endsWith(${JSON.stringify(pathname)});
+          });
+          if (!t) return;
+          chrome.tabs.sendMessage(t.id, { action: 'trigger-page-translate' }, function () {});
+        }); 'sent'`,
+        returnByValue: true,
+      }, swSession);
+      return res.result?.result?.value;
+    };
+
+    const waitRequestFinished = async (text, maxMs) => {
+      const startedAt = Date.now();
+      while (Date.now() - startedAt < maxMs) {
+        if (requestsFor(text).some((r) => r.finished === true)) return true;
+        await sleep(80);
+      }
+      return false;
+    };
+
+    const swSessionForPicker = await attachSwSession();
+    check('选段模式预取：找到后台 service worker', !!swSessionForPicker, String(swSessionForPicker));
+
+    // (10.1) 进入选段模式 → 不发点击就预取首屏内 ≤3 个短块
+    const pickerPage = await openPickerPage('/picker');
+    check('选段模式预取：夹具页已加载且 page-translate 已注入',
+      pickerPage.injected === true, String(pickerPage.injected));
+    const pickerTrigger = await enterPickerOn('/picker', swSessionForPicker);
+    check('选段模式预取：已触发进入选段模式', pickerTrigger === 'sent', String(pickerTrigger));
+    let pickerOverlayShown = false;
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      if ((await pickerPage.evalInPage(`!!document.querySelector('.ai-picker-overlay')`)) === true) {
+        pickerOverlayShown = true;
+        break;
+      }
+    }
+    check('选段模式预取：选段模式已生效（覆盖层存在）', pickerOverlayShown === true, String(pickerOverlayShown));
+    const pickerTexts = [PICKER_SHORT_A, PICKER_SHORT_B, PICKER_SHORT_C];
+    let pickerReqCount = 0;
+    for (let i = 0; i < 80; i++) {
+      await sleep(100);
+      pickerReqCount = pickerTexts.reduce((sum, t) => sum + requestsFor(t).length, 0);
+      if (pickerReqCount >= 3) break;
+    }
+    check('选段模式预取：进入模式后不点击就发出 3 条预取请求（首屏内的短块）',
+      pickerReqCount === 3, `requests=${pickerReqCount}`);
+    check('选段模式预取：首屏之外的块不被预取',
+      requestsFor(PICKER_FAR_TEXT).length === 0, `requests=${requestsFor(PICKER_FAR_TEXT).length}`);
+    check('选段模式预取：超过 100 码点的块不被预取',
+      requestsFor(PICKER_LONG_TEXT).length === 0, `requests=${requestsFor(PICKER_LONG_TEXT).length}`);
+    let pickerFinished = true;
+    for (const text of pickerTexts) {
+      if (!(await waitRequestFinished(text, 8000))) pickerFinished = false;
+    }
+    check('选段模式预取：三条预取结果都已返回（给「点击秒出」一个确定的前提）',
+      pickerFinished === true, String(pickerFinished));
+    await sleep(300);
+
+    // (10.2) 点击命中预取结果：同一次求值内已是完整译文，且请求数不增加
+    const pickerClickRaw = await pickerPage.evalInPage(`(function(){
+      var el = document.getElementById('pk-b');
+      if (!el) return JSON.stringify({ ok: false, reason: 'NO_BLOCK' });
+      var r = el.getBoundingClientRect();
+      var x = Math.round(r.left + 16), y = Math.round(r.top + r.height / 2);
+      var startedAt = performance.now();
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      var elapsed = performance.now() - startedAt;
+      var next = el.nextElementSibling;
+      return JSON.stringify({
+        ok: true,
+        elapsed: Math.round(elapsed),
+        inserted: !!(next && next.classList.contains('ai-translation')),
+        text: next ? String(next.textContent || '') : '',
+        pending: el.getAttribute('data-ai-translated'),
+        translations: document.querySelectorAll('.ai-translation').length
+      });
+    })()`);
+    const pickerClick = typeof pickerClickRaw === 'string' && pickerClickRaw.startsWith('{')
+      ? JSON.parse(pickerClickRaw) : null;
+    check('选段模式预取：点击命中后译文立即插入（同一次求值内已是完整译文，无等待态）',
+      !!pickerClick && pickerClick.ok === true && pickerClick.inserted === true &&
+        String(pickerClick.text).includes('[译]' + PICKER_SHORT_B) &&
+        pickerClick.pending === 'true',
+      JSON.stringify(pickerClick && {
+        inserted: pickerClick.inserted,
+        elapsed: pickerClick.elapsed,
+        text: String(pickerClick.text).slice(0, 80),
+        pending: pickerClick.pending,
+      }));
+    console.log(`  · 选区模式预取点击耗时：${pickerClick && pickerClick.elapsed}ms（同一次求值内出结果）`);
+    await sleep(800);
+    check('选段模式预取：点击命中不再发第二次请求（该文本请求总数仍为 1）',
+      requestsFor(PICKER_SHORT_B).length === 1, `requests=${requestsFor(PICKER_SHORT_B).length}`);
+    check('选段模式预取：点一块不影响其它预取（每条仍恰好 1 次请求）',
+      pickerTexts.every((t) => requestsFor(t).length === 1),
+      JSON.stringify(pickerTexts.map((t) => requestsFor(t).length)));
+    // 命中后提升为正式条目（落盘）：写入有 500ms 防抖，轮询等它落地
+    let pickerStored = null;
+    for (let i = 0; i < 40; i++) {
+      pickerStored = await pickerPage.evalInWorldOfPage(`chrome.storage.local.get('translation_cache_v1').then(function(r){
+        var mirror = (r && r.translation_cache_v1) || {};
+        var suffix = '|' + ${JSON.stringify(PICKER_SHORT_B)};
+        var key = Object.keys(mirror).find(function(k){ return k.slice(-suffix.length) === suffix; });
+        return JSON.stringify({ found: !!key, value: key ? String(mirror[key]) : null });
+      })`);
+      if (typeof pickerStored === 'string' && pickerStored.startsWith('{')) {
+        pickerStored = JSON.parse(pickerStored);
+        if (pickerStored.found) break;
+      } else {
+        pickerStored = null;
+      }
+      await sleep(150);
+    }
+    check('选段模式预取：命中后被提升为正式缓存条目（点击后落盘）',
+      !!pickerStored && pickerStored.found === true &&
+        pickerStored.value === '[译]' + PICKER_SHORT_B,
+      JSON.stringify(pickerStored && { found: pickerStored.found,
+        value: String(pickerStored.value).slice(0, 60) }));
+    await cdp.send('Target.closeTarget', { targetId: pickerPage.targetId });
+
+    // (10.3) Esc 退出选段模式：在途预取被真正中止（mock 观测到连接提前关闭），排队的不再发车
+    const cancelPickPage = await openPickerPage('/picker-cancel');
+    check('选段模式取消：取消夹具页已加载且 page-translate 已注入',
+      cancelPickPage.injected === true, String(cancelPickPage.injected));
+    await enterPickerOn('/picker-cancel', swSessionForPicker);
+    const slowTexts = [PICKER_SLOW_A, PICKER_SLOW_B, PICKER_SLOW_C];
+    let pickerSlowStarted = 0;
+    for (let i = 0; i < 80; i++) {
+      await sleep(100);
+      pickerSlowStarted = slowTexts.filter((t) => requestsFor(t).length > 0).length;
+      if (pickerSlowStarted >= 2) break;
+    }
+    check('选段模式取消：预取已在途（2 路预算内，慢速流给取消留出窗口）',
+      pickerSlowStarted === 2, `started=${pickerSlowStarted}`);
+    await sleep(700); // 让慢速 SSE 真的开始吐分片，此时取消才有可观测的「连接提前关闭」
+    const pickerClosesBefore = fixtureState.earlyCloses;
+    const pickerEscSent = await cancelPickPage.evalInPage(
+      `(function(){ document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); return 'esc'; })()`);
+    check('选段模式取消：已按 Esc 退出选段模式', pickerEscSent === 'esc', String(pickerEscSent));
+    let pickerAborted = 0;
+    for (let i = 0; i < 60; i++) {
+      await sleep(100);
+      pickerAborted = slowTexts.filter((t) => (requestsFor(t)[0] || {}).earlyClose === true).length;
+      if (pickerAborted === 2) break;
+    }
+    check('选段模式取消：退出模式真正中止在途预取（mock 观测到连接提前关闭，未白烧配额）',
+      fixtureState.earlyCloses > pickerClosesBefore,
+      `earlyCloses ${pickerClosesBefore} → ${fixtureState.earlyCloses}`);
+    check('选段模式取消：在途的两条预取都被中止', pickerAborted === 2, `aborted=${pickerAborted}`);
+    const slowTotalAtEscape = slowTexts.reduce((sum, t) => sum + requestsFor(t).length, 0);
+    await sleep(700);
+    const slowTotalAfter = slowTexts.reduce((sum, t) => sum + requestsFor(t).length, 0);
+    check('选段模式取消：排队中的第三条预取不再发车（退出后没有新请求）',
+      slowTotalAfter === slowTotalAtEscape, `atEscape=${slowTotalAtEscape} after=${slowTotalAfter}`);
+    await cdp.send('Target.closeTarget', { targetId: cancelPickPage.targetId });
+
+    // ==================== 4.4) 侧边栏流式（spec #72「侧边栏流式」） ====================
+    // 侧边栏页当普通标签页打开（与既有 PDF viewer 用例同一手法）：sidepanel.html 不依赖
+    // chrome.sidePanel，流式只走 chrome.runtime 长连接，所以在普通标签页里跑的就是真实代码路径。
+    // 视口按真实侧边栏尺寸模拟（420×900），「结果区限高内滚」的场景才会真的出现。
+    const spTarget = await cdp.send('Target.createTarget', { url: `chrome-extension://${extId}/sidepanel.html` });
+    const spSession = (await cdp.send('Target.attachToTarget', { targetId: spTarget.result.targetId, flatten: true })).result.sessionId;
+    await cdp.send('Emulation.setDeviceMetricsOverride',
+      { width: 420, height: 900, deviceScaleFactor: 1, mobile: false }, spSession);
+    await cdp.send('Runtime.enable', {}, spSession);
+    const spEval = async (expression) => {
+      const res = await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, spSession);
+      if (res.result?.exceptionDetails) {
+        return `EXCEPTION: ${res.result.exceptionDetails.exception?.description?.slice(0, 200)}`;
+      }
+      return res.result?.result?.value;
+    };
+    // 等 init() 跑完（引擎指示器由配置异步渲染，基线坐标必须在它落位之后再取）
+    let spReady = false;
+    for (let i = 0; i < 40; i++) {
+      await sleep(150);
+      const raw = await spEval(`JSON.stringify({
+        input: !!document.getElementById('inputText'),
+        button: !!document.getElementById('btnTranslate'),
+        engine: !!document.getElementById('engineIndicator') &&
+          document.getElementById('engineIndicator').hidden === false,
+      })`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        const state = JSON.parse(raw);
+        if (state.input && state.button && state.engine) {
+          spReady = true;
+          break;
+        }
+      }
+    }
+    check('侧边栏流式：sidepanel.html 可作为普通标签页运行（输入框/按钮/引擎指示器就绪）',
+      spReady === true, String(spReady));
+
+    // 探针：在页面内用 MutationObserver 记「首个增量进入结果区的时刻」与「完成时刻」，
+    // 并在每次增量渲染时快照输入框与「翻译」按钮的屏幕坐标（坐标漂移必须能被抓到）。
+    const SP_STREAM_EXPECTED = '[译]' + SIDEPANEL_TEXT;
+    const installPanelProbe = () => spEval(`(function(){
+      if (window.__spProbe && window.__spProbe.observer) window.__spProbe.observer.disconnect();
+      var resultArea = document.getElementById('resultArea');
+      var resultText = document.getElementById('resultText');
+      var input = document.getElementById('inputText');
+      var button = document.getElementById('btnTranslate');
+      function rectOf(el) {
+        var r = el.getBoundingClientRect();
+        return [Math.round(r.left * 100) / 100, Math.round(r.top * 100) / 100,
+          Math.round(r.width * 100) / 100, Math.round(r.height * 100) / 100];
+      }
+      var probe = window.__spProbe = {
+        expected: '', first: 0, firstLen: 0, complete: 0, finalText: '',
+        updates: 0, seen: [], rects: [], baseline: { input: rectOf(input), button: rectOf(button) },
+        streamingRenders: 0, streamMaxHeight: '', busyDuringGrowth: null
+      };
+      var mo = new MutationObserver(function(){
+        var text = resultText.textContent || '';
+        if (!text) return;
+        probe.updates++;
+        probe.seen.push(text.length);
+        if (!probe.first) {
+          probe.first = performance.now();
+          probe.firstLen = text.length;
+        }
+        var streaming = resultArea.classList.contains('sp-result-streaming');
+        if (streaming) {
+          probe.streamingRenders++;
+          if (!probe.streamMaxHeight) probe.streamMaxHeight = getComputedStyle(resultArea).maxHeight;
+          if (probe.busyDuringGrowth === null) {
+            probe.busyDuringGrowth = resultText.getAttribute('aria-busy');
+          }
+          probe.rects.push({ len: text.length, input: rectOf(input), button: rectOf(button) });
+        }
+        if (probe.expected && text === probe.expected && !streaming && !probe.complete) {
+          probe.complete = performance.now();
+          probe.finalText = text;
+        }
+      });
+      mo.observe(resultText, { childList: true, characterData: true, subtree: true });
+      probe.observer = mo;
+      return 'ok';
+    })()`);
+    const readPanelProbe = async () => {
+      const raw = await spEval('JSON.stringify(window.__spProbe || null)');
+      if (typeof raw !== 'string' || raw[0] !== '{') return null;
+      return JSON.parse(raw);
+    };
+
+    const spProbeInstalled = await installPanelProbe();
+    check('侧边栏流式：页面内探针已安装', spProbeInstalled === 'ok', String(spProbeInstalled));
+    await spEval(`(function(){
+      window.__spProbe.expected = ${JSON.stringify(SP_STREAM_EXPECTED)};
+      return 'ok';
+    })()`);
+    const spRequestsBefore = requestsFor(SIDEPANEL_TEXT).length;
+    const spClickRaw = await spEval(`(function(){
+      var input = document.getElementById('inputText');
+      var button = document.getElementById('btnTranslate');
+      input.value = ${JSON.stringify(SIDEPANEL_TEXT)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      button.click();
+      return 'clicked';
+    })()`);
+    check('侧边栏流式：输入带 [stream] 标记的文本并点了「翻译」', spClickRaw === 'clicked', String(spClickRaw));
+    let spProbe = null;
+    for (let i = 0; i < 160; i++) {
+      await sleep(50);
+      spProbe = await readPanelProbe();
+      if (spProbe && spProbe.complete) break;
+    }
+    // 规格 #72：流式首个增量必须早于完成进入结果区（首个增量本身仍是不完整文本）
+    check('侧边栏流式：首个增量进入结果区的时刻早于完成（首段可见时不完整）',
+      !!spProbe && spProbe.first > 0 && spProbe.complete > 0 &&
+        spProbe.first < spProbe.complete &&
+        spProbe.firstLen > 0 && spProbe.firstLen < SP_STREAM_EXPECTED.length,
+      JSON.stringify(spProbe && {
+        firstMs: Math.round(spProbe.first),
+        completeMs: Math.round(spProbe.complete),
+        firstLen: spProbe.firstLen,
+        expectedLen: SP_STREAM_EXPECTED.length,
+        updates: spProbe.updates,
+      }));
+    if (spProbe && spProbe.first > 0) {
+      console.log(`  · 侧边栏流式时序：首增量 ${Math.round(spProbe.first)}ms / 完成 ` +
+        `${Math.round(spProbe.complete)}ms（首段 ${spProbe.firstLen}/${SP_STREAM_EXPECTED.length} 字符，` +
+        `${spProbe.updates} 次渲染）`);
+    }
+    // 规格 #72：流式增长期间输入框与「翻译」按钮的屏幕坐标不变（结果区自己内滚，不推挤上方控件）
+    const rectsStable = !!spProbe && spProbe.rects.length > 0 && spProbe.rects.every((r) =>
+      JSON.stringify(r.input) === JSON.stringify(spProbe.baseline.input) &&
+      JSON.stringify(r.button) === JSON.stringify(spProbe.baseline.button));
+    check('侧边栏流式：增长期间输入框与「翻译」按钮的屏幕坐标不变（getBoundingClientRect 前后一致）',
+      rectsStable === true,
+      JSON.stringify(spProbe && { baseline: spProbe.baseline, samples: spProbe.rects.slice(0, 3) }));
+    // 规格 #72：增长期间结果区限高内滚（sp-result-streaming 生效时 max-height 不是 none）
+    check('侧边栏流式：增长期间结果区处于限高内滚状态（sp-result-streaming + 有限 max-height）',
+      !!spProbe && spProbe.streamingRenders > 0 && spProbe.streamMaxHeight !== 'none' &&
+        spProbe.busyDuringGrowth === 'true',
+      JSON.stringify(spProbe && {
+        streamingRenders: spProbe.streamingRenders,
+        maxHeight: spProbe.streamMaxHeight,
+        busy: spProbe.busyDuringGrowth,
+      }));
+    // 规格 #72：完成后流式类被移除、结果区恢复自然高度（长译文不被裁切）
+    const spFinal = await spEval(`(function(){
+      var area = document.getElementById('resultArea');
+      var text = document.getElementById('resultText');
+      var areaStyle = getComputedStyle(area);
+      var textStyle = getComputedStyle(text);
+      return JSON.stringify({
+        streamingClass: area.classList.contains('sp-result-streaming'),
+        maxHeight: areaStyle.maxHeight,
+        overflow: areaStyle.overflow,
+        busy: text.getAttribute('aria-busy'),
+        clipped: text.scrollHeight - text.clientHeight,
+        textOverflowY: textStyle.overflowY,
+        text: text.textContent || '',
+      });
+    })()`);
+    const spFinalState = typeof spFinal === 'string' && spFinal.startsWith('{') ? JSON.parse(spFinal) : null;
+    check('侧边栏流式：完成后移除流式类并恢复自然高度（max-height:none、不被裁切、解除忙碌）',
+      !!spFinalState && spFinalState.streamingClass === false &&
+        spFinalState.maxHeight === 'none' && spFinalState.overflow !== 'hidden' &&
+        spFinalState.busy === null && spFinalState.clipped <= 1,
+      JSON.stringify(spFinalState && {
+        streamingClass: spFinalState.streamingClass,
+        maxHeight: spFinalState.maxHeight,
+        overflow: spFinalState.overflow,
+        busy: spFinalState.busy,
+        clipped: spFinalState.clipped,
+      }));
+    check('侧边栏流式：完成文本与网关返回的完整译文逐字一致',
+      !!spProbe && spProbe.finalText === SP_STREAM_EXPECTED &&
+        !!spFinalState && spFinalState.text === SP_STREAM_EXPECTED,
+      String(spProbe && spProbe.finalText).slice(0, 120));
+    // 走的是长连接流式路径（不是降级到一次性通道）：请求体确实带 stream:true 且只发了一次
+    check('侧边栏流式：请求走真实 SSE 流式路径且只发一次（未降级为一次性通道）',
+      requestsFor(SIDEPANEL_TEXT).length === spRequestsBefore + 1 &&
+        (lastRequestFor(SIDEPANEL_TEXT) || {}).stream === true,
+      JSON.stringify({
+        requests: requestsFor(SIDEPANEL_TEXT).length - spRequestsBefore,
+        stream: (lastRequestFor(SIDEPANEL_TEXT) || {}).stream,
+      }));
+    await cdp.send('Target.closeTarget', { targetId: spTarget.result.targetId });
+
+    // ==================== 4.5) 区块骨架：译文到达前可见，到达后一次性插入（spec #72） ====================
+    // 真实浏览器断言（tests/pending-skeleton.test.js 只是源码正则守卫，证明不了运行时行为）。
+    // 夹具块 194 码点 > 预取门槛 → 进入选段模式不预取它，点击必然走真实请求；
+    // [delay] 让响应压 2 秒，骨架"在译文到达之前"就有了独立的观测窗口。
+    const skelPage = await openPickerPage('/skeleton');
+    check('区块骨架：夹具页已加载且 page-translate 已注入',
+      skelPage.injected === true, String(skelPage.injected));
+    /** 一次性插入探针：记录 .ai-translation 每次变化时最后节点的可见文本长度（逐字符增长会留下多个长度） */
+    const installInsertionProbe = (evalFn, selector) => evalFn(`(function(){
+      if (window.__insertionProbe && window.__insertionProbe.observer) {
+        window.__insertionProbe.observer.disconnect();
+      }
+      var probe = window.__insertionProbe = { selector: ${JSON.stringify(selector)}, lengths: [], events: 0 };
+      var mo = new MutationObserver(function(){
+        var nodes = document.querySelectorAll(probe.selector);
+        if (!nodes.length) return;
+        probe.events++;
+        probe.lengths.push((nodes[nodes.length - 1].textContent || '').length);
+      });
+      mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+      probe.observer = mo;
+      return 'ok';
+    })()`);
+    const readInsertionProbe = async (evalFn) => {
+      const raw = await evalFn('JSON.stringify(window.__insertionProbe || null)');
+      if (typeof raw !== 'string' || raw[0] !== '{') return null;
+      return JSON.parse(raw);
+    };
+    const skelProbeInstalled = await installInsertionProbe(skelPage.evalInPage, '.ai-translation');
+    check('区块骨架：一次性插入探针已安装', skelProbeInstalled === 'ok', String(skelProbeInstalled));
+    await enterPickerOn('/skeleton', swSessionForPicker);
+    let skelPickerShown = false;
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      if ((await skelPage.evalInPage(`!!document.querySelector('.ai-picker-overlay')`)) === true) {
+        skelPickerShown = true;
+        break;
+      }
+    }
+    check('区块骨架：选段模式已生效（覆盖层存在）', skelPickerShown === true, String(skelPickerShown));
+    check('区块骨架：进入选段模式后该块没有被预取（超过 100 码点），点击必然走真实请求',
+      requestsFor(SKELETON_TEXT).length === 0, `requests=${requestsFor(SKELETON_TEXT).length}`);
+
+    const skelClickRaw = await skelPage.evalInPage(`(function(){
+      var el = document.getElementById('sk-block');
+      if (!el) return JSON.stringify({ ok: false, reason: 'NO_BLOCK' });
+      var r = el.getBoundingClientRect();
+      var x = Math.round(r.left + 24);
+      var y = Math.round(r.top + Math.min(12, r.height / 2));
+      var before = document.querySelectorAll('.ai-translation').length;
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      var cs = getComputedStyle(el);
+      return JSON.stringify({
+        ok: true,
+        pending: el.getAttribute('data-ai-translated'),
+        translations: document.querySelectorAll('.ai-translation').length,
+        before: before,
+        backgroundImage: cs.backgroundImage,
+        animationName: cs.animationName,
+        pickerStillActive: !!document.querySelector('.ai-picker-overlay')
+      });
+    })()`);
+    const skelClick = typeof skelClickRaw === 'string' && skelClickRaw.startsWith('{')
+      ? JSON.parse(skelClickRaw) : null;
+    // 规格 #72：点击后、译文到达前，原文块上必须有**可观测**的进行中骨架
+    // （契约：data-ai-translated="pending" + page-translate.css 的扫光渐变/动画）
+    check('区块骨架：点击后译文到达之前已标 pending，且此时还没有任何译文节点',
+      !!skelClick && skelClick.ok === true && skelClick.pending === 'pending' &&
+        skelClick.translations === skelClick.before,
+      JSON.stringify(skelClick && {
+        pending: skelClick.pending,
+        translations: skelClick.translations,
+        before: skelClick.before,
+      }));
+    check('区块骨架：pending 骨架真有可见的扫光样式与动画（不只是个属性）',
+      !!skelClick && String(skelClick.backgroundImage).includes('linear-gradient') &&
+        skelClick.animationName === 'ai-translate-pending-sweep',
+      JSON.stringify(skelClick && {
+        backgroundImage: String(skelClick.backgroundImage).slice(0, 60),
+        animationName: skelClick.animationName,
+      }));
+    // 独立的第二次求值：请求仍在途（[delay] 2 秒）时骨架依然在，译文仍未出现
+    const skelInFlight = await skelPage.evalInPage(`(function(){
+      var el = document.getElementById('sk-block');
+      var cs = el ? getComputedStyle(el) : null;
+      return JSON.stringify({
+        pending: el ? el.getAttribute('data-ai-translated') : null,
+        translations: document.querySelectorAll('.ai-translation').length,
+        animationName: cs ? cs.animationName : '',
+      });
+    })()`);
+    const skelInFlightState = typeof skelInFlight === 'string' && skelInFlight.startsWith('{')
+      ? JSON.parse(skelInFlight) : null;
+    // 请求是真的发出去了（listener 到 mock 之间有几毫秒上传延迟，先等它落地再断言"仍在途"）
+    const skelRequestSeen = await waitRequestCount(SKELETON_TEXT, 1, 4000);
+    check('区块骨架：请求仍在途时骨架持续可见（译文尚未插入）',
+      skelRequestSeen === 1 &&
+        !!skelInFlightState && skelInFlightState.pending === 'pending' &&
+        skelInFlightState.translations === 0 &&
+        skelInFlightState.animationName === 'ai-translate-pending-sweep' &&
+        (lastRequestFor(SKELETON_TEXT) || {}).finished !== true,
+      JSON.stringify(skelInFlightState));
+    // 等译文到达：一次性插入（探针里出现且只出现一个长度 = 完整译文长度），骨架样式撤下
+    let skelDone = null;
+    for (let i = 0; i < 60; i++) {
+      await sleep(150);
+      skelDone = await skelPage.evalInPage(`(function(){
+        var el = document.getElementById('sk-block');
+        var next = el ? el.nextElementSibling : null;
+        var cs = el ? getComputedStyle(el) : null;
+        return JSON.stringify({
+          pending: el ? el.getAttribute('data-ai-translated') : null,
+          inserted: !!(next && next.classList.contains('ai-translation')),
+          text: next ? String(next.textContent || '') : '',
+          animationName: cs ? cs.animationName : '',
+        });
+      })()`);
+      if (typeof skelDone === 'string' && skelDone.startsWith('{')) {
+        const parsed = JSON.parse(skelDone);
+        if (parsed.inserted) {
+          skelDone = parsed;
+          break;
+        }
+      }
+      skelDone = null;
+    }
+    const skelExpected = '[译]' + SKELETON_TEXT;
+    // 译文节点里还挂着取消按钮的「×」，所以按 includes 比较全文（既有 picker 断言同口径）
+    check('区块骨架：译文到达后一次性插入完整译文（data-ai-translated 由 pending 改成 true）',
+      !!skelDone && skelDone.pending === 'true' && skelDone.inserted === true &&
+        String(skelDone.text).includes(skelExpected),
+      JSON.stringify(skelDone && {
+        pending: skelDone.pending,
+        inserted: skelDone.inserted,
+        text: String(skelDone.text).slice(0, 80),
+      }));
+    const skelInsertProbe = await readInsertionProbe(skelPage.evalInPage);
+    const skelLengths = [...new Set((skelInsertProbe && skelInsertProbe.lengths) || [])];
+    check('区块骨架：译文一次性插入（探针只观察到一种文本长度，无逐字符增长）',
+      skelLengths.length === 1 && skelLengths[0] >= skelExpected.length,
+      JSON.stringify({ distinctLengths: skelLengths, expectedLen: skelExpected.length,
+        events: skelInsertProbe && skelInsertProbe.events }));
+    check('区块骨架：译文插入后扫光骨架样式撤下（animation 不再生效）',
+      !!skelDone && skelDone.animationName !== 'ai-translate-pending-sweep',
+      JSON.stringify(skelDone && { animationName: skelDone.animationName }));
+    check('区块骨架：整条链路只发一次请求（骨架不是靠反复重试撑出来的）',
+      requestsFor(SKELETON_TEXT).length === 1,
+      `requests=${requestsFor(SKELETON_TEXT).length}`);
+
+    // (4.4) 点空白仍退出选段模式（HTML 路径）：真实鼠标序列 mousemove → mousedown → mouseup → click。
+    // 坐标取视口右下角（正文 max-width 720 之外），mousedown 即退出且不触发翻译。
+    const skelBlankTrigger = await enterPickerOn('/skeleton', swSessionForPicker);
+    let skelBlankPickerShown = false;
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      if ((await skelPage.evalInPage(`!!document.querySelector('.ai-picker-overlay')`)) === true) {
+        skelBlankPickerShown = true;
+        break;
+      }
+    }
+    const skelBlankRaw = await skelPage.evalInPage(`(function(){
+      var x = window.innerWidth - 8, y = window.innerHeight - 8;
+      var hit = document.elementFromPoint(x, y);
+      var pickable = !!(hit && hit.closest &&
+        hit.closest('p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote,pre,summary'));
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return JSON.stringify({ pickable: pickable, active: !!document.querySelector('.ai-picker-overlay') });
+    })()`);
+    const skelBlank = typeof skelBlankRaw === 'string' && skelBlankRaw.startsWith('{')
+      ? JSON.parse(skelBlankRaw) : null;
+    check('选段模式：点空白退出（HTML 路径，真实鼠标序列）',
+      skelBlankTrigger === 'sent' && skelBlankPickerShown === true &&
+        !!skelBlank && skelBlank.pickable === false && skelBlank.active === false,
+      JSON.stringify({ trigger: skelBlankTrigger, shown: skelBlankPickerShown, blank: skelBlank }));
+    await cdp.send('Target.closeTarget', { targetId: skelPage.targetId });
 
     // 5) PDF 查看器：vendored PDF.js 能加载文档、跑通 worker、渲染出文本层
     // 先开 about:blank 再导航：这样才能在文档加载前就开始收集控制台/网络错误
@@ -552,6 +2226,252 @@ async function main() {
     check('PDF「翻译本页」产出原位浮层（文本层段落模型 + mock API）', pdfOverlays > 0, `overlays=${pdfOverlays}`);
     check('PDF 浮层内含 mock 译文', String(pdfOverlayText).includes('[译]'), String(pdfOverlayText).slice(0, 80));
 
+    // ==================== 6.1) PDF 单段骨架（spec #72「骨架出现但译文一次性插入」） ====================
+    // 独立一份单页 PDF（/slow.pdf）+ 独立标签页：避免与上面「翻译本页」互踩缓存与浮层。
+    // 该段落 105 码点 > 预取门槛 100，且单行 10pt（高度 < 16px）→ 两种预取筛选都不收它，
+    // 点击必然走真实请求；[delay] 让 mock 压 2 秒，骨架有独立的观测窗口。
+    const slowPdfTarget = await cdp.send('Target.createTarget', { url: 'about:blank' });
+    const slowPdfSession = (await cdp.send('Target.attachToTarget', {
+      targetId: slowPdfTarget.result.targetId, flatten: true,
+    })).result.sessionId;
+    await cdp.send('Runtime.enable', {}, slowPdfSession);
+    await cdp.send('Page.navigate', {
+      url: `chrome-extension://${extId}/pdf-viewer.html?file=http://127.0.0.1:${FIXTURE_PORT}/slow.pdf`,
+    }, slowPdfSession);
+    const slowEval = async (expression) => {
+      const res = await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, slowPdfSession);
+      if (res.result?.exceptionDetails) {
+        return `EXCEPTION: ${res.result.exceptionDetails.exception?.description?.slice(0, 200)}`;
+      }
+      return res.result?.result?.value;
+    };
+    let slowPdfReady = false;
+    for (let i = 0; i < 40; i++) {
+      await sleep(250);
+      const raw = await slowEval(`(function(){
+        var app = window.PDFViewerApplication;
+        return JSON.stringify({
+          pages: app && app.pdfDocument ? app.pdfDocument.numPages : 0,
+          spans: document.querySelectorAll('.textLayer span').length,
+          debug: !!(window.__ptDebug && window.__ptDebug.collectPdfParagraphs)
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        const state = JSON.parse(raw);
+        if (state.pages > 0 && state.spans > 0 && state.debug) {
+          slowPdfReady = true;
+          break;
+        }
+      }
+    }
+    check('PDF 骨架：第二份单页 PDF 已加载且文本层/段落模型可用', slowPdfReady === true, String(slowPdfReady));
+    // 段落模型里找出带 [delay] 的那一段：坐标用来模拟一次真实的悬停点选
+    const slowParaRaw = await slowEval(`(function(){
+      var page = document.querySelector('#viewerContainer .page');
+      if (!page) return JSON.stringify({ ok: false, reason: 'NO_PAGE' });
+      var paras = window.__ptDebug.collectPdfParagraphs(page);
+      var hit = null;
+      for (var i = 0; i < paras.length; i++) {
+        if (String(paras[i].text).indexOf('[delay]') >= 0) { hit = paras[i]; break; }
+      }
+      if (!hit) {
+        return JSON.stringify({ ok: false, reason: 'NO_MARKER',
+          texts: paras.map(function(p){ return String(p.text).slice(0, 40); }) });
+      }
+      var pr = page.getBoundingClientRect();
+      return JSON.stringify({
+        ok: true,
+        text: hit.text,
+        x: Math.round(pr.left + (hit.left + hit.right) / 2),
+        y: Math.round(pr.top + (hit.top + hit.bottom) / 2),
+        paras: paras.length
+      });
+    })()`);
+    const slowPara = typeof slowParaRaw === 'string' && slowParaRaw.startsWith('{') ? JSON.parse(slowParaRaw) : null;
+    check('PDF 骨架：段落模型里找到带 [delay] 标记的段落', !!slowPara && slowPara.ok === true,
+      JSON.stringify(slowPara));
+    const pdfSkelExpected = '[译]' + (slowPara ? slowPara.text : '');
+
+    // 进选段模式：扩展页仍走 runtime 广播（与上面「翻译本页」同一路径），但目标 tab id
+    // 直接问页面自己——chrome.tabs.query 报回来的 url 不含 ?file= 查询串，两个 PDF 标签页
+    // 的 url 完全一样，按 url 根本区分不出「哪一个是 /slow.pdf」。
+    const slowTabIdRaw = await slowEval(
+      `new Promise(function (resolve) {
+        chrome.tabs.getCurrent(function (tab) { resolve(String(tab && tab.id)); });
+      })`);
+    const slowTabId = Number(slowTabIdRaw);
+    check('PDF 骨架：拿到该标签页的 tab id（扩展页自报）',
+      Number.isInteger(slowTabId) && slowTabId > 0, String(slowTabIdRaw));
+    const swTargetsForSkeleton = await cdp.send('Target.getTargets');
+    const swForSkeleton = (swTargetsForSkeleton.result?.targetInfos || []).find(
+      (t) => t.type === 'service_worker' && String(t.url || '').includes(extId));
+    check('PDF 骨架：找到后台 service worker', !!swForSkeleton, String(!!swForSkeleton));
+    const swSkeletonSession = swForSkeleton
+      ? (await cdp.send('Target.attachToTarget', {
+        targetId: swForSkeleton.targetId, flatten: true,
+      })).result.sessionId
+      : null;
+    // 进入/重新进入选段模式共用同一条后台广播路径（扩展页仍走 runtime 广播）
+    const triggerPdfPicker = async () => {
+      if (!swSkeletonSession) return null;
+      const triggerRes = await cdp.send('Runtime.evaluate', {
+        expression: `new Promise(function (resolve) {
+          chrome.runtime.sendMessage({ action: 'trigger-page-translate', _targetTabId: ${slowTabId} },
+            function (response) {
+              resolve(JSON.stringify({ response: response || null,
+                lastError: chrome.runtime.lastError ? chrome.runtime.lastError.message : null }));
+            });
+        })`,
+        returnByValue: true,
+        awaitPromise: true,
+      }, swSkeletonSession);
+      const rawTrigger = triggerRes.result?.result?.value;
+      return typeof rawTrigger === 'string' && rawTrigger.startsWith('{')
+        ? JSON.parse(rawTrigger) : null;
+    };
+    const waitPdfPicker = async () => {
+      for (let i = 0; i < 40; i++) {
+        await sleep(100);
+        if ((await slowEval(`!!document.querySelector('.ai-picker-overlay')`)) === true) return true;
+      }
+      return false;
+    };
+    const skeletonTrigger = await triggerPdfPicker();
+    check('PDF 骨架：进入选段模式的消息已广播（无传输错误）',
+      !!skeletonTrigger && skeletonTrigger.response !== null && skeletonTrigger.lastError === null,
+      JSON.stringify(skeletonTrigger));
+    const pdfPickerShown = await waitPdfPicker();
+    check('PDF 骨架：选段模式已生效（覆盖层存在）', pdfPickerShown === true, String(pdfPickerShown));
+    check('PDF 骨架：进入选段模式后该段落没有被预取，点击必然走真实请求',
+      requestsFor(slowPara ? slowPara.text : '').length === 0,
+      `requests=${requestsFor(slowPara ? slowPara.text : '').length}`);
+
+    // (6.1.1) 点空白仍退出选段模式（PDF 路径）：真实鼠标序列 mousemove → mousedown → mouseup → click。
+    // 坐标取视口右下角（不在 .page 上）——mousedown 是退出点，后续 click 不应再被选段模式接住。
+    const pdfBlankRaw = await slowEval(`(function(){
+      var x = window.innerWidth - 8, y = window.innerHeight - 8;
+      var hit = document.elementFromPoint(x, y);
+      var onPage = !!(hit && hit.closest && hit.closest('.page'));
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return JSON.stringify({ onPage: onPage, active: !!document.querySelector('.ai-picker-overlay') });
+    })()`);
+    const pdfBlank = typeof pdfBlankRaw === 'string' && pdfBlankRaw.startsWith('{')
+      ? JSON.parse(pdfBlankRaw) : null;
+    check('PDF 骨架：点空白退出选段模式（PDF 路径，真实鼠标序列）',
+      pdfPickerShown === true && !!pdfBlank && pdfBlank.onPage === false && pdfBlank.active === false,
+      JSON.stringify(pdfBlank));
+    const pdfReenterTrigger = await triggerPdfPicker();
+    const pdfReenterShown = await waitPdfPicker();
+    check('PDF 骨架：点空白退出后可重新进入选段模式',
+      !!pdfReenterTrigger && pdfReenterTrigger.lastError === null && pdfReenterShown === true,
+      JSON.stringify({ trigger: pdfReenterTrigger, shown: pdfReenterShown }));
+
+    const pdfInsertProbeInstalled = await installInsertionProbe(slowEval, '.ai-pdf-translation');
+    check('PDF 骨架：一次性插入探针已安装', pdfInsertProbeInstalled === 'ok', String(pdfInsertProbeInstalled));
+    const pdfSkelClickRaw = await slowEval(`(function(){
+      var x = ${slowPara ? slowPara.x : 0}, y = ${slowPara ? slowPara.y : 0};
+      var before = document.querySelectorAll('.ai-pdf-translation').length;
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      // 完整真实鼠标序列：mousedown 不再把 PDF 段落命中当成「点空白」退出选段模式
+      // （根因是它只看 currentPick，而 PDF 段落只记在 currentPdfPara 上）。
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      var sk = document.querySelector('.ai-pdf-translation-pending');
+      var cs = sk ? getComputedStyle(sk) : null;
+      return JSON.stringify({
+        pendingNode: !!sk,
+        pendingAttr: sk ? sk.getAttribute('data-ai-translated') : null,
+        boxes: document.querySelectorAll('.ai-pdf-translation').length,
+        before: before,
+        animationName: cs ? cs.animationName : '',
+        pointerEvents: cs ? cs.pointerEvents : '',
+        position: cs ? cs.position : '',
+        borderStyle: cs ? cs.borderTopStyle : ''
+      });
+    })()`);
+    const pdfSkelClick = typeof pdfSkelClickRaw === 'string' && pdfSkelClickRaw.startsWith('{')
+      ? JSON.parse(pdfSkelClickRaw) : null;
+    // 规格 #72：PDF 单段点击后、译文到达前必须有可观测的进行中骨架
+    // （契约：.ai-pdf-translation-pending + data-ai-translated="pending"，且与 .ai-pdf-translation 区分）
+    check('PDF 骨架：点击后译文到达之前已插入进行中骨架，且此时还没有真实浮层',
+      !!pdfSkelClick && pdfSkelClick.pendingNode === true &&
+        pdfSkelClick.pendingAttr === 'pending' &&
+        pdfSkelClick.boxes === pdfSkelClick.before,
+      JSON.stringify(pdfSkelClick && {
+        pendingNode: pdfSkelClick.pendingNode,
+        pendingAttr: pdfSkelClick.pendingAttr,
+        boxes: pdfSkelClick.boxes,
+      }));
+    check('PDF 骨架：骨架按段落绝对定位、不拦截点击，且有扫光动画（可见的进行中提示）',
+      !!pdfSkelClick && pdfSkelClick.position === 'absolute' &&
+        pdfSkelClick.pointerEvents === 'none' &&
+        pdfSkelClick.animationName === 'ai-translate-pending-sweep',
+      JSON.stringify(pdfSkelClick && {
+        position: pdfSkelClick.position,
+        pointerEvents: pdfSkelClick.pointerEvents,
+        animationName: pdfSkelClick.animationName,
+      }));
+    // 独立求值：请求仍在途（[delay] 2 秒）时骨架依然在，真实浮层仍未出现
+    const pdfSkelInFlight = await slowEval(`(function(){
+      var sk = document.querySelector('.ai-pdf-translation-pending');
+      return JSON.stringify({
+        pendingNode: !!sk,
+        pendingAttr: sk ? sk.getAttribute('data-ai-translated') : null,
+        boxes: document.querySelectorAll('.ai-pdf-translation').length
+      });
+    })()`);
+    const pdfSkelInFlightState = typeof pdfSkelInFlight === 'string' && pdfSkelInFlight.startsWith('{')
+      ? JSON.parse(pdfSkelInFlight) : null;
+    // 同区块骨架：先等请求在 mock 侧落地（上传有毫秒级延迟），再断言它确实还没结算
+    const pdfSkelRequestSeen = await waitRequestCount(slowPara ? slowPara.text : '', 1, 4000);
+    check('PDF 骨架：请求仍在途时骨架持续可见（真实浮层尚未插入）',
+      pdfSkelRequestSeen === 1 &&
+        !!pdfSkelInFlightState && pdfSkelInFlightState.pendingNode === true &&
+        pdfSkelInFlightState.boxes === 0 &&
+        (lastRequestFor(slowPara ? slowPara.text : '') || {}).finished !== true,
+      JSON.stringify(pdfSkelInFlightState));
+    let pdfSkelDone = null;
+    for (let i = 0; i < 60; i++) {
+      await sleep(150);
+      const raw = await slowEval(`(function(){
+        var nodes = document.querySelectorAll('.ai-pdf-translation');
+        return JSON.stringify({
+          boxes: nodes.length,
+          text: nodes.length ? String(nodes[0].textContent || '') : '',
+          skeletons: document.querySelectorAll('.ai-pdf-translation-pending').length
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        const parsed = JSON.parse(raw);
+        if (parsed.boxes > 0) {
+          pdfSkelDone = parsed;
+          break;
+        }
+      }
+    }
+    check('PDF 骨架：译文到达后摘掉骨架、一次性插入真实浮层（含完整译文）',
+      !!pdfSkelDone && pdfSkelDone.boxes === 1 && pdfSkelDone.skeletons === 0 &&
+        String(pdfSkelDone.text).includes(pdfSkelExpected),
+      JSON.stringify(pdfSkelDone && {
+        boxes: pdfSkelDone.boxes,
+        skeletons: pdfSkelDone.skeletons,
+        text: String(pdfSkelDone.text).slice(0, 80),
+      }));
+    const pdfInsertProbe = await readInsertionProbe(slowEval);
+    const pdfLengths = [...new Set((pdfInsertProbe && pdfInsertProbe.lengths) || [])];
+    check('PDF 骨架：浮层一次性插入（探针只观察到一种节点文本长度，无逐字/逐段重排）',
+      pdfLengths.length === 1 && pdfLengths[0] >= pdfSkelExpected.length,
+      JSON.stringify({ distinctLengths: pdfLengths, expectedLen: pdfSkelExpected.length,
+        events: pdfInsertProbe && pdfInsertProbe.events }));
+    check('PDF 骨架：整条链路只发一次请求（骨架期间没有重复外发）',
+      requestsFor(slowPara ? slowPara.text : '').length === 1,
+      `requests=${requestsFor(slowPara ? slowPara.text : '').length}`);
+    await cdp.send('Target.closeTarget', { targetId: slowPdfTarget.result.targetId });
+
   } finally {
     try {
       // 先走 CDP 优雅关闭：浏览器主进程会脱离启动器，kill()/按树杀都摸不到它
@@ -575,7 +2495,7 @@ async function main() {
     } catch {
       /* 已退出 */
     }
-    fixture.close();
+    fixture.server.close();
     try {
       fs.rmSync(profileDir, { recursive: true, force: true });
     } catch {

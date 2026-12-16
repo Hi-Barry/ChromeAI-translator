@@ -57,6 +57,53 @@ test('pdf-viewer.html：pdf-viewer-init.js 在 message-utils.js 之后加载', (
   assert.ok(initIdx > utilsIdx, 'pdf-viewer-init.js 引用 MessageUtils，必须在共享模块之后加载');
 });
 
+/**
+ * 取 pdf-viewer.html 里全部 <script src="..."> 的加载顺序（含 vendor 的 .mjs，顺序即 DOM 顺序）。
+ * pdf-viewer.html 是同一隔离世界的第二个入口：它不用 manifest 的 content_scripts，
+ * 而是自己列 <script>，所以脚本顺序必须与 manifest 的依赖顺序一致，否则
+ * 「用到时还没定义」只会在 PDF 页里以 ReferenceError 出现（node --test 看不出来）。
+ */
+function pdfViewerScripts() {
+  const html = read('pdf-viewer.html');
+  return [...html.matchAll(/<script\s+src="([^"]+)"/g)].map((m) => m[1]);
+}
+
+// spec #72 的三条流式/增量/预取决策落地后新增的共享模块（stream-channel / delta-buffer /
+// prefetch-policy）。它们此前只有 manifest 顺序守卫，pdf-viewer.html 的顺序没有任何断言。
+test('pdf-viewer.html：流式/增量/预取共享模块按 manifest 顺序加载，且都在消费方之前', () => {
+  const manifestJs = readManifest().content_scripts[0].js;
+  const scripts = pdfViewerScripts();
+
+  // 依赖顺序的权威来源是 manifest.json 的 content_scripts：这里先自检基准本身，
+  // 免得 manifest 改了顺序而守卫还在拿旧顺序比对（那样守卫会悄悄失去意义）。
+  const ordered = ['message-utils.js', 'stream-channel.js', 'delta-buffer.js', 'prefetch-policy.js'];
+  const manifestIndex = ordered.map((f) => manifestJs.indexOf(f));
+  assert.ok(manifestIndex.every((i) => i >= 0),
+    `manifest 的 content_scripts 缺少模块：${JSON.stringify(ordered.filter((f, i) => manifestIndex[i] < 0))}`);
+  assert.deepStrictEqual(manifestIndex, [...manifestIndex].sort((a, b) => a - b),
+    'manifest 应把共享模块按 message-utils → stream-channel → delta-buffer → prefetch-policy 声明');
+
+  // pdf-viewer.html 必须与 manifest 同序：任一份插错位置（例如把 delta-buffer 提到
+  // message-utils 之前、或挪到 page-translate 之后）都会在这里变红。
+  const index = ordered.map((f) => scripts.indexOf(f));
+  assert.ok(index.every((i) => i >= 0),
+    `pdf-viewer.html 缺少 <script>：${JSON.stringify(ordered.filter((f, i) => index[i] < 0))}`);
+  assert.deepStrictEqual(index, [...index].sort((a, b) => a - b),
+    'pdf-viewer.html 的流式/增量/预取模块顺序必须与 manifest.json 一致');
+
+  // 消费方（content/page-translate/image-translate 直接调用 StreamChannel/DeltaBuffer/
+  // PrefetchPolicy 的全局）必须在这些模块之后加载，且 pdf-viewer-init 仍排在 message-utils 之后。
+  const consumers = ['content.js', 'page-translate.js', 'image-translate.js'];
+  for (const consumer of consumers) {
+    const consumerIndex = scripts.indexOf(consumer);
+    assert.ok(consumerIndex >= 0, `pdf-viewer.html 应加载 ${consumer}`);
+    for (const dep of ['stream-channel.js', 'delta-buffer.js', 'prefetch-policy.js', 'message-utils.js']) {
+      assert.ok(scripts.indexOf(dep) < consumerIndex,
+        `${dep} 必须在 ${consumer} 之前加载（后者直接使用它的全局）`);
+    }
+  }
+});
+
 test('content.js 不再把用户选中文本写进控制台', () => {
   const src = read('content.js');
   assert.ok(!src.includes('Selected text:'), '用户选中文本绝不允许进页面控制台');
@@ -98,8 +145,9 @@ test('content_scripts 只有一个入口，且按依赖顺序显式列出全部�
   assert.strictEqual(manifest.content_scripts.length, 1, '多个入口会造成跨入口顺序依赖与重复执行');
   const js = manifest.content_scripts[0].js;
   const order = ['config.js', 'text-split.js', 'translation-cache.js', 'cache-context.js',
-    'request-generation.js', 'message-utils.js', 'code-fragments.js', 'toast.js', 'content.js',
-    'page-translate.js', 'image-translate.js'];
+    'request-generation.js', 'message-utils.js', 'stream-channel.js', 'delta-buffer.js',
+    'prefetch-policy.js', 'code-fragments.js', 'toast.js', 'content.js', 'page-translate.js',
+    'image-translate.js'];
   assert.deepStrictEqual(js, order, '脚本必须按依赖顺序声明');
   assert.strictEqual(new Set(js).size, js.length, '同一脚本不得声明两次');
 });

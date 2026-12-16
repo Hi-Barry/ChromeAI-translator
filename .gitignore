@@ -44,3 +44,6 @@ token*.json
 
 # 涓存椂鎺㈤拡鑴氭湰锛堜笉璁稿叆搴擄級
 .tmp-*.mjs
+
+# 审计中间产物（含安全发现，禁止入库）
+codereview-progress/

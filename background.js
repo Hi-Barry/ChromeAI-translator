@@ -9,10 +9,12 @@
 // 用 chrome.runtime.getURL 获取绝对路径，避免相对路径在某些情况下加载失败
 importScripts(
   chrome.runtime.getURL('config.js'),
+  chrome.runtime.getURL('injectable-tabs.js'),
   chrome.runtime.getURL('remote-assembly.js'),
   chrome.runtime.getURL('sse-parser.js'),
   chrome.runtime.getURL('http-request.js'),
-  chrome.runtime.getURL('message-utils.js')
+  chrome.runtime.getURL('message-utils.js'),
+  chrome.runtime.getURL('stream-channel.js')
 );
 
 /**
@@ -32,14 +34,23 @@ function isValidUrl(urlString) {
  * 兼容 OpenAI API 格式及 SiliconFlow 等第三方服务
  * 请求执行/重试/超时/SSE 流式读取/错误归一全部由 HTTP 深模块（request）负责，
  * 本函数只做参数校验、请求组装与响应提取。
+ *
+ * handlers（长连接通道传入，可选）：
+ *   onDelta(delta)      正文增量（流式时逐片回调）
+ *   onReasoning(text)   推理增量（只驱动「思考中 · Ns」计时，原文不外发）
+ *   signal              中止信号（长连接断开 / 弹窗关闭 / 预取被取代时触发）
  */
-async function translateWithAPI(text, config) {
+async function translateWithAPI(text, config, handlers) {
   if (!isValidUrl(config.apiBaseUrl)) {
     throw new Error('API Base URL 格式无效');
   }
 
   // 密钥/模型校验与 URL/headers/请求体/思考参数拼装由组装模块负责（node --test 可测）
   const assembled = RemoteAssembly.buildTextRequest(config, text);
+  // 「流式输出」开关（默认开）是第三方代理的逃生门：关闭后请求体带 stream:false，
+  // 走普通 JSON 响应 + 一次性渲染（与改造前一致），且不产生任何增量出口。
+  // 决定权在组装层（buildTextRequest）一处，这里只消费结果，不覆写请求体。
+  const streamEnabled = assembled.needsStreaming;
 
   debugLog('[AI Translator] Request:', {
     url: assembled.url,
@@ -48,14 +59,26 @@ async function translateWithAPI(text, config) {
     streaming: assembled.needsStreaming
   });
 
-  // 请求执行、重试、超时、SSE 流式读取、错误归一全部由 HTTP 深模块负责
-  const opts = assembled.needsStreaming
-    ? { stream: true, timeout: 120000, retries: 2 } // 思考模型：大段 reasoning_content 易超时
-    : { timeout: assembled.isThinkingModel ? 60000 : 30000, retries: 2 };
+  // 请求执行、重试、超时、SSE 流式读取、错误归一全部由 HTTP 深模块负责。
+  // 思考模型 reasoning_content 由解析层丢弃（只驱动计时），大段推理流容易超时，故给长预算。
+  const onDelta = handlers && typeof handlers.onDelta === 'function' ? handlers.onDelta : null;
+  const onReasoning = handlers && typeof handlers.onReasoning === 'function' ? handlers.onReasoning : null;
+  const signal = handlers && handlers.signal ? handlers.signal : null;
+  const opts = {
+    stream: assembled.needsStreaming,
+    timeout: assembled.isThinkingModel ? 120000 : 30000,
+    retries: 2,
+    onDelta: streamEnabled ? onDelta : null,
+    onReasoning: streamEnabled ? onReasoning : null,
+    signal: signal
+  };
 
   let translation;
+  let format;
   try {
-    const { content: data, format } = await request(assembled.url, assembled.headers, assembled.body, opts);
+    const streamResult = await request(assembled.url, assembled.headers, assembled.body, opts);
+    const data = streamResult.content;
+    format = streamResult.format;
 
     // 流式且确实是 SSE：深模块已累积好译文文本
     const isSseText = assembled.needsStreaming && format === 'sse';
@@ -68,17 +91,29 @@ async function translateWithAPI(text, config) {
         throw new Error('API响应格式无效');
       }
       translation = data.choices[0].message.content;
+      // 网关无视 stream:true 仍回普通 JSON：不推增量、不提示用户（他无从处理），
+      // 完成消息整段写一次即为「只渲染一次全量」——不会闪出流式光标，也不会重复播报。
     }
 
     if (!translation || String(translation).trim() === '') {
-      throw new Error(assembled.needsStreaming
+      throw new Error(format === 'sse'
         ? '流式响应为空：该模型或网关可能不支持 stream'
         : '翻译结果为空');
     }
 
     return String(translation).trim();
   } catch (error) {
-    throw new Error(getFriendlyErrorMessage(error));
+    // 归一为可展示文案，同时保留结构化字段给上层：
+    //  - partial：流式中途失败时已累积的译文（UI 保留已渲染半截，不清屏）
+    //  - type/status：按状态码归一化
+    //  - cancelled：外部中止（长连接断开/弹窗关闭/预取被取代）→ 静默，不提示用户
+    const friendly = new Error(getFriendlyErrorMessage(error));
+    const partial = error && typeof error.partial === 'string' ? error.partial : '';
+    friendly.partial = partial;
+    friendly.type = error && error.type;
+    friendly.status = error && error.status;
+    friendly.cancelled = !!(error && (error.cancelled || error.type === 'aborted'));
+    throw friendly;
   }
 }
 
@@ -327,6 +362,23 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 });
 
+// ==================== 流式翻译长连接 ====================
+// 内容脚本/侧边栏开一条长连接，按请求标识（requestId）推送「增量 / 完成 / 错误」。
+// 上面的一次性消息通道保留：非流式调用方与长连接不可用时的降级路径都走它。
+// 请求标识与请求生命周期绑定在 StreamChannel 服务端（在途表按连接隔离）。
+const streamServer = StreamChannel.createServer({
+  translate: function (text, handlers, port) {
+    const tabId = port && port.sender && port.sender.tab ? port.sender.tab.id : undefined;
+    return handleTranslation(text, tabId, handlers);
+  }
+});
+
+chrome.runtime.onConnect.addListener(function (port) {
+  if (!port || port.name !== StreamChannel.PORT_NAME) return;
+  debugLog('[AI Translator] Stream port connected');
+  streamServer.handlePort(port);
+});
+
 /**
  * 处理图片翻译请求
  * 调用多模态 LLM 进行 OCR + 翻译
@@ -353,7 +405,7 @@ async function handleImageTranslation(imageBase64) {
  * 根据实际生效的翻译模式路由到 Chrome 内置 AI 或远程 LLM
  * 返回 { translation, mode } 以便下游（如 content.js 缓存）区分模式
  */
-async function handleTranslation(text, tabId) {
+async function handleTranslation(text, tabId, handlers) {
   const config = await loadConfig();
   const effectiveMode = getEffectiveMode(config);
 
@@ -382,7 +434,7 @@ async function handleTranslation(text, tabId) {
       // 仍无可用页面
       if (config.apiKey && config.apiKey.trim() !== '') {
         debugLog('[AI Translator] 无可用页面注入，降级到远程 API');
-        const translation = await translateWithAPI(text, config);
+        const translation = await translateWithAPI(text, config, handlers);
         return { translation, mode: TRANSLATION_MODE.REMOTE };
       }
       // 扩展页面（PDF viewer / 设置页）无法注入 MAIN world，本地离线翻译在这里不可用。
@@ -418,34 +470,49 @@ async function handleTranslation(text, tabId) {
     // 全部候选都失败，有 Key 则降级
     if (config.apiKey && config.apiKey.trim() !== '') {
       debugLog('[AI Translator] 无可注入标签页，降级到远程 API');
-      const translation = await translateWithAPI(text, config);
+      const translation = await translateWithAPI(text, config, handlers);
       return { translation, mode: TRANSLATION_MODE.REMOTE };
     }
     throw lastError || new Error('\u6CA1\u6709\u53EF\u7528\u7684\u666E\u901A\u7F51\u9875\u6765\u6267\u884C\u79BB\u7EBFAI\u7FFB\u8BD1');
   }
-  const translation = await translateWithAPI(text, config);
+  const translation = await translateWithAPI(text, config, handlers);
   return { translation, mode: effectiveMode };
 }
 /**
  * 查找可用于注入 MAIN world 的普通网页标签页列表
- * 返回所有可用的候选 tabId 数组（按标签页 ID 排序），排除 excludeTabId
+ *
+ * 顺序即注入尝试顺序：**当前窗口的活动标签页优先**（用户正在看的那一页），
+ * 其余按标签页 id 升序兜底。选择规则在 InjectableTabs 纯模块里（node 可测），
+ * 这里只负责取 tabs 快照——不能按 id 升序直接取第一个：那会把用户原文注入到
+ * 用户根本没在看的站点（侧边栏/PDF viewer 发起时尤其明显）。
+ *
+ * 排除 excludeTabId（发起请求的扩展页，注入必然失败）。
  */
 async function findInjectableTab(excludeTabId) {
   var allTabs = await chrome.tabs.query({});
-  var candidates = [];
-  for (var i = 0; i < allTabs.length; i++) {
-    var t = allTabs[i];
-    if (t.id && t.id !== excludeTabId && t.url && t.url.startsWith('http') &&
-        !t.url.startsWith('chrome-extension://') && !t.url.startsWith('chrome://')) {
-      candidates.push(t.id);
-    }
-  }
-  // 按 ID 稳定排序，行为可预测
-  candidates.sort(function(a, b) { return a - b; });
+  var activeTabId = await activeWindowTabId();
+  var candidates = InjectableTabs.selectInjectableTabs(allTabs, {
+    excludeTabId: excludeTabId,
+    activeTabId: activeTabId
+  });
   if (candidates.length > 0) {
-    debugLog('[AI Translator] 找到', candidates.length, '个可注入标签页:', candidates);
+    debugLog('[AI Translator] 找到', candidates.length, '个可注入标签页（活动页优先）:', candidates);
   }
   return candidates;
+}
+
+/**
+ * 当前（最后聚焦的）窗口的活动标签页 id；取不到时返回 null（退回稳定顺序兜底）。
+ * 只用于排序偏好，查询失败不影响翻译主流程。
+ */
+async function activeWindowTabId() {
+  try {
+    var tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    var id = tabs && tabs[0] ? tabs[0].id : null;
+    return typeof id === 'number' ? id : null;
+  } catch (e) {
+    return null;
+  }
 }
 
 /**

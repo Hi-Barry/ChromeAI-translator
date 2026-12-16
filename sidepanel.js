@@ -29,6 +29,28 @@ var _resultText = '';
 var _resultMode = '';
 var _lastSource = '';
 var _historyLimit = 300;
+// 「流式输出」开关（默认开）：关闭后与 content.js 一样退回一次性请求 + 一次性渲染
+var _streamOutput = true;
+
+// ==================== 流式翻译状态 ====================
+// 距底部多少像素以内算“仍贴底”：超出后视为用户主动上滚，新内容不再抢滚动位置
+var STREAM_SCROLL_THRESHOLD = 24;
+var _stream = { active: false, pinned: true };
+
+// 请求代际：清除/重新翻译/历史回填后，迟到的增量与完成不得写回当前界面
+var panelGeneration = RequestGeneration.create();
+
+// 流式长连接：与后台一对一，按请求标识接收「增量 / 完成 / 错误」。
+// 建连失败或连接断开时，requestTranslationStream 降级到原有一次性消息通道。
+var streamClient = StreamChannel.createClient({
+  connect: function () {
+    return chrome.runtime.connect({ name: StreamChannel.PORT_NAME });
+  }
+});
+
+// 在途流式请求句柄（#75 request()：{requestId, promise, cancel()}）：
+// 清除/重新翻译/历史回填时 cancel()，让后台真正中止 fetch，而不是只丢迟到消息
+var _streamRequest = null;
 
 // 引擎指示器：配置侧（偏好）+ 响应侧（实际）
 var _engineState = {
@@ -113,7 +135,11 @@ function renderHistory() {
       var idx = parseInt(this.dataset.idx, 10);
       var list = getHistory();
       if (list[idx]) {
-        dom.resultText.textContent = list[idx].target;
+        // 回填历史时作废在途请求：迟到的流式增量不得盖掉用户刚打开的历史译文
+        panelGeneration.invalidate();
+        setLoading(false);
+        if (_stream.active) endStreamView();
+        setResultText(list[idx].target);
         _resultText = list[idx].target;
         _resultMode = list[idx].mode || '';
         // 历史条目回填后，「重新翻译」对这条历史的原文生效
@@ -140,10 +166,11 @@ function setLoading(v) {
   dom.btnRetranslate.disabled = v || !_lastSource;
 }
 
-function showError(msg) {
+function showError(msg, keepResult) {
   dom.error.textContent = msg;
   dom.error.hidden = false;
-  dom.resultArea.hidden = true;
+  // 流式失败时已经长出来的局部译文要留在原处（可复制），只显示错误条
+  if (!keepResult) dom.resultArea.hidden = true;
 }
 
 function hideError() {
@@ -154,32 +181,215 @@ function updateMeta() {
   dom.resultMeta.textContent = _resultMode ? '\u7FFB\u8BD1\u6A21\u5F0F: ' + (MODE_MAP[_resultMode] || _resultMode) : '';
 }
 
-// ==================== 翻译 ====================
-function doTranslate() {
+// ==================== 流式翻译 ====================
+
+/**
+ * 滚动跟随判定：结果区距底部 ≤ 阈值时视为“用户仍贴底”，新内容到达才自动跟随。
+ * 用户主动上滚后不再抢滚动位置；滚回底部附近自动恢复跟随。
+ */
+function shouldFollowOutput(scrollTop, scrollHeight, clientHeight, threshold) {
+  var limit = typeof threshold === 'number' ? threshold : STREAM_SCROLL_THRESHOLD;
+  return scrollHeight - scrollTop - clientHeight <= limit;
+}
+
+/** 结果区文本写入：相同文本不重复写（完成播报只允许一次） */
+function setResultText(text) {
+  if (dom.resultText.textContent === text) return;
+  dom.resultText.textContent = text;
+}
+
+/**
+ * 进入流式展示：首个增量到达才揭示结果区。
+ * 本地/降级路径没有增量，保持“完成后一次性出现”的既有行为（不出现空结果卡）。
+ * aria-busy 让读屏在流式期间停止增量播报。
+ */
+function beginStreamView() {
+  _stream.active = true;
+  _stream.pinned = true;
+  dom.resultArea.hidden = false;
+  dom.resultArea.classList.add('sp-result-streaming');
+  dom.resultText.setAttribute('aria-busy', 'true');
+  dom.resultText.textContent = '';
+  dom.resultText.scrollTop = 0;
+  dom.resultMeta.textContent = '';
+  _resultText = '';
+}
+
+/** 增量写入：整段重写（幂等），贴底时才跟随滚动 */
+function renderStreamText(text) {
+  dom.resultText.textContent = text;
+  _resultText = text;
+  if (_stream.pinned) dom.resultText.scrollTop = dom.resultText.scrollHeight;
+}
+
+/** 结束流式展示：恢复自然高度并解除忙碌（完成写入紧随其后，读屏只播报这一次） */
+function endStreamView() {
+  _stream.active = false;
+  dom.resultArea.classList.remove('sp-result-streaming');
+  dom.resultText.removeAttribute('aria-busy');
+}
+
+/** 完成态：先解除忙碌再整段写一次；从未进入流式则交给 applyTranslationResult */
+function finishStreamView(finalText) {
+  if (!_stream.active) return;
+  endStreamView();
+  dom.resultText.textContent = finalText;
+  _resultText = finalText;
+}
+
+/** 单次请求的增量写入器：50ms 合并渲染，代际失效后不再落 DOM */
+function createStreamWriter(token) {
+  var buffer = DeltaBuffer.create({
+    interval: 50,
+    onRender: function (text) {
+      if (!panelGeneration.isCurrent(token)) return;
+      if (!_stream.active) beginStreamView();
+      renderStreamText(text);
+    }
+  });
+  return {
+    onDelta: function (delta) { buffer.push(delta); },
+    finish: function (finalText) {
+      if (!panelGeneration.isCurrent(token)) {
+        buffer.cancel();
+        return;
+      }
+      // 丢弃窗口内未触发的渲染，避免完成后再补写一次
+      buffer.cancel();
+      finishStreamView(typeof finalText === 'string' ? finalText : buffer.text());
+    },
+    cancel: function () { buffer.cancel(); },
+    text: function () { return buffer.text(); }
+  };
+}
+
+/** 一次性消息通道：保留给长连接不可用时的降级路径（旧契约） */
+function requestTranslationOnce(text) {
+  return new Promise(function (resolve, reject) {
+    chrome.runtime.sendMessage({ action: 'translate', text: text }, function (response) {
+      if (chrome.runtime.lastError) {
+        reject(new Error('\u7FFB\u8BD1\u5931\u8D25: ' + chrome.runtime.lastError.message));
+        return;
+      }
+      if (!response || !response.success) {
+        reject(new Error(response && response.error ? response.error : '翻译失败'));
+        return;
+      }
+      resolve({ translation: response.translation, mode: response.mode || '' });
+    });
+  });
+}
+
+/**
+ * 翻译请求入口：默认走流式长连接，两种情况退回一次性通道——
+ *  1) 「流式输出」开关关闭（与 content.js 的旧路径一致）；
+ *  2) 传输层失败（建连失败/连接断开）且**尚未渲染任何增量**。
+ * 已出现过增量还重发，会在结果区出现重复文本并白烧配额（与 content.js 的 sawDelta 守卫同一条规则）；
+ * 后台返回的翻译错误原样抛出，绝不偷偷重发。
+ *
+ * @returns {{requestId: ?string, promise: Promise, cancel: Function}}
+ *          句柄形状与 #75 request() 一致，cancel() 通知后台中止在途 fetch。
+ */
+function requestTranslationStream(text, onDelta) {
+  if (_streamOutput === false) {
+    return { requestId: null, promise: requestTranslationOnce(text), cancel: function () {} };
+  }
+  var sawDelta = false;
+  var handle = streamClient.request(text, {
+    onDelta: onDelta ? function (delta) {
+      sawDelta = true;
+      onDelta(delta);
+    } : null
+  });
+  var promise = handle.promise.then(function (response) {
+    if (!response || !response.translation) throw new Error('翻译结果为空');
+    return { translation: response.translation, mode: response.mode || '' };
+  }, function (error) {
+    if (!error || error.transport !== true) throw error;
+    // 已有半截：保持原样上抛（带 transport 标志），由调用方保留半截 + 报错，绝不重发
+    if (sawDelta) throw error;
+    return requestTranslationOnce(text);
+  });
+  // 降级到一次性通道后句柄已结算，cancel() 是空操作（该请求靠代际丢弃结果）
+  return { requestId: handle.requestId, promise: promise, cancel: handle.cancel };
+}
+
+/** 中止在途流式请求：通知后台停掉 fetch，并清掉本地句柄 */
+function cancelStreamRequest() {
+  var handle = _streamRequest;
+  if (!handle) return;
+  _streamRequest = null;
+  try {
+    handle.cancel();
+  } catch (e) {
+    // 连接已断开：后台侧随断连清理
+  }
+}
+
+/**
+ * 翻译/重新翻译共用的入口：流式渲染 → 成功落盘 / 失败保留局部译文。
+ * 代际失效（清除、新的翻译、历史回填）后，在途结果不再写回界面。
+ */
+function runTranslation(text) {
+  // 上一轮在途请求先中止：两路增量不得抢同一块结果区（也避免后台白烧配额）
+  cancelStreamRequest();
   hideError();
+  setLoading(true);
+  // 上一轮的流式状态归零：旧译文保留到首个增量到达
+  _stream.active = false;
+  _stream.pinned = true;
+  // 请求进行中就记下原文：失败后「重新翻译」可对同一条原文重试
+  _lastSource = text;
+
+  var token = panelGeneration.begin();
+  var writer = createStreamWriter(token);
+  var request = requestTranslationStream(text, writer.onDelta);
+  _streamRequest = request;
+
+  // 本次结算（完成/失败/取消）后清句柄；已被新一轮请求取代时不动新句柄
+  function settled() {
+    if (_streamRequest === request) _streamRequest = null;
+  }
+
+  request.promise.then(function (response) {
+    settled();
+    if (!panelGeneration.isCurrent(token)) return;
+    setLoading(false);
+    writer.finish(response.translation);
+    applyTranslationResult(text, response);
+  }).catch(function (error) {
+    settled();
+    if (!panelGeneration.isCurrent(token)) return;
+    setLoading(false);
+    writer.cancel();
+    var message = error && error.message ? error.message : '翻译失败';
+    // 半截保留：已经渲染过的增量，或后台随错误带回的 partial（可能比已渲染的更完整）
+    var partial = error && typeof error.partial === 'string' ? error.partial.trim() : '';
+    var keepPartial = _stream.active || partial !== '';
+    if (keepPartial) {
+      endStreamView();
+      dom.resultArea.hidden = false;
+      if (partial) {
+        dom.resultText.textContent = partial;
+        _resultText = partial;
+      }
+    }
+    showError(message, keepPartial);
+  });
+}
+
+// ==================== 翻译入口 ====================
+function doTranslate() {
   var text = dom.inputText.value.trim();
   if (!text) return;
-
-  setLoading(true);
-
-  chrome.runtime.sendMessage({ action: 'translate', text: text }, function (response) {
-    setLoading(false);
-    if (chrome.runtime.lastError) {
-      showError('\u7FFB\u8BD1\u5931\u8D25: ' + chrome.runtime.lastError.message);
-      return;
-    }
-    if (!response || !response.success) {
-      showError(response && response.error ? response.error : '翻译失败');
-      return;
-    }
-    applyTranslationResult(text, response);
-  });
+  runTranslation(text);
 }
 
 // ==================== 结果落盘 ====================
 // 翻译/重新翻译共用的成功路径：更新结果区、指示器、历史，并记录可重试的原文
 function applyTranslationResult(text, response) {
-  dom.resultText.textContent = response.translation;
+  // 流式完成时 finishStreamView 已整段写过一次，这里不得重复写（读屏会再播报一次）
+  setResultText(response.translation);
   _resultText = response.translation;
   _resultMode = response.mode || '';
   // 用后台返回的实际模式刷新指示器（可能与本机配置推导的结果不同）
@@ -197,20 +407,7 @@ function applyTranslationResult(text, response) {
 function doRetranslate() {
   var text = _lastSource || dom.inputText.value.trim();
   if (!text) return;
-  hideError();
-  setLoading(true);
-  chrome.runtime.sendMessage({ action: 'translate', text: text }, function (response) {
-    setLoading(false);
-    if (chrome.runtime.lastError) {
-      showError('翻译失败: ' + chrome.runtime.lastError.message);
-      return;
-    }
-    if (!response || !response.success) {
-      showError(response && response.error ? response.error : '翻译失败');
-      return;
-    }
-    applyTranslationResult(text, response);
-  });
+  runTranslation(text);
 }
 
 // ==================== 复制 ====================
@@ -231,8 +428,15 @@ function doCopy() {
 
 // ==================== 清除 ====================
 function doClear() {
+  // 作废在途请求：迟到的增量/完成不得写回已清空的界面
+  panelGeneration.invalidate();
+  // 并通知后台真正中止 fetch（已放弃的请求不该继续消耗配额）
+  cancelStreamRequest();
+  endStreamView();
+  setLoading(false);
   dom.inputText.value = '';
   dom.resultArea.hidden = true;
+  dom.resultText.textContent = '';
   _resultText = '';
   _resultMode = '';
   _lastSource = '';
@@ -353,6 +557,7 @@ function loadPanelConfig() {
   if (!promise) return;
   Promise.resolve(promise).then(function (config) {
     _historyLimit = (config && config.historyLimit) || 300;
+    _streamOutput = config && config.streamOutput !== false;
     // UI 主题：挂在 <html> 上，sidepanel.css 按 [data-theme="glass"] 换肤
     document.documentElement.dataset.theme = config && config.uiTheme === 'glass' ? 'glass' : 'candy';
     applyEngineConfig(config);
@@ -372,6 +577,10 @@ function init() {
     }
     if (changes.uiTheme) {
       document.documentElement.dataset.theme = changes.uiTheme.newValue === 'glass' ? 'glass' : 'candy';
+    }
+    // 「流式输出」开关：下一次请求即时生效（关闭后走一次性通道）
+    if (changes.streamOutput) {
+      _streamOutput = changes.streamOutput.newValue !== false;
     }
     var engineChanged = false;
     ['translationMode', 'apiKey', 'model', 'customModel'].forEach(function (key) {
@@ -398,6 +607,16 @@ function init() {
   dom.btnRetranslate.addEventListener('click', doRetranslate);
   dom.btnCopy.addEventListener('click', doCopy);
   dom.btnClear.addEventListener('click', doClear);
+
+  // 流式期间记录用户是否仍贴底：上滚即停止自动跟随，滚回底部附近恢复
+  dom.resultText.addEventListener('scroll', function () {
+    if (!_stream.active) return;
+    _stream.pinned = shouldFollowOutput(
+      dom.resultText.scrollTop,
+      dom.resultText.scrollHeight,
+      dom.resultText.clientHeight
+    );
+  });
 
   dom.btnShowHistory.addEventListener('click', function () {
     renderHistory();

@@ -315,6 +315,21 @@
             </label>
             <p class="hint">需先在 chrome://extensions 中为本扩展开启"允许访问文件网址"权限</p>
           </div>
+          <div class="form-row form-row--checkbox">
+            <label class="checkbox-label">
+              <input type="checkbox" id="streamOutput">
+              <span>流式输出</span>
+            </label>
+            <p class="hint">译文边生成边显示。若使用的第三方兼容代理在流式（stream）请求下直接报错，可关闭此项退回一次性返回。</p>
+          </div>
+          <div class="form-row form-row--checkbox">
+            <label class="checkbox-label">
+              <input type="checkbox" id="prefetchTranslation">
+              <span>预翻译</span>
+            </label>
+            <p class="hint">选中文本、翻译图标出现时就开始翻译：会把未点击的短文本发送到翻译 API，未点击的预取结果只存在内存（点击命中后会正常缓存），关掉即不预取。</p>
+            <p class="hint hint-warning" id="prefetchLocalHint" hidden>本地模式暂不支持预取（需要翻译器实例复用支持，否则每次预取都要重建实例，反而更慢）。</p>
+          </div>
           <button id="clearFabCacheBtn" class="btn btn-ghost btn-sm">清除选区翻译缓存</button>
         </div>
       </section>
