@@ -40,6 +40,22 @@ const STREAM_REASONING = 'THINKING-DRAFT-MUST-NOT-RENDER';
 const STREAM_CHUNK_DELAY_MS = Number(process.env.E2E_STREAM_DELAY_MS || 120);
 const STREAM_TAIL_DELAY_MS = Number(process.env.E2E_STREAM_TAIL_MS || 500);
 
+// 流式健壮性用例（issue #75）。夹具按文本标记选择行为，并记录请求/断连观测：
+//   [stream] / [burst]  正常 SSE（已有用例）
+//   [think]             先推 3 段推理（每段间隔 > 1s）再推正文 →「思考中 · Ns」计时
+//   [abortmid]          吐 2 片正文后直接掐断连接（模拟超时/断网）→ 半截必须保留；
+//                       同一文本的第二次请求恢复正常，用于验证「重试」按钮
+//   [sseempty]          声明流式但解析为空 → 既有错误文案
+const THINK_TEXT = '[think] Reasoning chunks must drive the thinking stopwatch, never render.';
+const ABORT_TEXT = '[abortmid] Streaming text that gets cut in the middle of a shard.';
+const EMPTY_SSE_TEXT = '[sseempty] A gateway that claims streaming but produces no content.';
+const JSON_TEXT = 'A gateway that ignores the stream flag and returns plain JSON.';
+const CLOSE_TEXT = '[stream] Closing the popup must abort the in-flight request.';
+const SLOW_TEXT = '[slow] Sparse chunks keep the in-progress state beyond eight seconds.';
+
+/** 夹具观测：请求日志（含 stream 标记）与「客户端提前断开」计数 */
+const fixtureState = { requests: [], earlyCloses: 0 };
+
 const results = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -115,21 +131,58 @@ function splitForStream(text, n) {
 }
 
 /**
- * 按分片、带延迟地写 SSE：
- *  - 先发一条 reasoning_content 增量，证明推理原文被忽略
- *  - stream 场景：分片间隔 > 50ms 节流窗口，且 [DONE] 前再压一段长延迟，
- *    让「第一个增量进入 DOM」与「完成」之间有可观测的时间差
- *  - burst 场景：分片密集到达，用于断言 DOM 更新次数被节流合并
+ * 按分片、带延迟地写 SSE（mode 决定夹具行为）：
+ *  - 'normal'  ：先发一条 reasoning_content 增量（证明推理原文被忽略），正文分片间隔
+ *                > 50ms 节流窗口，[DONE] 前再压一段长延迟，让「首个增量进入 DOM」
+ *                与「完成」之间有可观测的时间差
+ *  - 'burst'   ：分片密集到达，用于断言 DOM 更新次数被节流合并
+ *  - 'think'   ：先推 3 段推理（每段间隔 > 1s，驱动「思考中 · Ns」）再推正文
+ *  - 'abortmid'：吐 2 片正文后 destroy() 掐断连接（模拟超时/断网），半截必须留在 DOM
+ *  - 'empty'   ：只有推理 + [DONE]，正文为空 → 声明流式却解析为空
  */
-async function writeSseStream(res, full, burst) {
-  res.write(sseData({ choices: [{ delta: { reasoning_content: STREAM_REASONING } }] }));
-  const pieces = splitForStream(full, burst ? 8 : 5);
-  for (const piece of pieces) {
-    await sleep(burst ? 5 : STREAM_CHUNK_DELAY_MS);
-    if (res.destroyed || res.writableEnded) return;
-    res.write(sseData({ choices: [{ delta: { content: piece } }] }));
+async function writeSseStream(res, full, mode) {
+  const write = (payload) => {
+    if (res.destroyed || res.writableEnded) return false;
+    res.write(sseData(payload));
+    return true;
+  };
+  if (mode === 'think') {
+    for (const piece of splitForStream(STREAM_REASONING, 3)) {
+      await sleep(1100);
+      if (!write({ choices: [{ delta: { reasoning_content: piece } }] })) return;
+    }
+  } else {
+    if (!write({ choices: [{ delta: { reasoning_content: STREAM_REASONING } }] })) return;
   }
-  if (!burst) await sleep(STREAM_TAIL_DELAY_MS);
+  if (mode === 'empty') {
+    if (res.destroyed || res.writableEnded) return;
+    res.write('data: [DONE]\n\n');
+    res.end();
+    return;
+  }
+  // 稀疏分片：让「进行中」持续 8 秒以上（验证显式状态驱动的长耗时提示，不靠占位文案比较）
+  if (mode === 'slow') {
+    for (const piece of splitForStream(full, 5)) {
+      await sleep(1800);
+      if (!write({ choices: [{ delta: { content: piece } }] })) return;
+    }
+    if (res.destroyed || res.writableEnded) return;
+    res.write('data: [DONE]\n\n');
+    res.end();
+    return;
+  }
+  const pieces = splitForStream(full, mode === 'burst' ? 8 : 5);
+  for (let i = 0; i < pieces.length; i++) {
+    await sleep(mode === 'burst' ? 5 : STREAM_CHUNK_DELAY_MS);
+    if (!write({ choices: [{ delta: { content: pieces[i] } }] })) return;
+    // 半截中断：给客户端 200ms 把前两片渲染出来，然后掐断连接（不写 [DONE]）
+    if (mode === 'abortmid' && i === 1) {
+      await sleep(200);
+      res.destroy();
+      return;
+    }
+  }
+  if (mode !== 'burst') await sleep(STREAM_TAIL_DELAY_MS);
   if (res.destroyed || res.writableEnded) return;
   res.write('data: [DONE]\n\n');
   res.end();
@@ -190,12 +243,40 @@ function startFixture() {
         }
         const userText = parsed?.messages?.find((m) => m.role === 'user')?.content ?? '';
         const burst = userText.includes('[burst]');
-        if (parsed?.stream === true && (burst || userText.includes('[stream]'))) {
+        const isThink = userText.includes('[think]');
+        const isEmptySse = userText.includes('[sseempty]');
+        const isAbort = userText.includes('[abortmid]');
+        const isSlow = userText.includes('[slow]');
+        const record = {
+          text: userText,
+          stream: parsed?.stream === true,
+          earlyClose: false,
+        };
+        // [abortmid] 只在首次请求时掐断：重试（同文本第二次请求）必须能成功
+        const abortThisTime = isAbort && !fixtureState.requests.some((r) => r.text === userText);
+        fixtureState.requests.push(record);
+        const wantsSse = parsed?.stream === true && (
+          burst || isThink || isEmptySse || isAbort || isSlow || userText.includes('[stream]')
+        );
+        if (wantsSse) {
+          let mode = 'normal';
+          if (burst) mode = 'burst';
+          else if (isThink) mode = 'think';
+          else if (isEmptySse) mode = 'empty';
+          else if (isSlow) mode = 'slow';
+          else if (abortThisTime) mode = 'abortmid';
           res.writeHead(200, {
             'Content-Type': 'text/event-stream; charset=utf-8',
             'Cache-Control': 'no-cache',
           });
-          writeSseStream(res, '[译]' + userText, burst).catch(() => {
+          // 观测「客户端提前断开」：后台中止在途请求时 fetch 会真的断开连接
+          res.on('close', () => {
+            if (!res.writableEnded) {
+              fixtureState.earlyCloses++;
+              record.earlyClose = true;
+            }
+          });
+          writeSseStream(res, '[译]' + userText, mode).catch(() => {
             /* 客户端提前断开：忽略 */
           });
           return;
@@ -208,7 +289,7 @@ function startFixture() {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(html);
   });
-  return new Promise((resolve) => server.listen(FIXTURE_PORT, '127.0.0.1', () => resolve(server)));
+  return new Promise((resolve) => server.listen(FIXTURE_PORT, '127.0.0.1', () => resolve({ server, state: fixtureState })));
 }
 
 // ---------- 最小 CDP 客户端 ----------
@@ -267,6 +348,7 @@ async function main() {
   }
 
   const fixture = await startFixture();
+  const fixtureState = fixture.state;
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ext-e2e-'));
   const args = [
     ...(HEADED ? [] : ['--headless=new']),
@@ -341,6 +423,20 @@ async function main() {
     check('翻译专用组存在', Array.isArray(modelList.groups) && modelList.groups.includes('翻译专用（短文本 4K）'), JSON.stringify(modelList.groups));
     check('当前选中项为写入的 deepseek-flash',
       modelList.selected === 'deepseek-flash' && modelList.imageSelected === 'deepseek-flash', JSON.stringify(modelList));
+
+    // 2.1.1) 「流式输出」开关：默认开启（config.js 默认值 → 设置页控件）
+    const streamSwitch = await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+        const el = document.getElementById('streamOutput');
+        return JSON.stringify({ exists: !!el, checked: !!(el && el.checked), label: el ? (el.closest('label') || {}).textContent : '' });
+      })()`,
+      returnByValue: true,
+    }, optSession);
+    const streamSwitchState = JSON.parse(streamSwitch.result?.result?.value || '{}');
+    check('设置页「流式输出」开关存在且默认开启',
+      streamSwitchState.exists === true && streamSwitchState.checked === true &&
+        String(streamSwitchState.label).includes('流式输出'),
+      JSON.stringify(streamSwitchState));
 
     // 2.2) 选中清单内模型应自动回填它的 API 地址（防「模型/地址错配」404）
     const autofill = await cdp.send('Runtime.evaluate', {
@@ -426,19 +522,31 @@ async function main() {
     const installStreamProbe = () => evalInWorld(`(function(){
       if (window.__streamProbeObserver) window.__streamProbeObserver.disconnect();
       window.__streamProbe = { expected: '', first: 0, firstText: '', firstLen: 0, complete: 0,
-        updates: 0, finalText: '', seen: [] };
+        updates: 0, finalText: '', seen: [], sawCursor: false, streamState: null, finalWrites: 0 };
       var probe = window.__streamProbe;
       var mo = new MutationObserver(function(){
         var el = document.querySelector('#ai-translator-popup .translated-text');
         if (!el) return;
+        if (document.querySelector('#ai-translator-popup .translator-cursor')) probe.sawCursor = true;
         var t = el.textContent || '';
         if (!t || t.indexOf('正在翻译') >= 0 || t.indexOf('⏳') >= 0) return;
         probe.updates++;
         probe.seen.push(t.length);
         if (!probe.first) { probe.first = performance.now(); probe.firstText = t; probe.firstLen = t.length; }
+        // 流式期间的无障碍状态：忙碌 + 暂停播报
+        if (!probe.streamState && probe.sawCursor) {
+          probe.streamState = {
+            busy: el.getAttribute('aria-busy'),
+            live: el.getAttribute('aria-live'),
+            cursor: true,
+          };
+        }
         if (probe.expected && t === probe.expected && !probe.complete) {
           probe.complete = performance.now();
           probe.finalText = t;
+          probe.finalWrites++;
+        } else if (probe.expected && t === probe.expected) {
+          probe.finalWrites++;
         }
       });
       mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
@@ -516,6 +624,297 @@ async function main() {
     check('一次性通道：网关真流式时仍返回完整整串（旧契约不变）',
       !!oneShot && oneShot.success === true && oneShot.translation === oneShotExpected,
       String(oneShot && oneShot.translation).slice(0, 160));
+
+    // ==================== 4.0.3+) 流式健壮性（issue #75） ====================
+
+    const readPopupState = async () => {
+      const raw = await evalInWorld(`(function(){
+        var popup = document.getElementById('ai-translator-popup');
+        if (!popup) return JSON.stringify({ exists: false });
+        var el = popup.querySelector('.translated-text');
+        var bar = popup.querySelector('.translator-errorbar');
+        var btn = bar ? bar.querySelector('button') : null;
+        var status = popup.querySelector('.translator-status');
+        return JSON.stringify({
+          exists: true,
+          text: el ? (el.textContent || '') : '',
+          partial: el ? el.classList.contains('is-partial') : false,
+          busy: el ? el.getAttribute('aria-busy') : null,
+          live: el ? el.getAttribute('aria-live') : null,
+          barVisible: !!bar && !bar.hidden,
+          barText: bar ? (bar.textContent || '') : '',
+          retryLabel: btn ? (btn.textContent || '') : '',
+          hintVisible: !!status && !status.hidden,
+          cursor: !!popup.querySelector('.translator-cursor')
+        });
+      })()`);
+      if (typeof raw !== 'string' || raw[0] !== '{') return null;
+      return JSON.parse(raw);
+    };
+    const waitPopup = async (predicate, maxMs) => {
+      const startedAt = Date.now();
+      let state = null;
+      while (Date.now() - startedAt < maxMs) {
+        await sleep(100);
+        state = await readPopupState();
+        if (state && predicate(state)) return state;
+      }
+      return state;
+    };
+    /** 求值一段返回 JSON 字符串的表达式并解析（跨世界传值只保证原始类型） */
+    const evalJson = async (expression) => {
+      const raw = await evalInWorld(expression);
+      if (typeof raw !== 'string' || raw[0] !== '{') return null;
+      return JSON.parse(raw);
+    };
+    const requestsFor = (text) => fixtureState.requests.filter((r) => r.text === text);
+    const lastRequestFor = (text) => requestsFor(text)[requestsFor(text).length - 1] || null;
+
+    // (1) 无障碍：流式期间忙碌 + 暂停播报 + 出现细竖线光标；完成时恢复播报
+    check('流式：结果区出现细竖线光标', !!streamProbe && streamProbe.sawCursor === true,
+      JSON.stringify(streamProbe && { sawCursor: streamProbe.sawCursor }));
+    check('流式期间结果区标记忙碌（aria-busy=true）且暂停逐次播报（aria-live=off）',
+      !!streamProbe && streamProbe.streamState &&
+        streamProbe.streamState.busy === 'true' && streamProbe.streamState.live === 'off',
+      JSON.stringify(streamProbe && streamProbe.streamState));
+    const doneState = await readPopupState();
+    check('完成时缓冲已停用播报并整段写入（aria-busy=false / aria-live=polite / 无光标）',
+      !!doneState && doneState.busy === 'false' && doneState.live === 'polite' && doneState.cursor === false,
+      JSON.stringify(doneState && { busy: doneState.busy, live: doneState.live, cursor: doneState.cursor }));
+
+    // (2) 网关降级：无视 stream:true 返回普通 JSON → 只渲染一次全量，无光标、无错误条、不再发请求
+    const jsonRequestsBefore = fixtureState.requests.length;
+    await installStreamProbe();
+    const jsonStarted = await startStreamTranslation(JSON_TEXT, '[译]' + JSON_TEXT);
+    check('网关降级用例已启动', jsonStarted === 'started', String(jsonStarted));
+    const jsonProbe = await waitStreamComplete(8000);
+    check('网关降级 JSON：只渲染一次全量（无增量过程、无流式光标）',
+      !!jsonProbe && jsonProbe.complete > 0 && jsonProbe.finalText === '[译]' + JSON_TEXT &&
+        jsonProbe.updates === 1 && jsonProbe.sawCursor === false,
+      JSON.stringify(jsonProbe && { updates: jsonProbe.updates, sawCursor: jsonProbe.sawCursor }));
+    const jsonState = await readPopupState();
+    check('网关降级 JSON：不出现错误条、不提示用户',
+      !!jsonState && jsonState.barVisible === false && jsonState.text === '[译]' + JSON_TEXT,
+      JSON.stringify(jsonState && { bar: jsonState.barVisible, text: String(jsonState.text).slice(0, 80) }));
+    check('网关降级 JSON：只发一次请求（不重发、不只拿半截）',
+      fixtureState.requests.length === jsonRequestsBefore + 1,
+      `${fixtureState.requests.length - jsonRequestsBefore}`);
+
+    // (3) 思考计时：推理阶段「思考中 · Ns」按秒刷新，推理原文始终不出现
+    await installStreamProbe();
+    const thinkStarted = await startStreamTranslation(THINK_TEXT, '[译]' + THINK_TEXT);
+    check('思考计时用例已启动', thinkStarted === 'started', String(thinkStarted));
+    const thinkSamples = [];
+    for (let i = 0; i < 90; i++) {
+      await sleep(100);
+      const raw = await evalInWorld(
+        `((document.querySelector('#ai-translator-popup .translated-text') || {}).textContent) || ''`
+      );
+      if (typeof raw === 'string' && raw) thinkSamples.push(raw);
+      if (raw === '[译]' + THINK_TEXT) break;
+    }
+    const thinkingLabels = [...new Set(thinkSamples.filter((s) => /^思考中 · \d+s$/.test(s.trim())))];
+    check('思考阶段显示「思考中 · Ns」并按秒刷新（观察到至少两个不同秒数）',
+      thinkingLabels.length >= 2, JSON.stringify(thinkingLabels));
+    check('思考计时：推理原文从不进入结果区',
+      !thinkSamples.some((s) => s.includes(STREAM_REASONING)),
+      JSON.stringify(thinkSamples.filter((s) => s.includes(STREAM_REASONING)).slice(0, 1)));
+    const thinkProbe = await waitStreamComplete(10000);
+    check('思考计时：正文到达后切换为流式渲染并完成',
+      !!thinkProbe && thinkProbe.complete > 0 && thinkProbe.finalText === '[译]' + THINK_TEXT,
+      String(thinkProbe && thinkProbe.finalText).slice(0, 120));
+
+    // (3.5) 加载态由显式状态驱动：已有增量写入后，「耗时较长」提示依然有效
+    await installStreamProbe();
+    const slowStarted = await startStreamTranslation(SLOW_TEXT, '[译]' + SLOW_TEXT);
+    check('长耗时用例已启动', slowStarted === 'started', String(slowStarted));
+    let slowHintState = null;
+    for (let i = 0; i < 130; i++) {
+      await sleep(150);
+      const state = await readPopupState();
+      if (!state || !state.exists) continue;
+      // 提示出现时结果区已经有增量内容（证明不再依赖「占位文案严格相等」判断）
+      if (state.hintVisible && state.text.length > 0 && state.text !== '[译]' + SLOW_TEXT) {
+        slowHintState = state;
+        break;
+      }
+      if (state.text === '[译]' + SLOW_TEXT) break;
+    }
+    check('增量已写入后 8 秒「耗时较长」提示仍然有效（显式进行中状态驱动）',
+      !!slowHintState && slowHintState.hintVisible === true && slowHintState.text.length > 0,
+      JSON.stringify(slowHintState && { hint: slowHintState.hintVisible, len: slowHintState.text.length }));
+    const slowProbe = await waitStreamComplete(15000);
+    check('长耗时用例完成后正常出完整译文',
+      !!slowProbe && slowProbe.finalText === '[译]' + SLOW_TEXT,
+      String(slowProbe && slowProbe.finalText).slice(0, 120));
+    const slowDoneState = await readPopupState();
+    check('完成后「耗时较长」提示撤下',
+      !!slowDoneState && slowDoneState.hintVisible === false,
+      JSON.stringify(slowDoneState && { hint: slowDoneState.hintVisible }));
+
+    // (4) 半截保留：流式中途断流 → 已渲染部分留在 DOM（灰化、可复制）+ 错误条 + 重试
+    const abortExpected = '[译]' + ABORT_TEXT;
+    await installStreamProbe();
+    const abortStarted = await startStreamTranslation(ABORT_TEXT, abortExpected);
+    check('半截保留用例已启动', abortStarted === 'started', String(abortStarted));
+    const partialState = await waitPopup((s) => s.exists && s.barVisible, 10000);
+    check('断流后结果区保留已渲染半截（非空且是完整译文的前缀，未清屏）',
+      !!partialState && partialState.text.length > 0 &&
+        partialState.text.length < abortExpected.length &&
+        abortExpected.startsWith(partialState.text),
+      JSON.stringify(partialState && { len: partialState.text.length, expectedLen: abortExpected.length }));
+    check('半截译文灰化（is-partial）且仍可选中复制（同一文本节点）',
+      !!partialState && partialState.partial === true,
+      JSON.stringify(partialState && { partial: partialState.partial }));
+    check('半截下方出现错误条与「重试」按钮',
+      !!partialState && partialState.retryLabel === '重试' && partialState.barText.length > 0,
+      JSON.stringify(partialState && { retry: partialState.retryLabel, bar: partialState.barText }));
+    check('断流来自真实的分片中途断开（mock 按 stream:true 喂过增量后掐断连接）',
+      (lastRequestFor(ABORT_TEXT) || {}).stream === true,
+      JSON.stringify(lastRequestFor(ABORT_TEXT)));
+
+    // 半截不得写缓存：内存 LRU 与持久层都不能有这条
+    // 用一个新的 CacheContext 实例读缓存：它的语言/引擎维度与内容脚本同源（订阅 storage），
+    // 不依赖在测试里手写引擎标识（模型/端点摘要一变就会误判）
+    const readCacheViaContext = (text) => evalJson(`(function(){
+      var probe = CacheContext.create();
+      probe.bind(chrome.storage.sync);
+      return new Promise(function(resolve){
+        setTimeout(function(){
+          var hit = probe.getCache(${JSON.stringify(text)});
+          resolve(JSON.stringify({ hit: (hit === undefined || hit === null) ? null : String(hit) }));
+        }, 400);
+      });
+    })()`);
+    const cacheAfterFail = await readCacheViaContext(ABORT_TEXT);
+    check('半截不写缓存：内存缓存没有这条记录',
+      !!cacheAfterFail && cacheAfterFail.hit === null,
+      JSON.stringify(cacheAfterFail));
+    await sleep(700); // 持久层写入有 500ms 防抖：等窗口过去再确认「确实没写」
+    const storedAfterFail = await evalJson(`chrome.storage.local.get('translation_cache_v1').then(function(r){
+      var mirror = (r && r.translation_cache_v1) || {};
+      var values = Object.keys(mirror).map(function(k){ return String(mirror[k]); });
+      var keys = Object.keys(mirror);
+      var partial = ${JSON.stringify(partialState ? partialState.text : '')};
+      return JSON.stringify({
+        count: values.length,
+        hasPartial: values.indexOf(partial) !== -1,
+        hasEntry: keys.some(function(k){ return k.slice(-${ABORT_TEXT.length + 1}) === '|' + ${JSON.stringify(ABORT_TEXT)}; }),
+      });
+    })`);
+    check('半截不写缓存：持久层也没有这条记录',
+      !!storedAfterFail && storedAfterFail.hasPartial === false && storedAfterFail.hasEntry === false,
+      JSON.stringify(storedAfterFail));
+
+    // 重试：一次点击在原窗口重新开始，新请求返回完整译文并覆盖渲染
+    const retryClicked = await evalInWorld(`(function(){
+      var btn = document.querySelector('#translator-errorbar button');
+      if (!btn) return 'NO_BUTTON';
+      btn.click();
+      return 'clicked';
+    })()`);
+    check('点「重试」在原窗口重新开始', retryClicked === 'clicked', String(retryClicked));
+    const retriedProbe = await waitStreamComplete(12000);
+    check('重试发出一次新请求并继续在原窗口渲染为完整译文',
+      !!retriedProbe && retriedProbe.finalText === abortExpected && requestsFor(ABORT_TEXT).length === 2,
+      JSON.stringify({
+        final: String(retriedProbe && retriedProbe.finalText).slice(0, 80),
+        requests: requestsFor(ABORT_TEXT).length,
+      }));
+    const retriedState = await waitPopup((s) => s.exists && s.barVisible === false, 3000);
+    check('重试成功后错误条与灰化态被清除',
+      !!retriedState && retriedState.barVisible === false && retriedState.partial === false,
+      JSON.stringify(retriedState && { bar: retriedState.barVisible, partial: retriedState.partial }));
+    // 持久层断言（引擎标识无关）：按缓存键后缀找到这条文本的条目，值必须是完整译文。
+    // 内存 LRU 可能被并发的持久层回声清理（缓存模块既有行为），所以以落盘结果为准。
+    await sleep(900);
+    const storedAfterRetry = await evalJson(`chrome.storage.local.get('translation_cache_v1').then(function(r){
+      var mirror = (r && r.translation_cache_v1) || {};
+      var suffix = '|' + ${JSON.stringify(ABORT_TEXT)};
+      var key = Object.keys(mirror).find(function(k){ return k.slice(-suffix.length) === suffix; });
+      return JSON.stringify({ found: !!key, value: key ? String(mirror[key]) : null });
+    })`);
+    check('重试成功后完整译文正常写缓存（半截没写、完整写了）',
+      !!storedAfterRetry && storedAfterRetry.found === true && storedAfterRetry.value === abortExpected,
+      JSON.stringify(storedAfterRetry && { found: storedAfterRetry.found, value: String(storedAfterRetry.value).slice(0, 80) }));
+
+    // (5) 声明流式但解析为空：沿用既有错误文案（不静默、不显示光标）
+    await installStreamProbe();
+    const emptyStarted = await startStreamTranslation(EMPTY_SSE_TEXT, '[译]' + EMPTY_SSE_TEXT);
+    check('空流用例已启动', emptyStarted === 'started', String(emptyStarted));
+    const emptyState = await waitPopup((s) => s.exists && s.text.indexOf('流式响应为空') !== -1, 10000);
+    check('声明流式但解析为空：报既有错误文案',
+      !!emptyState && emptyState.text.indexOf('流式响应为空') !== -1,
+      JSON.stringify(emptyState && { text: String(emptyState.text).slice(0, 120) }));
+
+    // (6) 「流式输出」开关关闭：请求非流式、UI 一次性渲染（旧路径）
+    const setStreamOutput = (value) => evalInWorld(
+      `chrome.storage.sync.set({ streamOutput: ${value} }).then(function(){ return 'ok'; })`
+    );
+    check('关闭「流式输出」开关（写入 storage）', (await setStreamOutput(false)) === 'ok');
+    await sleep(600); // 等内容脚本的 storage.onChanged 生效
+    const offRequestsBefore = requestsFor(STREAM_TEXT).length;
+    await installStreamProbe();
+    const offStarted = await startStreamTranslation(STREAM_TEXT, STREAM_EXPECTED);
+    check('开关关闭用例已启动', offStarted === 'started', String(offStarted));
+    const offProbe = await waitStreamComplete(10000);
+    check('开关关闭：请求不带 stream:true（后台按非流式发起）',
+      requestsFor(STREAM_TEXT).length === offRequestsBefore + 1 &&
+        (lastRequestFor(STREAM_TEXT) || {}).stream === false,
+      JSON.stringify(lastRequestFor(STREAM_TEXT)));
+    check('开关关闭：结果仍正常产出，且一次性渲染（无增量、无光标）',
+      !!offProbe && offProbe.finalText === STREAM_EXPECTED && offProbe.updates === 1 && offProbe.sawCursor === false,
+      JSON.stringify(offProbe && { updates: offProbe.updates, cursor: offProbe.sawCursor }));
+    const offState = await readPopupState();
+    check('开关关闭：不出现错误条', !!offState && offState.barVisible === false,
+      JSON.stringify(offState && { bar: offState.barVisible }));
+    check('恢复「流式输出」开关', (await setStreamOutput(true)) === 'ok');
+    await sleep(400);
+
+    // (7) 减少动效：流式光标动画关闭（真实浏览器计算样式）
+    const measureCursorAnimation = async () => evalInWorld(`(function(){
+      var el = document.querySelector('#ai-translator-popup .translated-text');
+      if (!el) return 'NO_POPUP';
+      var old = el.querySelector('.translator-cursor');
+      if (old) old.remove();
+      el.insertAdjacentHTML('beforeend', '<span class="translator-cursor" aria-hidden="true"></span>');
+      var cursor = el.querySelector('.translator-cursor');
+      return getComputedStyle(cursor).animationName;
+    })()`);
+    const normalCursorAnim = await measureCursorAnimation();
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }, pageSession);
+    const reducedCursorAnim = await measureCursorAnimation();
+    await cdp.send('Emulation.setEmulatedMedia', { features: [] }, pageSession);
+    check('流式光标默认为闪烁动画',
+      typeof normalCursorAnim === 'string' && normalCursorAnim.indexOf('translator-cursor-blink') !== -1,
+      String(normalCursorAnim));
+    check('prefers-reduced-motion 下流式光标动画关闭',
+      reducedCursorAnim === 'none', String(reducedCursorAnim));
+
+    // (8) 弹窗关闭 → 后台中止在途请求（mock 观测到连接被提前关闭）
+    const closesBefore = fixtureState.earlyCloses;
+    await installStreamProbe();
+    const closeStarted = await startStreamTranslation(CLOSE_TEXT, '[译]' + CLOSE_TEXT);
+    check('中止用例已启动', closeStarted === 'started', String(closeStarted));
+    await waitPopup((s) => s.exists && s.text.length > 0 && s.text.indexOf('正在翻译') === -1, 6000);
+    const escSent = await evalInWorld(
+      `(function(){ document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return 'esc'; })()`
+    );
+    check('弹出关闭事件已派发（Esc）', escSent === 'esc', String(escSent));
+    let closedAfter = closesBefore;
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      if (fixtureState.earlyCloses > closesBefore) {
+        closedAfter = fixtureState.earlyCloses;
+        break;
+      }
+    }
+    check('弹窗关闭 → 后台中止在途请求（mock 端点观测到连接提前关闭）',
+      closedAfter > closesBefore, `earlyCloses ${closesBefore} → ${closedAfter}`);
+    const closedPopup = await readPopupState();
+    check('弹窗关闭后结果区不再存在（迟到的增量不得写回 UI）',
+      !!closedPopup && closedPopup.exists === false,
+      JSON.stringify(closedPopup));
 
     // 4.1) 整页翻译：正文要翻，控件附属文本不能翻
     const swTargetsPage = await cdp.send('Target.getTargets');
@@ -729,7 +1128,7 @@ async function main() {
     } catch {
       /* 已退出 */
     }
-    fixture.close();
+    fixture.server.close();
     try {
       fs.rmSync(profileDir, { recursive: true, force: true });
     } catch {

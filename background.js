@@ -33,6 +33,11 @@ function isValidUrl(urlString) {
  * 兼容 OpenAI API 格式及 SiliconFlow 等第三方服务
  * 请求执行/重试/超时/SSE 流式读取/错误归一全部由 HTTP 深模块（request）负责，
  * 本函数只做参数校验、请求组装与响应提取。
+ *
+ * handlers（长连接通道传入，可选）：
+ *   onDelta(delta)      正文增量（流式时逐片回调）
+ *   onReasoning(text)   推理增量（只驱动「思考中 · Ns」计时，原文不外发）
+ *   signal              中止信号（长连接断开 / 弹窗关闭 / 预取被取代时触发）
  */
 async function translateWithAPI(text, config, handlers) {
   if (!isValidUrl(config.apiBaseUrl)) {
@@ -41,6 +46,13 @@ async function translateWithAPI(text, config, handlers) {
 
   // 密钥/模型校验与 URL/headers/请求体/思考参数拼装由组装模块负责（node --test 可测）
   const assembled = RemoteAssembly.buildTextRequest(config, text);
+  // 「流式输出」开关（默认开）是第三方代理的逃生门：关闭后请求体不带 stream:true，
+  // 走普通 JSON 响应 + 一次性渲染（与改造前一致），且不产生任何增量出口。
+  const streamEnabled = config.streamOutput !== false;
+  if (!streamEnabled) {
+    assembled.body.stream = false;
+    assembled.needsStreaming = false;
+  }
 
   debugLog('[AI Translator] Request:', {
     url: assembled.url,
@@ -50,14 +62,17 @@ async function translateWithAPI(text, config, handlers) {
   });
 
   // 请求执行、重试、超时、SSE 流式读取、错误归一全部由 HTTP 深模块负责。
-  // 远程文本请求一律流式（assembled.needsStreaming 恒为 true）；思考模型 reasoning_content
-  // 会被解析层丢弃，大段推理流容易超时，故仍给长预算。
+  // 思考模型 reasoning_content 由解析层丢弃（只驱动计时），大段推理流容易超时，故给长预算。
   const onDelta = handlers && typeof handlers.onDelta === 'function' ? handlers.onDelta : null;
+  const onReasoning = handlers && typeof handlers.onReasoning === 'function' ? handlers.onReasoning : null;
+  const signal = handlers && handlers.signal ? handlers.signal : null;
   const opts = {
     stream: assembled.needsStreaming,
     timeout: assembled.isThinkingModel ? 120000 : 30000,
     retries: 2,
-    onDelta: onDelta
+    onDelta: streamEnabled ? onDelta : null,
+    onReasoning: streamEnabled ? onReasoning : null,
+    signal: signal
   };
 
   let translation;
@@ -78,11 +93,8 @@ async function translateWithAPI(text, config, handlers) {
         throw new Error('API响应格式无效');
       }
       translation = data.choices[0].message.content;
-      // 网关无视 stream:true 仍回普通 JSON：整段当作一个全量增量推给渲染方
-      // （降级不提示用户，他无从处理；完成消息随后仍会整段写一次）
-      if (onDelta && translation) {
-        onDelta(String(translation).trim());
-      }
+      // 网关无视 stream:true 仍回普通 JSON：不推增量、不提示用户（他无从处理），
+      // 完成消息整段写一次即为「只渲染一次全量」——不会闪出流式光标，也不会重复播报。
     }
 
     if (!translation || String(translation).trim() === '') {
@@ -93,7 +105,17 @@ async function translateWithAPI(text, config, handlers) {
 
     return String(translation).trim();
   } catch (error) {
-    throw new Error(getFriendlyErrorMessage(error));
+    // 归一为可展示文案，同时保留结构化字段给上层：
+    //  - partial：流式中途失败时已累积的译文（UI 保留已渲染半截，不清屏）
+    //  - type/status：按状态码归一化
+    //  - cancelled：外部中止（长连接断开/弹窗关闭/预取被取代）→ 静默，不提示用户
+    const friendly = new Error(getFriendlyErrorMessage(error));
+    const partial = error && typeof error.partial === 'string' ? error.partial : '';
+    friendly.partial = partial;
+    friendly.type = error && error.type;
+    friendly.status = error && error.status;
+    friendly.cancelled = !!(error && (error.cancelled || error.type === 'aborted'));
+    throw friendly;
   }
 }
 

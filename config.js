@@ -70,6 +70,10 @@ const DEFAULT_CONFIG = {
   showPageTranslateFab: false,
   // PDF 自动拦截（访问 .pdf URL 自动跳转到扩展查看器）
   autoInterceptPdf: true,
+  // 流式输出（默认开启）：译文逐段长出来，思考阶段显示「思考中 · Ns」。
+  // 退出开关：部分第三方兼容代理在 stream:true 下直接报错或返回不兼容的响应，
+  // 关掉后退回一次性请求 + 一次性渲染（与改造前行为一致）。
+  streamOutput: true,
 
   // ==================== 调试 ====================
   // 调试日志开关（默认关闭）：无设置页 UI，仅在 chrome.storage.sync 手动写入

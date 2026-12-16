@@ -15,10 +15,20 @@
  *     - onDelta：增量回调（可选）。流式响应每解析出一个文本增量调用一次，
  *       参数为该片增量文本；请求返回值仍是完整累积字符串，未传 onDelta 的调用方行为不变。
  *       网关无视 stream 参数返回普通 JSON 时不触发（上层按"一个全量增量"降级）。
+ *     - onReasoning：推理增量回调（可选）。delta.reasoning_content / delta.reasoning
+ *       每片回调一次，**不参与累积**（推理原文不进结果，只用于驱动思考计时）。
+ *     - signal：外部中止信号（可选 AbortSignal）。中止后：
+ *         · 抛 type 'aborted' 的错误（与 timeout 区分，上层静默处理，不提示用户）
+ *         · 携带已累积的部分内容（err.partial）
+ *         · 不重试（重试会重复推送增量）
  *     - fetch：可注入的 fetch 实现（默认 globalThis.fetch）— request seam 的测试适配器
  *   - 返回：
  *     - 非流式：{ content }，content 为解析后的 JSON 响应体
  *     - 流式：{ content }，content 为 SSE 累积文本（忽略 reasoning_content，[DONE] 提前停止）
+ *
+ * 部分内容（err.partial）：
+ *   流式中途超时/中止/断流时，已累积的译文文本随错误一并带出，UI 据此保留已渲染半截
+ *   （不清屏重来）。一旦有部分内容就不再重试——重试会从头推增量，界面上出现重复文本。
  *
  * 重试语义：
  *   - 网络错误按 retries 重试
@@ -30,6 +40,7 @@
  *   - type 'http'：响应非 2xx（status 含状态码，message 提取自错误体或回落 statusText）
  *   - type 'network'：fetch 抛出的连接类错误（唯一可重试类型）
  *   - type 'timeout'：超时中止（AbortError 归一，不重试）
+ *   - type 'aborted'：外部中止信号生效（不重试，上层静默）
  *   - type 'parse'：响应体 JSON 解析失败（不重试）
  *
  * 双模式加载：浏览器 importScripts（top-level var 全局），node require（module.exports）。
@@ -83,8 +94,10 @@ function parseHttpError(status, statusText, bodyText) {
  *  返回 { content, format }：
  *   - format 'sse'  ：content 为 SSE 累积的译文文本
  *   - format 'json' ：网关未按请求流式返回，content 为普通响应体解析后的对象（解析失败则为原始文本）
+ *  @param {object} [state] 可选出参：中途失败时把解析器挂到 state.parser，
+ *         调用方据此取已累积文本（不使用错误对象的可写属性——DOMException 上不一定可写）
  */
-async function readStream(response, opts) {
+async function readStream(response, opts, state) {
   var reader = response.body.getReader();
   var decoder = new TextDecoder();
   var streamDone = false;
@@ -96,7 +109,12 @@ async function readStream(response, opts) {
   var isSse = false;
   // 增量出口：与整批接口共用同一个解析器实现（不另写一份 SSE 解析）
   var onDelta = opts && typeof opts.onDelta === 'function' ? opts.onDelta : null;
-  var parser = createSSEParser(onDelta ? { onDelta: onDelta } : undefined);
+  var onReasoning = opts && typeof opts.onReasoning === 'function' ? opts.onReasoning : null;
+  var parserHandlers = {};
+  if (onDelta) parserHandlers.onDelta = onDelta;
+  if (onReasoning) parserHandlers.onReasoning = onReasoning;
+  var parser = createSSEParser(Object.keys(parserHandlers).length ? parserHandlers : undefined);
+  if (state) state.parser = parser;
 
   while (true) {
     var result = await reader.read();
@@ -157,9 +175,13 @@ async function readStream(response, opts) {
     var retryDelay = opts.retryDelay !== undefined ? opts.retryDelay : 1000;
     var rateLimitRetries = opts.rateLimitRetries !== undefined ? opts.rateLimitRetries : 2;
     var fetchImpl = opts.fetch || defaultFetch();
+    var externalSignal = opts.signal || null;
 
     if (!fetchImpl) {
       throw RequestError('当前环境不支持 fetch', { type: 'network' });
+    }
+    if (externalSignal && externalSignal.aborted) {
+      throw RequestError('请求已中止', { type: 'aborted', partial: '' });
     }
 
     // 网络错误与 429 限流各自独立计数（429 是服务器明确要求稍后的确定性信号）
@@ -177,11 +199,33 @@ async function readStream(response, opts) {
         var delay = jitter(baseDelay);
         console.log('[AI Translator] Retry attempt ' + attempt + ', waiting ' + delay + 'ms...');
         await new Promise(function (resolve) { setTimeout(resolve, delay); });
+        // 退避等待期间也可能收到外部中止（用户关掉弹窗）：不再发下一次请求
+        if (externalSignal && externalSignal.aborted) {
+          throw RequestError('请求已中止', { type: 'aborted', partial: '' });
+        }
       }
 
       // 每次尝试新建 AbortController：重试后仍需超时保护
       var controller = new AbortController();
       var timeoutId = setTimeout(function () { controller.abort(); }, timeout);
+      // 外部中止信号（长连接断开/弹窗关闭/预取被取代）联动到内部控制器：
+      // 超时与外部中止都走 AbortController，但事后按 signal.aborted 区分类型
+      var externalAbortHandler = null;
+      if (externalSignal) {
+        externalAbortHandler = function () { controller.abort(); };
+        externalSignal.addEventListener('abort', externalAbortHandler);
+      }
+      var streamState = { parser: null };
+      var cleanup = function () {
+        clearTimeout(timeoutId);
+        if (externalAbortHandler && externalSignal) {
+          externalSignal.removeEventListener('abort', externalAbortHandler);
+        }
+      };
+      // 已累积的部分译文（中途失败时随错误带出，UI 保留半截不清屏）
+      var partial = function () {
+        return streamState.parser ? streamState.parser.text() : '';
+      };
 
       try {
         var response = await fetchImpl(url, {
@@ -197,15 +241,15 @@ async function readStream(response, opts) {
           }
           // 读错误体解析（仅在错误时消费 body，不触碰流式路径）
           var errText = await response.text();
-          clearTimeout(timeoutId);
+          cleanup();
           throw parseHttpError(response.status, response.statusText, errText);
         }
 
         if (opts.stream) {
           // 流式：直接读 body（text() 会消费 body 使 getReader 失效），
           // 超时覆盖整个流式读取期间：abort 后 reader.read() 抛 AbortError → 归一为 timeout 错误
-          var streamResult = await readStream(response, opts);
-          clearTimeout(timeoutId);
+          var streamResult = await readStream(response, opts, streamState);
+          cleanup();
           return streamResult;
         }
 
@@ -215,22 +259,28 @@ async function readStream(response, opts) {
         try {
           data = JSON.parse(responseText);
         } catch (e) {
-          clearTimeout(timeoutId);
+          cleanup();
           throw RequestError('无法解析API响应: ' + responseText.substring(0, 100), { type: 'parse' });
         }
 
-        clearTimeout(timeoutId);
+        cleanup();
         return { content: data };
       } catch (error) {
-        clearTimeout(timeoutId);
+        cleanup();
+        var gotPartial = partial();
+
+        // 外部中止优先判定：abort 也可能以 AbortError / TypeError 的形式冒出来
+        if (externalSignal && externalSignal.aborted) {
+          throw RequestError('请求已中止', { type: 'aborted', partial: gotPartial });
+        }
 
         if (error.name === 'AbortError') {
-          throw RequestError('请求超时（' + timeout + 'ms）', { type: 'timeout' });
+          throw RequestError('请求超时（' + timeout + 'ms）', { type: 'timeout', partial: gotPartial });
         }
 
         if (error.name === 'RequestError') {
           // 429 限流：按 rateLimitRetries 独立重试；其他 http/parse 错误不重试
-          if (error.type === 'http' && error.status === 429 && rateUsed < rateLimitRetries) {
+          if (error.type === 'http' && error.status === 429 && !gotPartial && rateUsed < rateLimitRetries) {
             rateUsed++;
             lastRetry = 'rate';
             continue;
@@ -238,8 +288,9 @@ async function readStream(response, opts) {
           throw error;
         }
 
-        // 网络错误：按 retries 重试
-        if (networkUsed < retries) {
+        // 网络错误：按 retries 重试。已收到部分内容时**不重试**：
+        // 重发会从头推一遍增量，界面上出现重复文本（也白烧配额）
+        if (!gotPartial && networkUsed < retries) {
           networkUsed++;
           lastRetry = 'network';
           if (!lastError) lastError = error;
@@ -248,7 +299,7 @@ async function readStream(response, opts) {
 
         // 重试耗尽（或未重试）：保留真实原因（DNS/证书/连接拒绝…），不固定为一句笼统文案
         var failure = error && error.message ? error.message : '网络请求失败';
-        throw RequestError(failure, { type: 'network', cause: error });
+        throw RequestError(failure, { type: 'network', cause: error, partial: gotPartial });
       }
     }
   }

@@ -38,7 +38,9 @@ if (window.translatorContentScriptLoaded) {
     popupBorderWidth: DEFAULT_CONFIG.popupBorderWidth,
     translationMode: DEFAULT_CONFIG.translationMode,
     apiKey: DEFAULT_CONFIG.apiKey,
-    targetLanguage: DEFAULT_CONFIG.targetLanguage
+    targetLanguage: DEFAULT_CONFIG.targetLanguage,
+    // 流式输出开关（默认开）：关闭后退回一次性请求 + 一次性渲染的旧路径
+    streamOutput: DEFAULT_CONFIG.streamOutput
   };
 
   // ==================== 翻译缓存（缓存上下文模块） ====================
@@ -81,6 +83,125 @@ if (window.translatorContentScriptLoaded) {
     }, LOADING_WATCHDOG_MS);
   }
 
+  // ==================== 进行中状态（显式状态机，不靠占位文案比较） ====================
+  // 曾经：8 秒「耗时较长」提示靠 `textContent === '正在翻译...'` 判断，
+  // 任何增量写入都会让它永久失效（用户盯着跳动的点等到超时）。改为显式阶段：
+  //   idle → loading → (thinking) → streaming → done | error
+  // 提示与阶段解耦：只要还在进行中，8 秒后就在状态行给出「耗时较长」提示。
+  var POPUP_PHASE = {
+    IDLE: 'idle',
+    LOADING: 'loading',
+    THINKING: 'thinking',
+    STREAMING: 'streaming',
+    DONE: 'done',
+    ERROR: 'error'
+  };
+  var popupPhase = POPUP_PHASE.IDLE;
+  var STREAM_CURSOR_HTML = '<span class="translator-cursor" aria-hidden="true"></span>';
+  var LONG_WAIT_HINT = '⏳ 翻译耗时较长，请耐心等待...';
+
+  function popupTextEl() {
+    const popup = document.getElementById('ai-translator-popup');
+    return popup ? popup.querySelector('.translated-text') : null;
+  }
+
+  function popupStatusEl() {
+    const popup = document.getElementById('ai-translator-popup');
+    return popup ? popup.querySelector('.translator-status') : null;
+  }
+
+  function popupErrorBarEl() {
+    const popup = document.getElementById('ai-translator-popup');
+    return popup ? popup.querySelector('.translator-errorbar') : null;
+  }
+
+  /** 流式期间结果区标记忙碌并暂停逐次播报；完成时恢复播报（整段只写一次 → 只念一遍） */
+  function setResultBusy(busy) {
+    const el = popupTextEl();
+    if (!el) return;
+    el.setAttribute('aria-busy', busy ? 'true' : 'false');
+    el.setAttribute('aria-live', busy ? 'off' : 'polite');
+  }
+
+  function hideLongWaitHint() {
+    const status = popupStatusEl();
+    if (!status) return;
+    status.hidden = true;
+    status.textContent = '';
+  }
+
+  /** 8 秒提示：进行中的任何阶段都有效（含已有增量到达之后），完成/失败即撤下 */
+  function startLongWaitTimer() {
+    if (loadingTimer !== null) {
+      clearTimeout(loadingTimer);
+      loadingTimer = null;
+    }
+    hideLongWaitHint();
+    loadingTimer = setTimeout(function () {
+      loadingTimer = null;
+      if (popupPhase !== POPUP_PHASE.LOADING &&
+          popupPhase !== POPUP_PHASE.THINKING &&
+          popupPhase !== POPUP_PHASE.STREAMING) return;
+      const status = popupStatusEl();
+      if (!status) return;
+      status.textContent = LONG_WAIT_HINT;
+      status.hidden = false;
+    }, 8000);
+  }
+
+  /** 一次翻译的开始：显式进入 loading，重置提示/错误态并标记忙碌 */
+  function beginPopupActivity() {
+    popupPhase = POPUP_PHASE.LOADING;
+    const popup = document.getElementById('ai-translator-popup');
+    if (popup) popup.classList.remove('has-error');
+    const el = popupTextEl();
+    if (el) el.classList.remove('is-partial');
+    hideErrorBar();
+    setResultBusy(true);
+  }
+
+  /** 推理阶段：只显示计时（推理原文永不渲染） */
+  function showThinking(seconds) {
+    if (popupPhase === POPUP_PHASE.DONE || popupPhase === POPUP_PHASE.ERROR) return;
+    const el = popupTextEl();
+    if (!el) return;
+    popupPhase = POPUP_PHASE.THINKING;
+    const n = Math.max(1, Math.floor(Number(seconds) || 0));
+    el.classList.remove('is-partial');
+    el.innerHTML = '<span class="translator-loading translator-thinking">思考中 · ' + n + 's</span>';
+  }
+
+  /** 完成态：整段写一次并恢复播报（这一次写入同时承担读屏播报） */
+  function renderCompletedText(text) {
+    popupPhase = POPUP_PHASE.DONE;
+    clearPopupLoadingState();
+    hideLongWaitHint();
+    hideErrorBar();
+    const popup = document.getElementById('ai-translator-popup');
+    if (popup) popup.classList.remove('has-error');
+    const el = popupTextEl();
+    if (!el) return;
+    el.classList.remove('is-partial');
+    setResultBusy(false);
+    el.innerHTML = safeFormatText(text);
+  }
+
+  function showErrorBar(message) {
+    const bar = popupErrorBarEl();
+    if (!bar) return;
+    const msg = bar.querySelector('.translator-errorbar__msg');
+    if (msg) msg.textContent = '❌ ' + String(message || '翻译失败');
+    bar.hidden = false;
+  }
+
+  function hideErrorBar() {
+    const bar = popupErrorBarEl();
+    if (!bar) return;
+    bar.hidden = true;
+    const msg = bar.querySelector('.translator-errorbar__msg');
+    if (msg) msg.textContent = '';
+  }
+
   var popupCache = CacheContext.create();
   popupCache.bind(chrome.storage.sync);
 
@@ -119,7 +240,8 @@ if (window.translatorContentScriptLoaded) {
         popupBorderWidth: DEFAULT_CONFIG.popupBorderWidth,
         translationMode: DEFAULT_CONFIG.translationMode,
         apiKey: DEFAULT_CONFIG.apiKey,
-        targetLanguage: DEFAULT_CONFIG.targetLanguage
+        targetLanguage: DEFAULT_CONFIG.targetLanguage,
+        streamOutput: DEFAULT_CONFIG.streamOutput
       });
       // 弹窗位置存 storage.local（拖动持久化，无需跨设备同步）
       const local = await chrome.storage.local.get({ popupPos: null });
@@ -137,6 +259,7 @@ if (window.translatorContentScriptLoaded) {
       // 同步翻译模式相关字段，使 currentEffectiveMode() 实时反映用户设置
       userConfig.translationMode = result.translationMode || DEFAULT_CONFIG.translationMode;
       userConfig.apiKey = result.apiKey || '';
+      userConfig.streamOutput = result.streamOutput !== false;
       applyPopupStyles();
     } catch (e) {
       console.error('[AI Translator] Failed to load UI config:', e);
@@ -209,6 +332,10 @@ if (window.translatorContentScriptLoaded) {
       }
       if (changes.apiKey) {
         userConfig.apiKey = changes.apiKey.newValue || '';
+      }
+      // 流式输出开关：关闭后立刻生效（下一次请求走一次性返回路径）
+      if (changes.streamOutput) {
+        userConfig.streamOutput = changes.streamOutput.newValue !== false;
       }
       applyPopupStyles();
     }
@@ -519,7 +646,7 @@ if (window.translatorContentScriptLoaded) {
     selectedText = text;
     const token = popupGeneration.begin();
     const writer = createPopupDeltaWriter(token);
-    translateWithCache(text, writer.onDelta)
+    translateWithCache(text, writer)
       .then(({ translation }) => {
         if (!popupGeneration.isCurrent(token)) return;
         writer.finish(translation);
@@ -534,11 +661,12 @@ if (window.translatorContentScriptLoaded) {
   /**
    * 缓存感知的翻译：LRU → 扩展存储持久层 → 网络请求（并回填）
    * 持久层命中让「刷新后」「跨站」都能复用同一份缓存；查询顺序只在这里维护。
+   * handlers 为增量写入器（onDelta / onThinking），一次性通道路径不使用它。
    */
-  async function translateWithCache(text, onDelta) {
+  async function translateWithCache(text, handlers) {
     let mode = currentEffectiveMode();
     const translation = await popupCache.withCache(text, async function () {
-      const response = await requestTranslationStream(text, onDelta);
+      const response = await requestTranslationStream(text, handlers);
       if (response.mode) mode = response.mode;
       return response.translation;
     });
@@ -557,27 +685,19 @@ if (window.translatorContentScriptLoaded) {
 
     // 推进代际：上一轮在途请求/迟到结果都不能改写本轮
     const token = popupGeneration.begin();
-    popup.classList.remove('has-error');
 
     const textEl = popup.querySelector('.translated-text');
     if (textEl) {
       textEl.innerHTML = popupLoadingHTML();
     }
 
-    if (loadingTimer !== null) {
-      clearTimeout(loadingTimer);
-      loadingTimer = null;
-    }
     startLoadingWatchdog();
-    loadingTimer = setTimeout(() => {
-      const el = popup.querySelector('.translated-text');
-      if (el && el.textContent === '正在翻译...') {
-        el.innerHTML = '⏳ 翻译耗时较长，请耐心等待...';
-      }
-    }, 8000);
+    // 重试是新一轮进行中：清掉半截灰化/错误条/长耗时提示，重新计时
+    beginPopupActivity();
+    startLongWaitTimer();
 
     const writer = createPopupDeltaWriter(token);
-    requestTranslationStream(selectedText, writer.onDelta)
+    requestTranslationStream(selectedText, writer)
       .then((response) => {
         if (!popupGeneration.isCurrent(token)) return;
         popupCache.setCache(selectedText, response.translation);
@@ -616,7 +736,7 @@ if (window.translatorContentScriptLoaded) {
         createTranslatorPopup(text);
         const fallbackToken = popupGeneration.begin();
         const fallbackWriter = createPopupDeltaWriter(fallbackToken);
-        translateWithCache(text, fallbackWriter.onDelta)
+        translateWithCache(text, fallbackWriter)
           .then(({ translation }) => {
             if (!popupGeneration.isCurrent(fallbackToken)) return;
             fallbackWriter.finish(translation);
@@ -647,14 +767,9 @@ if (window.translatorContentScriptLoaded) {
     if (retryBtn) retryBtn.hidden = false;
 
     startLoadingWatchdog();
-
-    // 重启加载超时提示
-    loadingTimer = setTimeout(() => {
-      const el = popup.querySelector('.translated-text');
-      if (el && el.textContent === '正在翻译...') {
-        el.innerHTML = '⏳ 翻译耗时较长，请耐心等待...';
-      }
-    }, 8000);
+    // 显式进行中状态 + 8 秒提示（与占位文案解耦）
+    beginPopupActivity();
+    startLongWaitTimer();
 
     // 检查缓存
     const cachedResult = popupCache.getCache(text);
@@ -669,7 +784,7 @@ if (window.translatorContentScriptLoaded) {
 
     // 发起新翻译（含持久层命中；令牌已在本函数开头取得）
     const writer = createPopupDeltaWriter(token);
-    translateWithCache(text, writer.onDelta)
+    translateWithCache(text, writer)
       .then(({ translation }) => {
         if (!popupGeneration.isCurrent(token)) return;
         writer.finish(translation);
@@ -694,6 +809,10 @@ if (window.translatorContentScriptLoaded) {
   function closeExistingPopup() {
     // 弹窗被关闭：作废在途请求，避免迟到结果重新渲染到下一个弹窗
     popupGeneration.invalidate();
+    // 中止点之一：弹窗被关闭 → 通知后台真正中止在途请求（不再白烧配额）。
+    // 客户端本地立即结算，迟到的增量/完成不会再写进 UI。
+    streamClient.cancelAll();
+    popupPhase = POPUP_PHASE.IDLE;
     const existing = document.getElementById('ai-translator-popup');
     if (existing) {
       existing.remove();
@@ -829,7 +948,12 @@ if (window.translatorContentScriptLoaded) {
       <div class="translator-body">
         <div class="translator-src" id="translator-src" hidden></div>
         <div class="translator-row-out">
-          <div class="translator-text translated-text" aria-live="polite" aria-atomic="true">${popupLoadingHTML()}</div>
+          <div class="translator-text translated-text" aria-live="polite" aria-atomic="true" aria-busy="true">${popupLoadingHTML()}</div>
+        </div>
+        <div class="translator-status" id="translator-status" hidden></div>
+        <div class="translator-errorbar" id="translator-errorbar" hidden>
+          <span class="translator-errorbar__msg"></span>
+          <button type="button" class="translator-retry-action" id="translator-retry-action">重试</button>
         </div>
       </div>
     `;
@@ -894,14 +1018,9 @@ if (window.translatorContentScriptLoaded) {
     }
 
     startLoadingWatchdog();
-
-    // 8 秒加载超时提示
-    loadingTimer = setTimeout(() => {
-      const textEl = popup.querySelector('.translated-text');
-      if (textEl && textEl.textContent === '正在翻译...') {
-        textEl.innerHTML = '⏳ 翻译耗时较长，请耐心等待...';
-      }
-    }, 8000);
+    // 显式进行中状态 + 8 秒提示（提示与占位文案解耦：任何增量到达后提示仍然有效）
+    beginPopupActivity();
+    startLongWaitTimer();
 
     // 拦截弹窗内的滚轮事件：鼠标在弹窗任意位置滚动时，滚动译文内容而非页面
     // .translated-text 有 overflow-y:auto 可独立滚动，但 wheel 事件可能冒泡到
@@ -1035,6 +1154,16 @@ if (window.translatorContentScriptLoaded) {
       });
     }
 
+    // 错误条内的「重试」：半截译文被打断后，一次点击在原窗口重新开始
+    const retryActionEl = popup.querySelector('#translator-retry-action');
+    if (retryActionEl) {
+      retryActionEl.addEventListener('mousedown', e => e.stopPropagation());
+      retryActionEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        retranslateCurrent();
+      });
+    }
+
     // 关闭按钮：显式关闭（固定状态同样生效）
     const closeBtn = popup.querySelector('#translator-close-btn');
     if (closeBtn) {
@@ -1121,13 +1250,30 @@ if (window.translatorContentScriptLoaded) {
   }
 
   /**
-   * 流式翻译（长连接）：增量通过 onDelta 逐片回调，完成时 resolve 完整译文。
-   * 只有传输层失败（建连失败/连接断开）才降级到一次性通道；
-   * 后台返回的翻译错误原样抛出，避免失败后偷偷重发一次请求。
+   * 流式翻译入口（长连接）：增量通过 onDelta 逐片回调、「思考中 · Ns」通过 onThinking、
+   * 完成时 resolve 完整译文。
+   *
+   * 三条硬约束：
+   *  - 「流式输出」开关关闭时直接走一次性通道（旧路径保持可用）；
+   *  - 只有传输层失败且**尚未渲染任何增量**时才降级到一次性通道——
+   *    已有半截还重发会在结果区出现重复文本（也白烧配额）；
+   *  - 后台返回的翻译错误原样抛出（带 partial / cancelled），绝不偷偷重发。
    */
-  async function requestTranslationStream(text, onDelta) {
+  async function requestTranslationStream(text, handlers) {
+    const onDelta = handlers && typeof handlers.onDelta === 'function' ? handlers.onDelta : null;
+    const onThinking = handlers && typeof handlers.onThinking === 'function' ? handlers.onThinking : null;
+
+    // 开关关闭：请求不带 stream、后台不发增量，UI 一次性渲染（与改造前一致）
+    if (userConfig.streamOutput === false) {
+      return requestTranslation(text);
+    }
+
+    let sawDelta = false;
     try {
-      const response = await streamClient.translate(text, { onDelta: onDelta });
+      const response = await streamClient.translate(text, {
+        onDelta: onDelta ? function (delta) { sawDelta = true; onDelta(delta); } : null,
+        onThinking: onThinking
+      });
       applyResponseMode(response.mode);
       if (!response.translation) {
         throw new Error('翻译结果为空');
@@ -1137,7 +1283,9 @@ if (window.translatorContentScriptLoaded) {
         mode: response.mode || currentEffectiveMode()
       };
     } catch (error) {
+      if (error && error.cancelled) throw error;    // 主动中止：静默（不提示用户）
       if (!error || error.transport !== true) throw error;
+      if (sawDelta) throw error;                    // 已有半截：不得重发（会重复渲染）
       debugLog('[AI Translator] Stream channel unavailable, fallback to one-shot:', error.message);
       return requestTranslation(text);
     }
@@ -1146,7 +1294,8 @@ if (window.translatorContentScriptLoaded) {
   /**
    * 建立一次弹窗翻译的增量写入器：
    *  - 增量按 50ms 节流合并写入（分片密集到达时不会每片重排一次 DOM）
-   *  - finish 整段写一次并清掉加载态（完成态同时承担最终渲染）
+   *  - 流式期间结果区标记忙碌、暂停逐次播报，并显示细竖线光标
+   *  - finish 整段写一次并恢复播报（这一次同时承担读屏播报，只念一遍）
    *  - 每个增量/完成都核对代际令牌：迟到的分片不得写进新弹窗
    */
   function createPopupDeltaWriter(token) {
@@ -1154,20 +1303,27 @@ if (window.translatorContentScriptLoaded) {
       interval: 50,
       onRender: function (text) {
         if (!popupGeneration.isCurrent(token)) return;
-        const popup = document.getElementById('ai-translator-popup');
-        const el = popup && popup.querySelector('.translated-text');
-        if (el) el.innerHTML = safeFormatText(text);
+        if (!text) return;
+        popupPhase = POPUP_PHASE.STREAMING;
+        const el = popupTextEl();
+        if (el) el.innerHTML = safeFormatText(text) + STREAM_CURSOR_HTML;
       }
     });
     return {
       onDelta: function (delta) { buffer.push(delta); },
+      onThinking: function (seconds) {
+        if (!popupGeneration.isCurrent(token)) return;
+        showThinking(seconds);
+      },
       finish: function (finalText) {
         if (!popupGeneration.isCurrent(token)) {
           buffer.cancel();
           return;
         }
-        buffer.finish(finalText);
-        clearPopupLoadingState();
+        // 丢弃未触发的合并窗口，直接写最终整段：避免「光标态」先写一次再被覆盖，
+        // 也不会让读屏软件听到两遍
+        buffer.cancel();
+        renderCompletedText(finalText);
       },
       cancel: function () { buffer.cancel(); }
     };
@@ -1180,22 +1336,16 @@ if (window.translatorContentScriptLoaded) {
       clearTimeout(loadingTimer);
       loadingTimer = null;
     }
-    const popup = document.getElementById('ai-translator-popup');
-    if (popup) popup.classList.remove('has-error');
   }
 
   function updateTranslationResult(translation) {
-    clearPopupLoadingState();
-    const popup = document.getElementById('ai-translator-popup');
-    if (!popup) return;
-
-    const translatedTextEl = popup.querySelector('.translated-text');
-    if (translatedTextEl) {
-      translatedTextEl.innerHTML = safeFormatText(translation);
-    }
+    renderCompletedText(translation);
   }
 
   function showTranslationError(error) {
+    // 主动中止（弹窗关闭/连接断开/被新选中取代）：静默，不弹错误条
+    if (error && error.cancelled) return;
+    popupPhase = POPUP_PHASE.ERROR;
     clearPopupLoadingState();
     const popup = document.getElementById('ai-translator-popup');
     if (!popup) return;
@@ -1203,9 +1353,21 @@ if (window.translatorContentScriptLoaded) {
     // 玻璃主题的顶部光条随错误变红（软糖主题无此元素，类名不影响）
     popup.classList.add('has-error');
     const translatedTextEl = popup.querySelector('.translated-text');
-    if (translatedTextEl) {
-      translatedTextEl.innerHTML = `<span class="translator-error">❌ ${safeFormatText(error.message)}</span>`;
+    if (!translatedTextEl) return;
+
+    // 流式中途失败：已渲染的半截留在原处（灰化、仍可选中复制），下方出现错误条 +「重试」。
+    // 半截只存在于界面，不写缓存（缓存只在成功 resolve 时回填）。
+    const partial = error && typeof error.partial === 'string' ? error.partial.trim() : '';
+    setResultBusy(false);
+    if (partial) {
+      translatedTextEl.classList.add('is-partial');
+      translatedTextEl.innerHTML = safeFormatText(partial);
+      showErrorBar(error.message);
+      return;
     }
+    translatedTextEl.classList.remove('is-partial');
+    hideErrorBar();
+    translatedTextEl.innerHTML = `<span class="translator-error">❌ ${safeFormatText(error.message)}</span>`;
   }
 
   // ==================== 事件处理 ====================
@@ -1286,7 +1448,7 @@ if (window.translatorContentScriptLoaded) {
       createTranslatorPopup(text, { focus: true });
       const token = popupGeneration.begin();
       const writer = createPopupDeltaWriter(token);
-      translateWithCache(text, writer.onDelta)
+      translateWithCache(text, writer)
         .then(({ translation, mode }) => {
           if (!popupGeneration.isCurrent(token)) {
             sendResponse({ success: false, stale: true });
