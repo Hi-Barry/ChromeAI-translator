@@ -33,6 +33,7 @@ const dom = {
   popupBorderWidthValue: document.getElementById('popupBorderWidthValue'),
   showPageTranslateFab: document.getElementById('showPageTranslateFab'),
   autoInterceptPdf: document.getElementById('autoInterceptPdf'),
+  streamOutput: document.getElementById('streamOutput'),
   themeCandy: document.getElementById('themeCandy'),
   themeGlass: document.getElementById('themeGlass'),
   clearFabCacheBtn: document.getElementById('clearFabCacheBtn'),
@@ -483,6 +484,7 @@ function renderConfig(rawConfig) {
   applyText(dom.popupBorderWidthValue, popupBorderWidth + 'px');
   applyChecked(dom.showPageTranslateFab, config.showPageTranslateFab || false);
   applyChecked(dom.autoInterceptPdf, config.autoInterceptPdf !== undefined ? config.autoInterceptPdf : DEFAULT_CONFIG.autoInterceptPdf);
+  applyChecked(dom.streamOutput, config.streamOutput !== undefined ? config.streamOutput : DEFAULT_CONFIG.streamOutput);
 
   toggleCustomModelInput();
 }
@@ -537,6 +539,7 @@ async function saveSettings() {
     popupBorderWidth: safeParseInt(dom.popupBorderWidth.value, DEFAULT_CONFIG.popupBorderWidth),
     showPageTranslateFab: dom.showPageTranslateFab.checked,
     autoInterceptPdf: dom.autoInterceptPdf.checked,
+    streamOutput: dom.streamOutput.checked,
     historyLimit: safeParseInt(dom.historyLimit.value, DEFAULT_CONFIG.historyLimit),
   };
 

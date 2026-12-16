@@ -251,6 +251,94 @@
   color: #8D99AE;
 }
 
+/* ==================== 流式输出：光标 / 思考计时 / 长耗时提示 / 错误条 ==================== */
+
+/* 流式光标：细竖线，跟正文末字同高；不参与文本内容（aria-hidden + 空文本） */
+.ai-translator-popup .translator-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  border-radius: 1px;
+  background: #FF8A3D;
+  animation: translator-cursor-blink 1s steps(1, end) infinite;
+}
+
+@keyframes translator-cursor-blink {
+  0%, 50% { opacity: 1; }
+  50.01%, 100% { opacity: 0; }
+}
+
+/* 思考阶段：与「正在翻译」同款的弱化文字（推理原文不渲染，只有计时） */
+.ai-translator-popup .translator-thinking {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 8 秒「耗时较长」提示：独立状态行，任何增量到达后依然有效（不与正文抢位置） */
+.ai-translator-popup .translator-status {
+  flex: none;
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #8D99AE;
+}
+
+.ai-translator-popup .translator-status[hidden] {
+  display: none !important;
+}
+
+/* 半截译文：保留在结果区（可选中复制），灰化表示「这是被打断的结果」 */
+.ai-translator-popup .translated-text.is-partial {
+  color: #8D99AE;
+}
+
+/* 错误条：半截译文下方，一次点击在原窗口重试 */
+.ai-translator-popup .translator-errorbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  border: 1px solid #FFD3D3;
+  background: #FFF0F0;
+  color: #B23A48;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ai-translator-popup .translator-errorbar[hidden] {
+  display: none !important;
+}
+
+.ai-translator-popup .translator-errorbar__msg {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.ai-translator-popup .translator-retry-action {
+  flex: none;
+  border: 0;
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #FFFFFF;
+  background: #FF8A3D;
+  cursor: pointer;
+}
+
+.ai-translator-popup .translator-retry-action:active {
+  transform: scale(0.96);
+}
+
+.ai-translator-popup .translator-retry-action:focus-visible {
+  outline: 2px solid #FF8A3D;
+  outline-offset: 2px;
+}
+
 /* 错误信息（译文气泡内的粉色提示块） */
 .ai-translator-popup .translator-error {
   display: block;
@@ -616,6 +704,7 @@
   .ai-translator-popup,
   .ai-translator-selection-icon,
   .ai-translator-popup .translator-dots i,
+  .ai-translator-popup .translator-cursor,
   .ai-translator-popup .translator-icon-btn,
   .ai-translator-popup .translator-icon-btn--close,
   .ai-translator-popup .translator-drag-indicator,

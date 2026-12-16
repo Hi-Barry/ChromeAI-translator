@@ -262,3 +262,217 @@ test('服务端：不同连接上的同一 requestId 互不影响（标识只在
   assert.deepEqual(portA.sent, [{ type: 'done', requestId: 'same', translation: 'A译', mode: 'remote' }]);
   assert.deepEqual(portB.sent, []);
 });
+
+// ==================== 中止：按请求标识持有中止句柄（只在三个时点触发） ====================
+
+test('服务端：连接断开 → 该连接上所有在途请求的中止信号被触发（并丢弃迟到消息）', async () => {
+  const signals = [];
+  const server = StreamChannel.createServer({
+    translate: function (text, handlers) {
+      signals.push(handlers.signal);
+      return new Promise(function () {}); // 永不结算：模拟长请求
+    }
+  });
+  const port = fakePort();
+  server.handlePort(port);
+  port.emit({ type: 'translate', requestId: 'r1', text: 'A' });
+  port.emit({ type: 'translate', requestId: 'r2', text: 'B' });
+  await tick();
+  assert.equal(signals.length, 2);
+  assert.equal(signals[0].aborted, false);
+
+  port.drop();
+  assert.equal(signals[0].aborted, true, '断开的连接上所有在途请求必须被中止');
+  assert.equal(signals[1].aborted, true);
+});
+
+test('服务端：收到 cancel 消息 → 只中止该 requestId，且此后不再推送任何消息', async () => {
+  const { server, calls } = setupServer();
+  const port = fakePort();
+  server.handlePort(port);
+  port.emit({ type: 'translate', requestId: 'r1', text: 'A' });
+  port.emit({ type: 'translate', requestId: 'r2', text: 'B' });
+  await tick();
+
+  port.emit({ type: 'cancel', requestId: 'r1' });
+  assert.equal(calls[0].handlers.signal.aborted, true, 'cancel 必须中止对应请求');
+  assert.equal(calls[1].handlers.signal.aborted, false, '不得误伤其它请求');
+
+  // 被取消的请求即使底层还在吐增量、甚至最终报错，也不得再推给客户端
+  calls[0].handlers.onDelta('迟到增量');
+  calls[0].reject(new Error('aborted'));
+  calls[1].handlers.onDelta('b1');
+  await tick();
+  assert.deepEqual(port.sent, [{ type: 'delta', requestId: 'r2', delta: 'b1' }]);
+});
+
+test('服务端：cancel 后同一 requestId 可重新发起（新请求不复用旧中止状态）', async () => {
+  const { server, calls } = setupServer();
+  const port = fakePort();
+  server.handlePort(port);
+  port.emit({ type: 'translate', requestId: 'r1', text: 'A' });
+  await tick();
+  port.emit({ type: 'cancel', requestId: 'r1' });
+  calls[0].reject(new Error('aborted'));
+  await tick();
+
+  port.emit({ type: 'translate', requestId: 'r1', text: 'A2' });
+  await tick();
+  assert.equal(calls.length, 2, '取消后同一标识的下一次请求必须重新执行');
+  assert.equal(calls[1].handlers.signal.aborted, false);
+});
+
+test('服务端：错误消息携带已累积的部分内容（UI 保留半截）', async () => {
+  const { server, calls } = setupServer();
+  const port = fakePort();
+  server.handlePort(port);
+  port.emit({ type: 'translate', requestId: 'r1', text: 'A' });
+  await tick();
+  const err = new Error('请求超时（30000ms）');
+  err.partial = '半截译文';
+  calls[0].reject(err);
+  await tick();
+  assert.deepEqual(port.sent, [{ type: 'error', requestId: 'r1', error: '请求超时（30000ms）', partial: '半截译文' }]);
+});
+
+// ==================== 思考阶段心跳：推理增量 →「思考中 · Ns」 ====================
+
+test('服务端：推理阶段每秒推一次 thinking 心跳，正文首字到达后停止', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { server, calls } = setupServer();
+  const port = fakePort();
+  server.handlePort(port);
+  port.emit({ type: 'translate', requestId: 'r1', text: 'A' });
+  await tick();
+
+  calls[0].handlers.onReasoning('想');
+  t.mock.timers.tick(1000);
+  t.mock.timers.tick(1000);
+  calls[0].handlers.onDelta('译');
+  t.mock.timers.tick(1000);
+  calls[0].resolve({ translation: '译', mode: 'remote' });
+  await tick();
+
+  assert.deepEqual(port.sent, [
+    { type: 'thinking', requestId: 'r1', seconds: 1 },
+    { type: 'thinking', requestId: 'r1', seconds: 2 },
+    { type: 'delta', requestId: 'r1', delta: '译' },
+    { type: 'done', requestId: 'r1', translation: '译', mode: 'remote' }
+  ], '思考中只报计时（不包含推理原文），正文到达后心跳停止');
+});
+
+test('服务端：没有推理阶段时不产生 thinking 消息（非思考模型不做无意义心跳）', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { server, calls } = setupServer();
+  const port = fakePort();
+  server.handlePort(port);
+  port.emit({ type: 'translate', requestId: 'r1', text: 'A' });
+  await tick();
+  t.mock.timers.tick(3000);
+  calls[0].resolve({ translation: '译', mode: 'remote' });
+  await tick();
+  assert.deepEqual(port.sent, [{ type: 'done', requestId: 'r1', translation: '译', mode: 'remote' }]);
+});
+
+test('服务端：cancel 时思考心跳立即停止（不留悬空定时器）', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { server, calls } = setupServer();
+  const port = fakePort();
+  server.handlePort(port);
+  port.emit({ type: 'translate', requestId: 'r1', text: 'A' });
+  await tick();
+  calls[0].handlers.onReasoning('想');
+  t.mock.timers.tick(1000);
+  port.emit({ type: 'cancel', requestId: 'r1' });
+  t.mock.timers.tick(5000);
+  assert.deepEqual(port.sent, [{ type: 'thinking', requestId: 'r1', seconds: 1 }]);
+});
+
+// ==================== 客户端：取消句柄 / 重连退避 / 迟到消息 ====================
+
+test('客户端：request() 返回可取消的句柄，取消后不再回调增量并以 cancelled 拒绝', async () => {
+  const { client, ports } = setupClient();
+  const deltas = [];
+  const handle = client.request('Hello', { onDelta: (d) => deltas.push(d) });
+  await tick();
+  const { requestId } = ports[0].sent[0];
+
+  ports[0].emit({ type: 'delta', requestId, delta: 'a' });
+  handle.cancel();
+  const err = await handle.promise.then(() => null).catch((e) => e);
+  assert.equal(err && err.cancelled, true, '取消必须与失败区分（上层静默处理）');
+
+  ports[0].emit({ type: 'delta', requestId, delta: '迟到' });
+  ports[0].emit({ type: 'done', requestId, translation: '迟到', mode: 'remote' });
+  assert.deepEqual(deltas, ['a'], '取消后不得再回调增量');
+  assert.deepEqual(ports[0].sent[1], { type: 'cancel', requestId }, '取消必须通知后台中止在途请求');
+});
+
+test('客户端：cancelAll 取消全部在途请求（弹窗关闭时使用）', async () => {
+  const { client, ports } = setupClient();
+  const a = client.request('A');
+  const b = client.request('B');
+  await tick();
+  client.cancelAll();
+  const errors = await Promise.all([a.promise, b.promise].map((p) => p.then(() => null).catch((e) => e)));
+  assert.deepEqual(errors.map((e) => e && e.cancelled), [true, true]);
+  assert.equal(ports[0].sent.filter((m) => m.type === 'cancel').length, 2, '每个在途请求都要通知后台');
+});
+
+test('客户端：连接断开后迟到推送不得写进回调（SW 被回收后的幽灵消息）', async () => {
+  const { client, ports } = setupClient();
+  const deltas = [];
+  const handle = client.request('Hello', { onDelta: (d) => deltas.push(d) });
+  await tick();
+  const { requestId } = ports[0].sent[0];
+  const oldPort = ports[0];
+
+  oldPort.drop();
+  await assert.rejects(handle.promise, (err) => err.transport === true);
+  // 后台换了一个 SW 实例，旧端口上残留的推送迟到到达
+  oldPort.emit({ type: 'delta', requestId, delta: '幽灵增量' });
+  oldPort.emit({ type: 'done', requestId, translation: '幽灵译文', mode: 'remote' });
+  assert.deepEqual(deltas, [], '断开的旧端口上的迟到消息必须被丢弃');
+});
+
+test('客户端：可选重连退避——连续建连失败时按指数退避，成功后退避重置', async () => {
+  let connects = 0;
+  const client = StreamChannel.createClient({
+    connect: function () {
+      connects++;
+      if (connects <= 2) throw new Error('Extension context invalidated');
+      return fakePort();
+    },
+    reconnectDelayMs: 30,
+    maxReconnectDelayMs: 60
+  });
+
+  await assert.rejects(client.translate('A'), (err) => err.transport === true);
+  assert.equal(connects, 1);
+
+  // 退避窗口内：下一次请求不得立刻重连（请求保持挂起：没有 done 消息）
+  const second = client.translate('B').catch((e) => e);
+  assert.equal(connects, 1, '退避窗口内不得立刻重连');
+  await sleep(40);
+  assert.equal(connects, 2, '退避到期后自动重连');
+
+  // 第二次失败后窗口翻倍（60ms → 上限 60ms）：立刻再请求仍不应重连
+  const third = client.translate('C').catch((e) => e);
+  assert.equal(connects, 2);
+  await sleep(30);
+  assert.equal(connects, 2, '翻倍后的退避窗口内仍不得重连');
+  await sleep(45);
+  assert.equal(connects, 3, '退避到期后重连，且这次成功');
+
+  // 成功后退避重置：下一次请求立即使用现有连接，不再等待
+  const fourth = client.request('D');
+  fourth.promise.catch(() => {});
+  await tick();
+  assert.equal(connects, 3, '已有连接时不得重复建连');
+  fourth.cancel();
+  client.dispose();
+});
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}

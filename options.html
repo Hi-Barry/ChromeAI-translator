@@ -315,6 +315,13 @@
             </label>
             <p class="hint">需先在 chrome://extensions 中为本扩展开启"允许访问文件网址"权限</p>
           </div>
+          <div class="form-row form-row--checkbox">
+            <label class="checkbox-label">
+              <input type="checkbox" id="streamOutput">
+              <span>流式输出</span>
+            </label>
+            <p class="hint">译文边生成边显示。若使用的第三方兼容代理在流式（stream）请求下直接报错，可关闭此项退回一次性返回。</p>
+          </div>
           <button id="clearFabCacheBtn" class="btn btn-ghost btn-sm">清除选区翻译缓存</button>
         </div>
       </section>

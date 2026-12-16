@@ -182,3 +182,55 @@ test('增量接口：reasoning_content 与空 content 不产生增量', () => {
   ]));
   assert.deepStrictEqual(deltas, ['译文']);
 });
+
+// ==================== 推理增量接口：区分推理与正文（推理不参与累积） ====================
+
+/** 同时收集推理与正文增量 */
+function collectBoth() {
+  const reasoning = [];
+  const deltas = [];
+  const parser = createSSEParser({
+    onDelta: (d) => deltas.push(d),
+    onReasoning: (r) => reasoning.push(r)
+  });
+  return { reasoning, deltas, parser };
+}
+
+test('推理增量：reasoning_content 走 onReasoning，正文走 onDelta，两者互不污染', () => {
+  const { reasoning, deltas, parser } = collectBoth();
+  parser.push(chunk([
+    { choices: [{ delta: { reasoning_content: '先想' } }] },
+    { choices: [{ delta: { reasoning_content: '再想' } }] },
+    { choices: [{ delta: { content: '译文' } }] }
+  ]));
+  assert.deepStrictEqual(reasoning, ['先想', '再想'], '推理增量必须逐片回调（用于驱动思考计时）');
+  assert.deepStrictEqual(deltas, ['译文']);
+  assert.strictEqual(parser.text(), '译文', '推理内容不得进入累积文本');
+});
+
+test('推理增量：兼容 reasoning 字段（部分网关的写法）', () => {
+  const { reasoning, parser } = collectBoth();
+  parser.push(chunk([{ choices: [{ delta: { reasoning: '推理' } }] }]));
+  assert.deepStrictEqual(reasoning, ['推理']);
+  assert.strictEqual(parser.text(), '');
+});
+
+test('推理增量：跨 chunk 切断多字节字符时不产出乱码', () => {
+  const full = enc('data: {"choices":[{"delta":{"reasoning_content":"思考中"}}]}\n');
+  const cut = Math.floor(full.length / 3);
+  const { reasoning, parser } = collectBoth();
+  parser.push(full.slice(0, cut));
+  parser.push(full.slice(cut));
+  parser.end();
+  assert.deepStrictEqual(reasoning, ['思考中']);
+  assert.strictEqual(parser.text(), '');
+});
+
+test('推理增量：未传 onReasoning 的调用方行为不变（不抛错，仍只累积正文）', () => {
+  const parser = createSSEParser({ onDelta: () => {} });
+  parser.push(chunk([
+    { choices: [{ delta: { reasoning_content: '思考' } }] },
+    { choices: [{ delta: { content: '译文' } }] }
+  ]));
+  assert.strictEqual(parser.text(), '译文');
+});
