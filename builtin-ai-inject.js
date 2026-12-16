@@ -11,9 +11,9 @@
  * 不引用任何扩展 API。核逻辑与超时常量单份定义于 builtin-ai-core.js（node 可测）。
  */
 (function () {
-  if (typeof window.__aiTranslatorBuiltIn !== 'undefined') {
-    return; // 已注册（同一页面多次注入时跳过）
-  }
+  // 无条件覆盖注册，绝不信任页面上已存在的同名全局：
+  // 页面脚本可以先定义 window.__aiTranslatorBuiltIn，后台随后会把**用户原文**传进来——
+  // 若沿用页面的预置函数，原文可被截获、译文可被伪造。重复注入只是重新赋值一个函数，成本可忽略。
 
   /**
    * 翻译主流程（与 builtin-ai-core.js 的核函数配合）
