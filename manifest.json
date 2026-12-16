@@ -37,6 +37,8 @@
         "cache-context.js",
         "request-generation.js",
         "message-utils.js",
+        "stream-channel.js",
+        "delta-buffer.js",
         "code-fragments.js",
         "toast.js",
         "content.js",

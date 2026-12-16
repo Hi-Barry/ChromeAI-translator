@@ -4,7 +4,7 @@
  */
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { parseSSEContent } = require('../sse-parser.js');
+const { parseSSEContent, createSSEParser } = require('../sse-parser.js');
 
 function enc(str) {
   return new TextEncoder().encode(str);
@@ -110,4 +110,75 @@ test('[DONE] 无空格写法也能正确停止且不污染内容', () => {
 test('只有非 SSE 行时返回空字符串（供上层回退或报错）', () => {
   const body = '{"choices":[{"message":{"content":"普通JSON"}}]}';
   assert.strictEqual(parseSSEContent([enc(body)]), '');
+});
+
+// ==================== 增量接口：逐片解析并回调增量 ====================
+
+/** 收集增量回调，返回 { deltas, parser } */
+function collect() {
+  const deltas = [];
+  const parser = createSSEParser({ onDelta: (d) => deltas.push(d) });
+  return { deltas, parser };
+}
+
+test('增量接口：同一 chunk 内的多个事件逐个回调增量', () => {
+  const { deltas, parser } = collect();
+  parser.push(chunk([
+    { choices: [{ delta: { content: '你' } }] },
+    { choices: [{ delta: { content: '好' } }] }
+  ]));
+  assert.deepStrictEqual(deltas, ['你', '好']);
+  assert.strictEqual(parser.text(), '你好');
+});
+
+test('增量接口：多字节字符跨 chunk 不产出替换字符', () => {
+  const full = enc('data: {"choices":[{"delta":{"content":"世界"}}]}\n');
+  const cut = Math.floor(full.length / 3);
+  const { deltas, parser } = collect();
+  parser.push(full.slice(0, cut));
+  parser.push(full.slice(cut));
+  parser.end();
+  assert.deepStrictEqual(deltas, ['世界']);
+});
+
+test('增量接口：未完成的行被缓冲到下一个 chunk（无换行不回调）', () => {
+  const body = 'data: {"choices":[{"delta":{"content":"完整"}}]}\n';
+  const cut = body.indexOf('\n'); // 切在行尾换行之前
+  const { deltas, parser } = collect();
+  parser.push(enc(body.substring(0, cut)));
+  assert.deepStrictEqual(deltas, [], '没有换行时该行仍不完整，不得回调');
+  parser.push(enc(body.substring(cut)));
+  assert.deepStrictEqual(deltas, ['完整']);
+});
+
+test('增量接口：结尾无换行的最后一行在 end() 时被处理', () => {
+  const { deltas, parser } = collect();
+  parser.push(enc('data: {"choices":[{"delta":{"content":"收尾"}}]}'));
+  assert.deepStrictEqual(deltas, []);
+  assert.strictEqual(parser.end(), '收尾');
+  assert.deepStrictEqual(deltas, ['收尾']);
+});
+
+test('增量接口：[DONE] 后停止，后续 push 不再回调', () => {
+  const { deltas, parser } = collect();
+  parser.push(chunk([
+    { choices: [{ delta: { content: 'a' } }] },
+    { choices: [{ delta: { content: 'b' } }] }
+  ]));
+  parser.push(enc('data: [DONE]\n'));
+  parser.push(chunk([{ choices: [{ delta: { content: 'c' } }] }]));
+  parser.end();
+  assert.deepStrictEqual(deltas, ['a', 'b']);
+  assert.strictEqual(parser.text(), 'ab');
+  assert.strictEqual(parser.isStopped(), true);
+});
+
+test('增量接口：reasoning_content 与空 content 不产生增量', () => {
+  const { deltas, parser } = collect();
+  parser.push(chunk([
+    { choices: [{ delta: { reasoning_content: '思考' } }] },
+    { choices: [{ delta: { content: '' } }] },
+    { choices: [{ delta: { content: '译文' } }] }
+  ]));
+  assert.deepStrictEqual(deltas, ['译文']);
 });

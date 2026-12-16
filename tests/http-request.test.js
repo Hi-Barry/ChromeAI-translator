@@ -352,6 +352,65 @@ test('stream: true 且服务端返回 SSE：仍返回累积字符串', async () 
   assert.equal(r.content, '流式');
 });
 
+// ==================== 增量出口（onDelta）：保留整串契约 ====================
+
+test('流式 + onDelta：按 SSE 事件逐片回调已解析增量，返回值仍是完整整串', async () => {
+  const deltas = [];
+  const fetch = fetchWith(() => mockResponse({ body: STREAM_BODY }));
+  const r = await request('u', {}, {}, {
+    stream: true,
+    onDelta: (d) => deltas.push(d),
+    fetch
+  });
+  assert.deepEqual(deltas, ['你', '好'], '每次 delta.content 回调一次，reasoning/空增量不回调');
+  assert.equal(r.content, '你好');
+  assert.equal(r.format, 'sse');
+});
+
+test('流式 + onDelta：增量在请求完成之前送达（次序早于 resolve）', async () => {
+  const events = [];
+  const fetch = fetchWith(() => mockResponse({ body: STREAM_BODY }));
+  await request('u', {}, {}, {
+    stream: true,
+    onDelta: (d) => events.push('delta:' + d),
+    fetch
+  });
+  events.push('done');
+  assert.deepEqual(events, ['delta:你', 'delta:好', 'done']);
+});
+
+test('流式 + onDelta：多字节字符跨 chunk 时增量无乱码', async () => {
+  const full = STREAM_BODY;
+  const cut = full.indexOf('[DONE]') - 4; // 切在某个中文/字符边界附近
+  const deltas = [];
+  const fetch = fetchWith(() => mockResponse({ body: [encode(full.substring(0, cut)), encode(full.substring(cut))] }));
+  const r = await request('u', {}, {}, { stream: true, onDelta: (d) => deltas.push(d), fetch });
+  assert.equal(deltas.join(''), '你好');
+  assert.equal(r.content, '你好');
+});
+
+test('流式 + onDelta：[DONE] 之后的内容不再回调', async () => {
+  const body =
+    'data: {"choices":[{"delta":{"content":"a"}}]}\n' +
+    'data: [DONE]\n' +
+    'data: {"choices":[{"delta":{"content":"不该出现"}}]}\n';
+  const deltas = [];
+  const fetch = fetchWith(() => mockResponse({ body }));
+  const r = await request('u', {}, {}, { stream: true, onDelta: (d) => deltas.push(d), fetch });
+  assert.deepEqual(deltas, ['a']);
+  assert.equal(r.content, 'a');
+});
+
+test('stream: true 但网关返回普通 JSON：不回调增量（整段由上层降级为全量增量）', async () => {
+  const deltas = [];
+  const payload = { choices: [{ message: { content: '回退译文' } }] };
+  const fetch = fetchWith(() => mockResponse({ body: JSON.stringify(payload) }));
+  const r = await request('u', {}, {}, { stream: true, onDelta: (d) => deltas.push(d), fetch });
+  assert.deepEqual(deltas, []);
+  assert.equal(r.format, 'json');
+  assert.equal(r.content.choices[0].message.content, '回退译文');
+});
+
 // ==================== 失败路径：真实原因保留 + 429 策略 ====================
 
 test('未重试的网络错误保留真实 message（不再固定为“网络请求失败”）', async () => {

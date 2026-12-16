@@ -24,7 +24,8 @@ test('文本请求：URL/headers/body 形状正确，模型直选', () => {
   assert.equal(r.headers.Authorization, 'Bearer sk-test');
   assert.equal(r.body.model, 'gpt-4o');
   assert.equal(r.body.messages[1].content, 'Hello world');
-  assert.equal(r.needsStreaming, false);
+  assert.equal(r.needsStreaming, true);
+  assert.equal(r.body.stream, true);
   assert.equal(r.isThinkingModel, false);
 });
 
@@ -63,12 +64,13 @@ test('文本请求：思考模型且开启思考 → needsStreaming，SiliconFlo
   assert.equal(r.body.enable_thinking, true);
 });
 
-test('文本请求：思考模型但关闭思考 → 非流式 + enable_thinking:false', () => {
+test('文本请求：思考模型但关闭思考 → 仍流式（首 token 更早）+ enable_thinking:false', () => {
   const r = RemoteAssembly.buildTextRequest(
     Object.assign({}, baseConfig, { model: 'Qwen/Qwen3-235B-A22B', disableThinking: true }),
     'x'
   );
-  assert.equal(r.needsStreaming, false);
+  assert.equal(r.needsStreaming, true);
+  assert.equal(r.body.stream, true);
   assert.equal(r.body.enable_thinking, false);
 });
 
@@ -153,7 +155,7 @@ test('文本请求：思考模型且未关闭思考时，请求体包含 stream:
   assert.equal(r.body.stream, true);
 });
 
-test('文本请求：思考模型但关闭思考时，不带 stream 字段', () => {
+test('文本请求：思考模型关闭思考后依旧带 stream: true', () => {
   const r = RemoteAssembly.buildTextRequest(
     Object.assign({}, baseConfig, {
       model: 'deepseek-v4-pro',
@@ -162,8 +164,8 @@ test('文本请求：思考模型但关闭思考时，不带 stream 字段', () 
     }),
     'Hello'
   );
-  assert.equal(r.needsStreaming, false);
-  assert.equal(Object.prototype.hasOwnProperty.call(r.body, 'stream'), false);
+  assert.equal(r.needsStreaming, true);
+  assert.equal(r.body.stream, true);
 });
 
 test('默认配置的 deepseek-flash 被识别为思考模型（否则会走 30s 非流式超时）', () => {
@@ -232,15 +234,16 @@ test('关闭思考：DashScope 仍入 enable_thinking=false（回归保护）', 
   assert.equal(body.enable_thinking, false);
 });
 
-test('翻译专用模型（qwen-mt / doubao-seed-translation）不被当作思考模型', () => {
-  assert.equal(thinkingBodyFor('qwen-mt-plus', 'https://dashscope.aliyuncs.com/compatible-mode/v1', false).stream, undefined);
+test('翻译专用模型（qwen-mt / doubao-seed-translation）不被当作思考模型，但仍流式', () => {
+  assert.equal(thinkingBodyFor('qwen-mt-plus', 'https://dashscope.aliyuncs.com/compatible-mode/v1', false).stream, true);
   assert.equal(
     thinkingBodyFor('doubao-seed-translation-250915', 'https://ark.cn-beijing.volces.com/api/v3', false).stream,
-    undefined
+    true
   );
 });
 
-test('文本请求：普通模型不带 stream 字段', () => {
+test('文本请求：普通模型同样带 stream: true（远程文本请求一律流式）', () => {
   const r = RemoteAssembly.buildTextRequest(baseConfig, 'Hello');
-  assert.equal(Object.prototype.hasOwnProperty.call(r.body, 'stream'), false);
+  assert.equal(r.body.stream, true);
+  assert.equal(r.needsStreaming, true);
 });
