@@ -46,6 +46,10 @@ var streamClient = StreamChannel.createClient({
   }
 });
 
+// 在途流式请求句柄（#75 request()：{requestId, promise, cancel()}）：
+// 清除/重新翻译/历史回填时 cancel()，让后台真正中止 fetch，而不是只丢迟到消息
+var _streamRequest = null;
+
 // 引擎指示器：配置侧（偏好）+ 响应侧（实际）
 var _engineState = {
   translationMode: 'remote',
@@ -276,17 +280,33 @@ function requestTranslationOnce(text) {
 
 /**
  * 流式翻译（长连接）：增量逐片回调，完成时 resolve 完整译文。
+ * 返回 #75 request() 的句柄 { requestId, promise, cancel }：cancel() 通知后台中止在途请求。
  * 只有传输层失败（建连失败/连接断开）才降级到一次性通道；
  * 后台返回的翻译错误原样抛出，避免失败后偷偷重发一次请求。
  */
 function requestTranslationStream(text, onDelta) {
-  return streamClient.translate(text, { onDelta: onDelta }).then(function (response) {
+  var handle = streamClient.request(text, { onDelta: onDelta });
+  var promise = handle.promise.then(function (response) {
     if (!response || !response.translation) throw new Error('翻译结果为空');
     return { translation: response.translation, mode: response.mode || '' };
   }, function (error) {
     if (!error || error.transport !== true) throw error;
     return requestTranslationOnce(text);
   });
+  // 降级到一次性通道后句柄已结算，cancel() 是空操作（该请求靠代际丢弃结果）
+  return { requestId: handle.requestId, promise: promise, cancel: handle.cancel };
+}
+
+/** 中止在途流式请求：通知后台停掉 fetch，并清掉本地句柄 */
+function cancelStreamRequest() {
+  var handle = _streamRequest;
+  if (!handle) return;
+  _streamRequest = null;
+  try {
+    handle.cancel();
+  } catch (e) {
+    // 连接已断开：后台侧随断连清理
+  }
 }
 
 /**
@@ -294,6 +314,8 @@ function requestTranslationStream(text, onDelta) {
  * 代际失效（清除、新的翻译、历史回填）后，在途结果不再写回界面。
  */
 function runTranslation(text) {
+  // 上一轮在途请求先中止：两路增量不得抢同一块结果区（也避免后台白烧配额）
+  cancelStreamRequest();
   hideError();
   setLoading(true);
   // 上一轮的流式状态归零：旧译文保留到首个增量到达
@@ -304,13 +326,22 @@ function runTranslation(text) {
 
   var token = panelGeneration.begin();
   var writer = createStreamWriter(token);
+  var request = requestTranslationStream(text, writer.onDelta);
+  _streamRequest = request;
 
-  requestTranslationStream(text, writer.onDelta).then(function (response) {
+  // 本次结算（完成/失败/取消）后清句柄；已被新一轮请求取代时不动新句柄
+  function settled() {
+    if (_streamRequest === request) _streamRequest = null;
+  }
+
+  request.promise.then(function (response) {
+    settled();
     if (!panelGeneration.isCurrent(token)) return;
     setLoading(false);
     writer.finish(response.translation);
     applyTranslationResult(text, response);
   }).catch(function (error) {
+    settled();
     if (!panelGeneration.isCurrent(token)) return;
     setLoading(false);
     writer.cancel();
@@ -373,6 +404,8 @@ function doCopy() {
 function doClear() {
   // 作废在途请求：迟到的增量/完成不得写回已清空的界面
   panelGeneration.invalidate();
+  // 并通知后台真正中止 fetch（已放弃的请求不该继续消耗配额）
+  cancelStreamRequest();
   _stream.active = false;
   dom.resultArea.classList.remove('sp-result-streaming');
   dom.resultText.removeAttribute('aria-busy');

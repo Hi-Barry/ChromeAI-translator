@@ -152,9 +152,14 @@ function loadSidePanel() {
   return { sandbox, port, chrome, doc };
 }
 
-/** 启动一次翻译，返回长连接上的请求消息 */
-function start(sandbox, port, text) {
+/**
+ * 启动一次翻译，返回长连接上的请求消息。
+ * 客户端建连是异步的（ensurePort() 用 promise 承载建连/重连退避），请求消息在
+ * 微任务里才 postMessage，所以这里等一个宏任务再取。
+ */
+async function start(sandbox, port, text) {
   sandbox.runTranslation(text || 'hello world');
+  await sleep(0);
   const req = port.posted[port.posted.length - 1];
   assert.ok(req && req.type === 'translate', '必须通过长连接发起翻译请求');
   return req;
@@ -182,7 +187,7 @@ test('流式：首个增量才揭示结果区，完成时解除忙碌后整段�
   const area = sandbox.dom.resultArea;
   const textEl = sandbox.dom.resultText;
 
-  const req = start(sandbox, port, 'hello');
+  const req = await start(sandbox, port, 'hello');
   // 还没有增量：不得出现空结果卡
   assert.strictEqual(area.hidden, true, '首个增量到达前不得揭示空结果区');
   assert.strictEqual(area.classList.contains('sp-result-streaming'), false);
@@ -229,7 +234,7 @@ test('非流式完成（本地/降级）：无增量时不揭示空卡，完成�
   const area = sandbox.dom.resultArea;
   const textEl = sandbox.dom.resultText;
 
-  const req = start(sandbox, port, 'hello');
+  const req = await start(sandbox, port, 'hello');
   port.emit({ type: 'done', requestId: req.requestId, translation: '你好', mode: 'local' });
   await sleep(20);
 
@@ -244,7 +249,7 @@ test('流式：贴底自动跟随；上滚后不被拉回；滚回底部附近�
   const { sandbox, port } = loadSidePanel();
   const textEl = sandbox.dom.resultText;
 
-  const req = start(sandbox, port, 'hello');
+  const req = await start(sandbox, port, 'hello');
   textEl.clientHeight = 100;
   textEl.scrollHeight = 100;
   port.emit({ type: 'delta', requestId: req.requestId, delta: '一' });
@@ -276,7 +281,7 @@ test('流式错误：保留已显示的局部译文，错误写进既有错误�
   const area = sandbox.dom.resultArea;
   const textEl = sandbox.dom.resultText;
 
-  const req = start(sandbox, port, 'hello');
+  const req = await start(sandbox, port, 'hello');
   port.emit({ type: 'delta', requestId: req.requestId, delta: '半' });
   await sleep(80);
   port.emit({ type: 'error', requestId: req.requestId, error: '网络中断，请重试' });
@@ -293,7 +298,7 @@ test('流式错误：保留已显示的局部译文，错误写进既有错误�
 
 test('首个增量之前失败：保持既有行为（隐藏结果区）', async () => {
   const { sandbox, port } = loadSidePanel();
-  const req = start(sandbox, port, 'hello');
+  const req = await start(sandbox, port, 'hello');
   port.emit({ type: 'error', requestId: req.requestId, error: '翻译失败' });
   await sleep(20);
   assert.strictEqual(sandbox.dom.error.hidden, false);
@@ -319,12 +324,16 @@ test('长连接不可用：降级到一次性消息通道，结果照常落地',
 
 test('清除会作废在途流式请求：迟到的增量不得写回已清空的结果区', async () => {
   const { sandbox, port } = loadSidePanel();
-  const req = start(sandbox, port, 'hello');
+  const req = await start(sandbox, port, 'hello');
   port.emit({ type: 'delta', requestId: req.requestId, delta: '你' });
   await sleep(80);
   assert.strictEqual(sandbox.dom.resultText.textContent, '你');
 
   sandbox.doClear();
+  // 不只是本地丢弃：必须用 #75 的 cancel 协议通知后台真正停掉在途 fetch
+  const cancelMsg = port.posted.filter((m) => m.type === 'cancel').pop();
+  assert.ok(cancelMsg, '清除必须通过长连接通知后台中止在途请求');
+  assert.strictEqual(cancelMsg.requestId, req.requestId, '取消消息必须指向在途请求');
   port.emit({ type: 'delta', requestId: req.requestId, delta: '好' });
   await sleep(80);
   port.emit({ type: 'done', requestId: req.requestId, translation: '你好', mode: 'remote' });
