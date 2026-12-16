@@ -8,6 +8,8 @@
  *     思考参数按 detectProvider 分厂商：enable_thinking（DashScope/SiliconFlow 等）、
  *     thinking.type（DeepSeek/火山）、reasoning_effort（GLM-5.3+/Kimi/MiniMax/Step/OpenCode）、
  *     reasoning.effort（OpenRouter）、/no_think 指令（腾讯混元）
+ *     needsStreaming 恒为 true：远程文本请求一律以 stream:true 发出。思考模型的
+ *     reasoning_content 由解析层忽略，只有正文增量进入渲染；关闭思考时首 token 也更早。
  *   - buildImageRequest(config, imageBase64) → { url, headers, body }
  *     config 为图片翻译配置（imageApiKey/imageApiBaseUrl/imageModel/imageCustomModel/imageSystemPrompt/targetLanguage）
  *
@@ -69,22 +71,19 @@ var RemoteAssembly = (function () {
     // 检测供应商和模型能力
     var provider = detectProvider(apiBaseUrl);
     var isThinkingModel = modelSupportsThinking(actualModel);
-    // 思考模型且未关闭思考模式时，模型会输出大量 reasoning_content，容易超时，需用流式请求
-    var needsStreaming = isThinkingModel && !disableThinking;
+    // 远程文本请求一律流式：思考模型的 reasoning_content 由解析层丢弃（只取正文增量），
+    // 关闭思考时首 token 也更早到达。非思考模型不再退回一次性响应，避免两条读取路径分叉。
+    var needsStreaming = true;
 
     // 构建请求体（最简格式，兼容各种供应商）
     var requestBody = {
       model: actualModel,
+      stream: true,
       messages: [
         { role: 'system', content: finalSystemPrompt },
         { role: 'user', content: text }
       ]
     };
-
-    // 读取方式与请求参数必须一致：执行层按流式读取时，请求体必须真的要求流式
-    if (needsStreaming) {
-      requestBody.stream = true;
-    }
 
     // 根据供应商和模型能力添加思考模式参数
     // 各家「关闭思考」字段完全不同，写错字段 = 白等 30s 才报超时：

@@ -87,6 +87,14 @@ if (window.translatorContentScriptLoaded) {
   // 请求代际：判定异步结果是否仍属于当前请求（选中 A→选中 B 时丢弃 A 的迟到结果）
   var popupGeneration = RequestGeneration.create();
 
+  // 流式翻译长连接：与后台一对一，按请求标识接收「增量 / 完成 / 错误」。
+  // 建连失败或连接断开时，requestTranslationStream 会降级到原有一次性消息通道。
+  var streamClient = StreamChannel.createClient({
+    connect: function () {
+      return chrome.runtime.connect({ name: StreamChannel.PORT_NAME });
+    }
+  });
+
   // ==================== 弹窗尺寸管理 ====================
   // 弹窗宽度 & 字体大小统一使用 chrome.storage.sync 持久化
   const MIN_POPUP_WIDTH = 200;
@@ -510,13 +518,15 @@ if (window.translatorContentScriptLoaded) {
     // 同上：先建弹窗再记原文（create 开头的关闭逻辑会抹掉此前写入的值）
     selectedText = text;
     const token = popupGeneration.begin();
-    translateWithCache(text)
+    const writer = createPopupDeltaWriter(token);
+    translateWithCache(text, writer.onDelta)
       .then(({ translation }) => {
         if (!popupGeneration.isCurrent(token)) return;
-        updateTranslationResult(translation);
+        writer.finish(translation);
       })
       .catch(error => {
         if (!popupGeneration.isCurrent(token)) return;
+        writer.cancel();
         showTranslationError(error);
       });
   }
@@ -525,10 +535,10 @@ if (window.translatorContentScriptLoaded) {
    * 缓存感知的翻译：LRU → 扩展存储持久层 → 网络请求（并回填）
    * 持久层命中让「刷新后」「跨站」都能复用同一份缓存；查询顺序只在这里维护。
    */
-  async function translateWithCache(text) {
+  async function translateWithCache(text, onDelta) {
     let mode = currentEffectiveMode();
     const translation = await popupCache.withCache(text, async function () {
-      const response = await requestTranslation(text);
+      const response = await requestTranslationStream(text, onDelta);
       if (response.mode) mode = response.mode;
       return response.translation;
     });
@@ -566,14 +576,16 @@ if (window.translatorContentScriptLoaded) {
       }
     }, 8000);
 
-    requestTranslation(selectedText)
+    const writer = createPopupDeltaWriter(token);
+    requestTranslationStream(selectedText, writer.onDelta)
       .then((response) => {
         if (!popupGeneration.isCurrent(token)) return;
         popupCache.setCache(selectedText, response.translation);
-        updateTranslationResult(response.translation);
+        writer.finish(response.translation);
       })
       .catch(error => {
         if (!popupGeneration.isCurrent(token)) return;
+        writer.cancel();
         showTranslationError(error);
       });
   }
@@ -603,13 +615,15 @@ if (window.translatorContentScriptLoaded) {
       } else {
         createTranslatorPopup(text);
         const fallbackToken = popupGeneration.begin();
-        translateWithCache(text)
+        const fallbackWriter = createPopupDeltaWriter(fallbackToken);
+        translateWithCache(text, fallbackWriter.onDelta)
           .then(({ translation }) => {
             if (!popupGeneration.isCurrent(fallbackToken)) return;
-            updateTranslationResult(translation);
+            fallbackWriter.finish(translation);
           })
           .catch(error => {
             if (!popupGeneration.isCurrent(fallbackToken)) return;
+            fallbackWriter.cancel();
             showTranslationError(error);
           });
       }
@@ -654,13 +668,15 @@ if (window.translatorContentScriptLoaded) {
     }
 
     // 发起新翻译（含持久层命中；令牌已在本函数开头取得）
-    translateWithCache(text)
+    const writer = createPopupDeltaWriter(token);
+    translateWithCache(text, writer.onDelta)
       .then(({ translation }) => {
         if (!popupGeneration.isCurrent(token)) return;
-        updateTranslationResult(translation);
+        writer.finish(translation);
       })
       .catch(error => {
         if (!popupGeneration.isCurrent(token)) return;
+        writer.cancel();
         showTranslationError(error);
       });
   }
@@ -1071,6 +1087,18 @@ if (window.translatorContentScriptLoaded) {
   }
 
   // ==================== 翻译请求 ====================
+  /**
+   * 记下真实生效的翻译模式，使后续缓存键实时反映实际引擎
+   * （本地失败降级到远程时不能继续按旧模式记账）
+   */
+  function applyResponseMode(mode) {
+    if (!mode) return;
+    userConfig.translationMode = mode === TRANSLATION_MODE.LOCAL
+      ? TRANSLATION_MODE.LOCAL
+      : TRANSLATION_MODE.REMOTE;
+  }
+
+  /** 一次性消息通道：保留给非流式调用方与长连接不可用时的降级路径 */
   async function requestTranslation(text) {
     const response = await chrome.runtime.sendMessage({
       action: 'translate',
@@ -1084,13 +1112,7 @@ if (window.translatorContentScriptLoaded) {
     }
 
     // 更新本地 userConfig 的 mode/apiKey，使后续缓存键实时反映真实生效模式
-    if (response.mode) {
-      if (response.mode === TRANSLATION_MODE.LOCAL) {
-        userConfig.translationMode = TRANSLATION_MODE.LOCAL;
-      } else {
-        userConfig.translationMode = TRANSLATION_MODE.REMOTE;
-      }
-    }
+    applyResponseMode(response.mode);
 
     return {
       translation: response.translation,
@@ -1098,17 +1120,75 @@ if (window.translatorContentScriptLoaded) {
     };
   }
 
-  function updateTranslationResult(translation) {
+  /**
+   * 流式翻译（长连接）：增量通过 onDelta 逐片回调，完成时 resolve 完整译文。
+   * 只有传输层失败（建连失败/连接断开）才降级到一次性通道；
+   * 后台返回的翻译错误原样抛出，避免失败后偷偷重发一次请求。
+   */
+  async function requestTranslationStream(text, onDelta) {
+    try {
+      const response = await streamClient.translate(text, { onDelta: onDelta });
+      applyResponseMode(response.mode);
+      if (!response.translation) {
+        throw new Error('翻译结果为空');
+      }
+      return {
+        translation: response.translation,
+        mode: response.mode || currentEffectiveMode()
+      };
+    } catch (error) {
+      if (!error || error.transport !== true) throw error;
+      debugLog('[AI Translator] Stream channel unavailable, fallback to one-shot:', error.message);
+      return requestTranslation(text);
+    }
+  }
+
+  /**
+   * 建立一次弹窗翻译的增量写入器：
+   *  - 增量按 50ms 节流合并写入（分片密集到达时不会每片重排一次 DOM）
+   *  - finish 整段写一次并清掉加载态（完成态同时承担最终渲染）
+   *  - 每个增量/完成都核对代际令牌：迟到的分片不得写进新弹窗
+   */
+  function createPopupDeltaWriter(token) {
+    const buffer = DeltaBuffer.create({
+      interval: 50,
+      onRender: function (text) {
+        if (!popupGeneration.isCurrent(token)) return;
+        const popup = document.getElementById('ai-translator-popup');
+        const el = popup && popup.querySelector('.translated-text');
+        if (el) el.innerHTML = safeFormatText(text);
+      }
+    });
+    return {
+      onDelta: function (delta) { buffer.push(delta); },
+      finish: function (finalText) {
+        if (!popupGeneration.isCurrent(token)) {
+          buffer.cancel();
+          return;
+        }
+        buffer.finish(finalText);
+        clearPopupLoadingState();
+      },
+      cancel: function () { buffer.cancel(); }
+    };
+  }
+
+  /** 清理弹窗加载态（看门狗/8s 提示/上一轮错误标记），不重写译文区 */
+  function clearPopupLoadingState() {
     clearLoadingWatchdog();
-    // 清除加载超时定时器
     if (loadingTimer !== null) {
       clearTimeout(loadingTimer);
       loadingTimer = null;
     }
     const popup = document.getElementById('ai-translator-popup');
+    if (popup) popup.classList.remove('has-error');
+  }
+
+  function updateTranslationResult(translation) {
+    clearPopupLoadingState();
+    const popup = document.getElementById('ai-translator-popup');
     if (!popup) return;
 
-    popup.classList.remove('has-error');
     const translatedTextEl = popup.querySelector('.translated-text');
     if (translatedTextEl) {
       translatedTextEl.innerHTML = safeFormatText(translation);
@@ -1116,12 +1196,7 @@ if (window.translatorContentScriptLoaded) {
   }
 
   function showTranslationError(error) {
-    clearLoadingWatchdog();
-    // 清除加载超时定时器
-    if (loadingTimer !== null) {
-      clearTimeout(loadingTimer);
-      loadingTimer = null;
-    }
+    clearPopupLoadingState();
     const popup = document.getElementById('ai-translator-popup');
     if (!popup) return;
 
@@ -1210,13 +1285,14 @@ if (window.translatorContentScriptLoaded) {
 
       createTranslatorPopup(text, { focus: true });
       const token = popupGeneration.begin();
-      translateWithCache(text)
+      const writer = createPopupDeltaWriter(token);
+      translateWithCache(text, writer.onDelta)
         .then(({ translation, mode }) => {
           if (!popupGeneration.isCurrent(token)) {
             sendResponse({ success: false, stale: true });
             return;
           }
-          updateTranslationResult(translation);
+          writer.finish(translation);
           sendResponse({ success: true, translation, mode });
         })
         .catch(error => {
@@ -1224,6 +1300,7 @@ if (window.translatorContentScriptLoaded) {
             sendResponse({ success: false, stale: true });
             return;
           }
+          writer.cancel();
           showTranslationError(error);
           sendResponse({ success: false, error: error.message });
         });

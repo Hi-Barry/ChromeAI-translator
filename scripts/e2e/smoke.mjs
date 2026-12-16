@@ -28,6 +28,18 @@ const HEADED = process.argv.includes('--headed');
 const SHARED_TEXT = 'The quick brown fox jumps over the lazy dog for the smoke test.';
 const EXPECTED = '[译]' + SHARED_TEXT;
 
+// 流式用例：mock 只在「请求真的带 stream:true」且文本带标记时回 SSE，
+// 其余请求继续回普通 JSON——顺带覆盖「网关无视流式参数」的降级路径。
+const STREAM_TEXT = '[stream] The quick brown fox jumps over the lazy dog for the streaming smoke test.';
+const STREAM_EXPECTED = '[译]' + STREAM_TEXT;
+const BURST_TEXT = '[burst] Dense streaming chunks should be merged before hitting the DOM.';
+const BURST_EXPECTED = '[译]' + BURST_TEXT;
+// 推理原文：解析层必须丢弃，绝不能进结果区
+const STREAM_REASONING = 'THINKING-DRAFT-MUST-NOT-RENDER';
+// 分片间隔可由环境变量拉长，避免「首增量先于完成」的断言被调度抖动影响
+const STREAM_CHUNK_DELAY_MS = Number(process.env.E2E_STREAM_DELAY_MS || 120);
+const STREAM_TAIL_DELAY_MS = Number(process.env.E2E_STREAM_TAIL_MS || 500);
+
 const results = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -89,6 +101,40 @@ function makeMinimalPdf() {
   return Buffer.from(out, 'latin1');
 }
 
+function sseData(payload) {
+  return 'data: ' + JSON.stringify(payload) + '\n\n';
+}
+
+/** 把完整译文切成 n 片（按码点切，避免切断代理对） */
+function splitForStream(text, n) {
+  const chars = Array.from(text);
+  const size = Math.max(1, Math.ceil(chars.length / n));
+  const pieces = [];
+  for (let i = 0; i < chars.length; i += size) pieces.push(chars.slice(i, i + size).join(''));
+  return pieces;
+}
+
+/**
+ * 按分片、带延迟地写 SSE：
+ *  - 先发一条 reasoning_content 增量，证明推理原文被忽略
+ *  - stream 场景：分片间隔 > 50ms 节流窗口，且 [DONE] 前再压一段长延迟，
+ *    让「第一个增量进入 DOM」与「完成」之间有可观测的时间差
+ *  - burst 场景：分片密集到达，用于断言 DOM 更新次数被节流合并
+ */
+async function writeSseStream(res, full, burst) {
+  res.write(sseData({ choices: [{ delta: { reasoning_content: STREAM_REASONING } }] }));
+  const pieces = splitForStream(full, burst ? 8 : 5);
+  for (const piece of pieces) {
+    await sleep(burst ? 5 : STREAM_CHUNK_DELAY_MS);
+    if (res.destroyed || res.writableEnded) return;
+    res.write(sseData({ choices: [{ delta: { content: piece } }] }));
+  }
+  if (!burst) await sleep(STREAM_TAIL_DELAY_MS);
+  if (res.destroyed || res.writableEnded) return;
+  res.write('data: [DONE]\n\n');
+  res.end();
+}
+
 function startFixture() {
   // 除正文段落外，再放一组「控件附属文本」：复制按钮的 hover 提示 / sr-only 标签 /
   // role=tooltip / aria-hidden。这些不该被整页翻译当成正文（真实案例：文档站的
@@ -143,6 +189,17 @@ function startFixture() {
           /* 忽略非 JSON 请求体 */
         }
         const userText = parsed?.messages?.find((m) => m.role === 'user')?.content ?? '';
+        const burst = userText.includes('[burst]');
+        if (parsed?.stream === true && (burst || userText.includes('[stream]'))) {
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache',
+          });
+          writeSseStream(res, '[译]' + userText, burst).catch(() => {
+            /* 客户端提前断开：忽略 */
+          });
+          return;
+        }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '[译]' + userText } }] }));
       });
@@ -362,6 +419,103 @@ async function main() {
     check('选区翻译返回 mock 译文', translated === EXPECTED, String(translated));
     const popupText = await evalInWorld(`(document.getElementById('ai-translator-popup') || {}).innerText || ''`);
     check('弹窗渲染出译文', String(popupText).includes(EXPECTED), String(popupText).slice(0, 120));
+
+    // 4.0) 流式最小闭环：真实 SSE 分片 + 延迟 → 长连接增量 → 弹窗 DOM
+    // 时刻用页面内 performance.now() 记录，避免 Node 侧轮询间隔掩盖先后关系。
+    // 断言的是顺序：首个（不完整的）增量进入 DOM 的时刻早于完成。
+    const installStreamProbe = () => evalInWorld(`(function(){
+      if (window.__streamProbeObserver) window.__streamProbeObserver.disconnect();
+      window.__streamProbe = { expected: '', first: 0, firstText: '', firstLen: 0, complete: 0,
+        updates: 0, finalText: '', seen: [] };
+      var probe = window.__streamProbe;
+      var mo = new MutationObserver(function(){
+        var el = document.querySelector('#ai-translator-popup .translated-text');
+        if (!el) return;
+        var t = el.textContent || '';
+        if (!t || t.indexOf('正在翻译') >= 0 || t.indexOf('⏳') >= 0) return;
+        probe.updates++;
+        probe.seen.push(t.length);
+        if (!probe.first) { probe.first = performance.now(); probe.firstText = t; probe.firstLen = t.length; }
+        if (probe.expected && t === probe.expected && !probe.complete) {
+          probe.complete = performance.now();
+          probe.finalText = t;
+        }
+      });
+      mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+      window.__streamProbeObserver = mo;
+      return 'ok';
+    })()`);
+    const startStreamTranslation = (text, expected) => evalInWorld(`(function(){
+      if (typeof translateTextDirectly !== 'function') return 'MISSING translateTextDirectly';
+      window.__streamProbe.expected = ${JSON.stringify(expected)};
+      translateTextDirectly(${JSON.stringify(text)});
+      return 'started';
+    })()`);
+    const readStreamProbe = async () => {
+      const raw = await evalInWorld('JSON.stringify(window.__streamProbe || null)');
+      if (typeof raw !== 'string' || raw[0] !== '{') return null;
+      return JSON.parse(raw);
+    };
+    const waitStreamComplete = async (maxMs) => {
+      const startedAt = Date.now();
+      let probe = null;
+      while (Date.now() - startedAt < maxMs) {
+        await sleep(50);
+        probe = await readStreamProbe();
+        if (probe && probe.complete) return probe;
+      }
+      return probe;
+    };
+
+    await installStreamProbe();
+    const streamStarted = await startStreamTranslation(STREAM_TEXT, STREAM_EXPECTED);
+    check('流式用例已启动（translateTextDirectly 可达）', streamStarted === 'started', String(streamStarted));
+    const streamProbe = await waitStreamComplete(8000);
+    check('流式：首个增量进入弹窗 DOM 的时刻早于完成（首段不完整却已可见）',
+      !!streamProbe && streamProbe.first > 0 && streamProbe.complete > 0 &&
+        streamProbe.first < streamProbe.complete &&
+        streamProbe.firstLen > 0 && streamProbe.firstLen < STREAM_EXPECTED.length,
+      JSON.stringify(streamProbe && {
+        firstMs: Math.round(streamProbe.first),
+        completeMs: Math.round(streamProbe.complete),
+        firstLen: streamProbe.firstLen,
+        expectedLen: STREAM_EXPECTED.length
+      }));
+    if (streamProbe && streamProbe.first > 0) {
+      console.log(`  · 流式时序：首增量 ${Math.round(streamProbe.first)}ms / 完成 ${Math.round(streamProbe.complete)}ms` +
+        `（首段可见时 ${streamProbe.firstLen}/${STREAM_EXPECTED.length} 字符）`);
+    }
+    check('流式：完成文本与网关返回的完整译文逐字一致',
+      !!streamProbe && streamProbe.finalText === STREAM_EXPECTED,
+      String(streamProbe && streamProbe.finalText).slice(0, 160));
+    const streamPopupText = await evalInWorld(`(document.getElementById('ai-translator-popup') || {}).innerText || ''`);
+    check('流式：结果区始终不含模型推理原文',
+      !!streamProbe && !String(streamProbe.firstText).includes(STREAM_REASONING) &&
+        !String(streamProbe.finalText).includes(STREAM_REASONING) &&
+        !String(streamPopupText).includes(STREAM_REASONING),
+      String(streamPopupText).slice(0, 160));
+
+    // 4.0.1) 节流：分片密集到达时结果区不是每片重排一次（8 片 → DOM 更新次数上限 4）
+    await installStreamProbe();
+    const burstStarted = await startStreamTranslation(BURST_TEXT, BURST_EXPECTED);
+    check('节流用例已启动', burstStarted === 'started', String(burstStarted));
+    const burstProbe = await waitStreamComplete(8000);
+    check('流式：密集分片按 50ms 合并写入（DOM 更新次数远小于分片数 8）',
+      !!burstProbe && burstProbe.complete > 0 && burstProbe.updates > 0 && burstProbe.updates <= 4,
+      JSON.stringify(burstProbe && { updates: burstProbe.updates, seenLens: burstProbe.seen }));
+    check('流式（密集分片）：最终文本逐字一致',
+      !!burstProbe && burstProbe.finalText === BURST_EXPECTED,
+      String(burstProbe && burstProbe.finalText).slice(0, 160));
+
+    // 4.0.2) 未改造的一次性消息通道（侧边栏/整页/PDF 都走它）：网关真流式时仍拿完整整串
+    const oneShotText = '[stream] One-shot callers still receive the complete translation.';
+    const oneShotExpected = '[译]' + oneShotText;
+    const oneShot = await evalInWorld(
+      `chrome.runtime.sendMessage({ action: 'translate', text: ${JSON.stringify(oneShotText)} })`
+    );
+    check('一次性通道：网关真流式时仍返回完整整串（旧契约不变）',
+      !!oneShot && oneShot.success === true && oneShot.translation === oneShotExpected,
+      String(oneShot && oneShot.translation).slice(0, 160));
 
     // 4.1) 整页翻译：正文要翻，控件附属文本不能翻
     const swTargetsPage = await cdp.send('Target.getTargets');

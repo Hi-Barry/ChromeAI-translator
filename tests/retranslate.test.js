@@ -40,7 +40,7 @@ test('重新翻译必须绕过缓存并把新译文覆盖写回', () => {
   const body = functionBody(src, 'function retranslateCurrent', '// ==================== 弹窗固定');
   // 走 withCache 意味着缓存命中时原样返回旧译文
   assert.ok(!body.includes('translateWithCache'), '重试路径不得经过 translateWithCache（缓存命中只会返回旧译文）');
-  assert.ok(body.includes('requestTranslation(selectedText)'), '必须直接重新请求');
+  assert.ok(body.includes('requestTranslationStream(selectedText'), '必须直接重新请求（流式通道，失败才降级一次性通道）');
   assert.ok(body.includes('popupCache.setCache(selectedText'), '新译文必须覆盖写回缓存');
   // 代际推进：上一轮请求/迟到结果不能改写本轮
   assert.ok(body.includes('popupGeneration.begin()'), '重试必须推进请求代际');

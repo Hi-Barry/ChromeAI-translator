@@ -12,7 +12,8 @@ importScripts(
   chrome.runtime.getURL('remote-assembly.js'),
   chrome.runtime.getURL('sse-parser.js'),
   chrome.runtime.getURL('http-request.js'),
-  chrome.runtime.getURL('message-utils.js')
+  chrome.runtime.getURL('message-utils.js'),
+  chrome.runtime.getURL('stream-channel.js')
 );
 
 /**
@@ -33,7 +34,7 @@ function isValidUrl(urlString) {
  * 请求执行/重试/超时/SSE 流式读取/错误归一全部由 HTTP 深模块（request）负责，
  * 本函数只做参数校验、请求组装与响应提取。
  */
-async function translateWithAPI(text, config) {
+async function translateWithAPI(text, config, handlers) {
   if (!isValidUrl(config.apiBaseUrl)) {
     throw new Error('API Base URL 格式无效');
   }
@@ -48,14 +49,23 @@ async function translateWithAPI(text, config) {
     streaming: assembled.needsStreaming
   });
 
-  // 请求执行、重试、超时、SSE 流式读取、错误归一全部由 HTTP 深模块负责
-  const opts = assembled.needsStreaming
-    ? { stream: true, timeout: 120000, retries: 2 } // 思考模型：大段 reasoning_content 易超时
-    : { timeout: assembled.isThinkingModel ? 60000 : 30000, retries: 2 };
+  // 请求执行、重试、超时、SSE 流式读取、错误归一全部由 HTTP 深模块负责。
+  // 远程文本请求一律流式（assembled.needsStreaming 恒为 true）；思考模型 reasoning_content
+  // 会被解析层丢弃，大段推理流容易超时，故仍给长预算。
+  const onDelta = handlers && typeof handlers.onDelta === 'function' ? handlers.onDelta : null;
+  const opts = {
+    stream: assembled.needsStreaming,
+    timeout: assembled.isThinkingModel ? 120000 : 30000,
+    retries: 2,
+    onDelta: onDelta
+  };
 
   let translation;
+  let format;
   try {
-    const { content: data, format } = await request(assembled.url, assembled.headers, assembled.body, opts);
+    const streamResult = await request(assembled.url, assembled.headers, assembled.body, opts);
+    const data = streamResult.content;
+    format = streamResult.format;
 
     // 流式且确实是 SSE：深模块已累积好译文文本
     const isSseText = assembled.needsStreaming && format === 'sse';
@@ -68,10 +78,15 @@ async function translateWithAPI(text, config) {
         throw new Error('API响应格式无效');
       }
       translation = data.choices[0].message.content;
+      // 网关无视 stream:true 仍回普通 JSON：整段当作一个全量增量推给渲染方
+      // （降级不提示用户，他无从处理；完成消息随后仍会整段写一次）
+      if (onDelta && translation) {
+        onDelta(String(translation).trim());
+      }
     }
 
     if (!translation || String(translation).trim() === '') {
-      throw new Error(assembled.needsStreaming
+      throw new Error(format === 'sse'
         ? '流式响应为空：该模型或网关可能不支持 stream'
         : '翻译结果为空');
     }
@@ -327,6 +342,23 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 });
 
+// ==================== 流式翻译长连接 ====================
+// 内容脚本/侧边栏开一条长连接，按请求标识（requestId）推送「增量 / 完成 / 错误」。
+// 上面的一次性消息通道保留：非流式调用方与长连接不可用时的降级路径都走它。
+// 请求标识与请求生命周期绑定在 StreamChannel 服务端（在途表按连接隔离）。
+const streamServer = StreamChannel.createServer({
+  translate: function (text, handlers, port) {
+    const tabId = port && port.sender && port.sender.tab ? port.sender.tab.id : undefined;
+    return handleTranslation(text, tabId, handlers);
+  }
+});
+
+chrome.runtime.onConnect.addListener(function (port) {
+  if (!port || port.name !== StreamChannel.PORT_NAME) return;
+  debugLog('[AI Translator] Stream port connected');
+  streamServer.handlePort(port);
+});
+
 /**
  * 处理图片翻译请求
  * 调用多模态 LLM 进行 OCR + 翻译
@@ -353,7 +385,7 @@ async function handleImageTranslation(imageBase64) {
  * 根据实际生效的翻译模式路由到 Chrome 内置 AI 或远程 LLM
  * 返回 { translation, mode } 以便下游（如 content.js 缓存）区分模式
  */
-async function handleTranslation(text, tabId) {
+async function handleTranslation(text, tabId, handlers) {
   const config = await loadConfig();
   const effectiveMode = getEffectiveMode(config);
 
@@ -382,7 +414,7 @@ async function handleTranslation(text, tabId) {
       // 仍无可用页面
       if (config.apiKey && config.apiKey.trim() !== '') {
         debugLog('[AI Translator] 无可用页面注入，降级到远程 API');
-        const translation = await translateWithAPI(text, config);
+        const translation = await translateWithAPI(text, config, handlers);
         return { translation, mode: TRANSLATION_MODE.REMOTE };
       }
       // 扩展页面（PDF viewer / 设置页）无法注入 MAIN world，本地离线翻译在这里不可用。
@@ -418,12 +450,12 @@ async function handleTranslation(text, tabId) {
     // 全部候选都失败，有 Key 则降级
     if (config.apiKey && config.apiKey.trim() !== '') {
       debugLog('[AI Translator] 无可注入标签页，降级到远程 API');
-      const translation = await translateWithAPI(text, config);
+      const translation = await translateWithAPI(text, config, handlers);
       return { translation, mode: TRANSLATION_MODE.REMOTE };
     }
     throw lastError || new Error('\u6CA1\u6709\u53EF\u7528\u7684\u666E\u901A\u7F51\u9875\u6765\u6267\u884C\u79BB\u7EBFAI\u7FFB\u8BD1');
   }
-  const translation = await translateWithAPI(text, config);
+  const translation = await translateWithAPI(text, config, handlers);
   return { translation, mode: effectiveMode };
 }
 /**
