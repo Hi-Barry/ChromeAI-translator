@@ -30,6 +30,8 @@ If you want the offline AI mode, also enable:
 - FAB (floating action button) opens a 3-item menu: translate whole page / text region / image region (whole-page item is hidden inside the PDF viewer; drag to move, × to hide)
 - PDF files: opens in a built-in PDF viewer with translation support
 - Side panel (chrome sidePanel API): type or paste text to translate, view history
+- Streaming output (remote): translations grow word by word in the popup and side panel; thinking models show "Thinking · Ns" instead of dumping their reasoning. If a third-party proxy rejects `stream`, turn it off in Options → 流式输出
+- Pre-translation (remote only): short text (≤100 characters) is translated as soon as the selection icon appears, and up to 3 nearby blocks when region-picker mode starts — clicking later is instant
 
 ## Translation backends
 
@@ -39,6 +41,12 @@ If you want the offline AI mode, also enable:
 | Remote LLM | yes | required | OpenAI-compatible APIs |
 
 No key configured = falls back to offline mode automatically.
+
+### Privacy in remote mode
+
+Turning on pre-translation means the extension sends short text you have **not clicked yet** to the translation API: up to 100 characters under the selection icon, plus up to 3 nearby blocks when you enter region-picker mode. Prefetched results stay **in memory only** — they are written to the extension's on-disk cache only after you actually click (or otherwise translate) that text. You can turn pre-translation off in Options; the toggle shows the same note inline.
+
+Local (on-device) mode never prefetches: each call rebuilds the translator instance, so prefetching would only make cold starts slower.
 
 ## PDF viewer
 
@@ -58,6 +66,8 @@ Options page covers:
 - UI: font size, popup size, border color/width
 - Auto-intercept PDF toggle
 - Image translation (separate API config for OCR/multimodal models)
+- Streaming output toggle (default on; escape hatch for proxies that reject `stream`)
+- Pre-translation toggle (remote only, default on; privacy note shown inline)
 
 ## Project files
 
