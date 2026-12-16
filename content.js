@@ -40,7 +40,9 @@ if (window.translatorContentScriptLoaded) {
     apiKey: DEFAULT_CONFIG.apiKey,
     targetLanguage: DEFAULT_CONFIG.targetLanguage,
     // 流式输出开关（默认开）：关闭后退回一次性请求 + 一次性渲染的旧路径
-    streamOutput: DEFAULT_CONFIG.streamOutput
+    streamOutput: DEFAULT_CONFIG.streamOutput,
+    // 预翻译开关（默认开）：图标出现即预取（仅远程模式生效，见 PrefetchPolicy 门控）
+    prefetchTranslation: DEFAULT_CONFIG.prefetchTranslation
   };
 
   // ==================== 翻译缓存（缓存上下文模块） ====================
@@ -216,6 +218,32 @@ if (window.translatorContentScriptLoaded) {
     }
   });
 
+  // 弹窗自己的在途请求句柄：关闭弹窗时只中止它们。
+  // 不能用 streamClient.cancelAll()——同一条长连接上还跑着**预取**请求，
+  // 用户点了图标正好要接续那次预取时，cancelAll 会把它一起中止（客户端本地
+  // 立刻以 cancelled 结算 → 静默 → 弹窗永远停在「正在翻译...」）。
+  var popupStreamRequests = new Set();
+
+  function trackPopupStreamRequest(handle) {
+    if (!handle) return handle;
+    popupStreamRequests.add(handle);
+    var forget = function () { popupStreamRequests.delete(handle); };
+    handle.promise.then(forget, forget);
+    return handle;
+  }
+
+  function cancelPopupStreamRequests() {
+    var handles = Array.from(popupStreamRequests);
+    popupStreamRequests.clear();
+    handles.forEach(function (handle) {
+      try {
+        handle.cancel();
+      } catch (e) {
+        // 已结算：取消是幂等的
+      }
+    });
+  }
+
   // ==================== 弹窗尺寸管理 ====================
   // 弹窗宽度 & 字体大小统一使用 chrome.storage.sync 持久化
   const MIN_POPUP_WIDTH = 200;
@@ -241,7 +269,8 @@ if (window.translatorContentScriptLoaded) {
         translationMode: DEFAULT_CONFIG.translationMode,
         apiKey: DEFAULT_CONFIG.apiKey,
         targetLanguage: DEFAULT_CONFIG.targetLanguage,
-        streamOutput: DEFAULT_CONFIG.streamOutput
+        streamOutput: DEFAULT_CONFIG.streamOutput,
+        prefetchTranslation: DEFAULT_CONFIG.prefetchTranslation
       });
       // 弹窗位置存 storage.local（拖动持久化，无需跨设备同步）
       const local = await chrome.storage.local.get({ popupPos: null });
@@ -260,6 +289,7 @@ if (window.translatorContentScriptLoaded) {
       userConfig.translationMode = result.translationMode || DEFAULT_CONFIG.translationMode;
       userConfig.apiKey = result.apiKey || '';
       userConfig.streamOutput = result.streamOutput !== false;
+      userConfig.prefetchTranslation = result.prefetchTranslation !== false;
       applyPopupStyles();
     } catch (e) {
       console.error('[AI Translator] Failed to load UI config:', e);
@@ -336,6 +366,10 @@ if (window.translatorContentScriptLoaded) {
       // 流式输出开关：关闭后立刻生效（下一次请求走一次性返回路径）
       if (changes.streamOutput) {
         userConfig.streamOutput = changes.streamOutput.newValue !== false;
+      }
+      // 预翻译开关：关闭后立刻生效（下一次图标出现不再预取）
+      if (changes.prefetchTranslation) {
+        userConfig.prefetchTranslation = changes.prefetchTranslation.newValue !== false;
       }
       applyPopupStyles();
     }
@@ -565,6 +599,94 @@ if (window.translatorContentScriptLoaded) {
     return Math.abs(rect.left) < 1 && Math.abs(rect.top) < 1;
   }
 
+  // ==================== 预取（选区图标出现即预取） ====================
+  // 触发点只有「图标出现的那一刻」：用户在这 ~5 秒决策窗口里做决定，引擎先跑。
+  // 预算：预取并发 2 路（PrefetchPolicy.MAX_CONCURRENCY），用户真实请求永远优先。
+  // 共享限流器：区块/PDF 预取（page-translate.js）取到的是同一个实例，
+  // 保证「预取最多两路」是全页预算而不是每处各两路
+  var prefetchLimiter = PrefetchPolicy.getSharedLimiter();
+  var activePrefetch = null; // { text, cancel() }
+  // 本页已经预取过的短文本：重复选中不再预取（否则会二次「命中」预取产物，还没点就先落盘）
+  var prefetchedTexts = new Set();
+
+  function cancelActivePrefetch() {
+    if (!activePrefetch) return;
+    var handle = activePrefetch;
+    activePrefetch = null;
+    try {
+      handle.cancel();
+    } catch (e) {
+      // 请求已结算：取消是幂等的
+    }
+  }
+
+  /**
+   * 用户已经动手翻译这段文本：领取当前预取句柄（不取消在途请求），
+   * 排队中的预取提到队首——点击永远优先于预取。
+   * @returns {boolean} 是否领到了同一段文本的预取
+   */
+  function adoptActivePrefetch(text) {
+    if (!activePrefetch || activePrefetch.text !== text) return false;
+    prefetchLimiter.bump(text);
+    activePrefetch = null;
+    return true;
+  }
+
+  /**
+   * 图标出现即预取（用户不点也发）。三条门控由 PrefetchPolicy.decide 单点判定：
+   * 开关 / **实际生效**模式（远程无 Key 时实际跑本地，不能预取）/ 码点 ≤ 100。
+   *
+   * 失败完全静默：不弹提示、不写错误态、不打印用户文本（只有用户主动发起的请求失败才提示）。
+   * 产物走缓存上下文的 memoryOnly 通道：只进内存，用户点击命中后才提升为正式条目落盘。
+   */
+  function startSelectionPrefetch(text) {
+    cancelActivePrefetch();
+
+    var decision = PrefetchPolicy.decide({
+      enabled: userConfig.prefetchTranslation !== false,
+      mode: currentEffectiveMode(),
+      text: text
+    });
+    if (!decision.prefetch) {
+      // 只记原因，不记用户文本
+      debugLog('[AI Translator] Prefetch skipped: ' + decision.reason);
+      return;
+    }
+    if (prefetchedTexts.has(text)) return;
+    prefetchedTexts.add(text);
+
+    var state = { cancelled: false, request: null };
+    var promise = popupCache.withCache(text, function () {
+      // 预取受并发预算约束；排队期间被取消时不再发车（不白烧配额）
+      return prefetchLimiter.run(function () {
+        if (state.cancelled) {
+          var abortError = new Error('预取已取消');
+          abortError.cancelled = true;
+          throw abortError;
+        }
+        // 用长连接 request() 而不是 translate()：只有它给出 { requestId, cancel } 句柄
+        state.request = streamClient.request(text, {});
+        return state.request.promise.then(function (response) {
+          if (!response || !response.translation) throw new Error('翻译结果为空');
+          return response.translation;
+        });
+      }, { key: text });
+    }, { memoryOnly: true });
+
+    activePrefetch = {
+      text: text,
+      cancel: function () {
+        state.cancelled = true;
+        if (state.request) state.request.cancel();
+      }
+    };
+
+    // 预取失败完全静默：不提示、不写错误态（未处理拒绝也不得冒到控制台）
+    promise.catch(function () {
+      // 静默：只有用户主动发起的请求失败才提示
+    });
+  }
+
   function createSelectionIcon(text, x, y) {
     removeSelectionIcon();
     pendingTranslateText = text;
@@ -604,6 +726,9 @@ if (window.translatorContentScriptLoaded) {
     // 挂到 documentElement 避免 PDF.js stacking context 遮挡
     document.documentElement.appendChild(icon);
     selectionIcon = icon;
+
+    // 图标已经出现 → 用户可能随时点，先把这段短文本翻好（失败静默）
+    startSelectionPrefetch(text);
   }
 
   function removeSelectionIcon() {
@@ -615,11 +740,16 @@ if (window.translatorContentScriptLoaded) {
       selectionIcon.remove();
       selectionIcon = null;
     }
+    // 图标消失（超时 / 点击空白 / 弹窗关闭）或被新选中取代：真中止在途预取
+    cancelActivePrefetch();
     pendingTranslateText = '';
   }
 
   function triggerTranslationFromIcon() {
     const text = pendingTranslateText;
+    // 点击即消费本次预取：先把句柄交出去，removeSelectionIcon 就不会把它取消；
+    // 还没翻完的那次请求由缓存同键在途去重接续，点击绝不会再发第二次请求
+    adoptActivePrefetch(text);
     removeSelectionIcon();
     translateTextDirectly(text);
   }
@@ -665,10 +795,14 @@ if (window.translatorContentScriptLoaded) {
    */
   async function translateWithCache(text, handlers) {
     let mode = currentEffectiveMode();
-    const translation = await popupCache.withCache(text, async function () {
-      const response = await requestTranslationStream(text, handlers);
-      if (response.mode) mode = response.mode;
-      return response.translation;
+    const translation = await popupCache.withCache(text, function () {
+      // 用户真实请求走限流器的优先通道：不占预取槽位，且排队中的预取给它让路
+      return prefetchLimiter.run(function () {
+        return requestTranslationStream(text, handlers, trackPopupStreamRequest).then(function (response) {
+          if (response.mode) mode = response.mode;
+          return response.translation;
+        });
+      }, { user: true });
     });
     return { translation, mode };
   }
@@ -697,7 +831,9 @@ if (window.translatorContentScriptLoaded) {
     startLongWaitTimer();
 
     const writer = createPopupDeltaWriter(token);
-    requestTranslationStream(selectedText, writer)
+    prefetchLimiter.run(function () {
+      return requestTranslationStream(selectedText, writer, trackPopupStreamRequest);
+    }, { user: true })
       .then((response) => {
         if (!popupGeneration.isCurrent(token)) return;
         popupCache.setCache(selectedText, response.translation);
@@ -809,9 +945,10 @@ if (window.translatorContentScriptLoaded) {
   function closeExistingPopup() {
     // 弹窗被关闭：作废在途请求，避免迟到结果重新渲染到下一个弹窗
     popupGeneration.invalidate();
-    // 中止点之一：弹窗被关闭 → 通知后台真正中止在途请求（不再白烧配额）。
-    // 客户端本地立即结算，迟到的增量/完成不会再写进 UI。
-    streamClient.cancelAll();
+    // 中止点之一：弹窗被关闭 → 通知后台真正中止**弹窗自己的**在途请求（不再白烧配额）。
+    // 只结算这些句柄：同一条长连接上的预取请求不受影响（用户重新选中同一段文本时
+    // 还能接续它），迟到的增量/完成也因代际失效不会写进 UI。
+    cancelPopupStreamRequests();
     popupPhase = POPUP_PHASE.IDLE;
     const existing = document.getElementById('ai-translator-popup');
     if (existing) {
@@ -1259,7 +1396,7 @@ if (window.translatorContentScriptLoaded) {
    *    已有半截还重发会在结果区出现重复文本（也白烧配额）；
    *  - 后台返回的翻译错误原样抛出（带 partial / cancelled），绝不偷偷重发。
    */
-  async function requestTranslationStream(text, handlers) {
+  async function requestTranslationStream(text, handlers, onRequest) {
     const onDelta = handlers && typeof handlers.onDelta === 'function' ? handlers.onDelta : null;
     const onThinking = handlers && typeof handlers.onThinking === 'function' ? handlers.onThinking : null;
 
@@ -1270,10 +1407,13 @@ if (window.translatorContentScriptLoaded) {
 
     let sawDelta = false;
     try {
-      const response = await streamClient.translate(text, {
+      const request = streamClient.request(text, {
         onDelta: onDelta ? function (delta) { sawDelta = true; onDelta(delta); } : null,
         onThinking: onThinking
       });
+      // 登记句柄：关闭弹窗/重新翻译时可以只中止弹窗自己的请求（见 cancelPopupStreamRequests）
+      if (typeof onRequest === 'function') onRequest(request);
+      const response = await request.promise;
       applyResponseMode(response.mode);
       if (!response.translation) {
         throw new Error('翻译结果为空');
@@ -1435,6 +1575,8 @@ if (window.translatorContentScriptLoaded) {
     const text = getSelectedText();
     if (text && text.length >= 2) {
       selectedText = text;
+      // 快捷键/右键菜单也是用户主动翻译：领取同一段文本的预取，别把它取消掉
+      adoptActivePrefetch(text);
 
       const cachedResult = popupCache.getCache(text);
       if (cachedResult) {

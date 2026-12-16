@@ -1,0 +1,222 @@
+/**
+ * 预取策略模块 — 预取门槛、门控与并发预算（纯逻辑）
+ *
+ * 规格 #72 / ticket #77：选区图标一出现就开始翻候选文本，用户点下去时结果已在手边。
+ * 本模块只做三件可纯逻辑判定的事，网络与缓存接线由调用方负责：
+ *
+ *   1. 门槛 shouldPrefetch(text[, options])：原文去首尾空白后按**码点**计数 ≤ 100。
+ *      用码点而不是 String.length 是因为代理对（emoji、部分生僻字）会被算成两个字符，
+ *      门槛会误伤；区块/PDF 路径的 `[[cN]]` 代码占位符按**代码实际长度**计入
+ *      （options.codeFragments），否则「一句话 + 一大段代码」会被误判成短文本。
+ *   2. 门控 decide({ enabled, mode, text, codeFragments })：开关 + **实际生效模式**
+ *      （不是用户偏好模式：远程无 Key 时后台实际跑本地）+ 门槛，三者同时成立才预取。
+ *      返回 { prefetch, reason }：reason 可进调试日志，且永远不含用户文本。
+ *   3. 限流 createLimiter(max)：预取并发上限（默认 2 路），用户真实请求永远优先——
+ *      用户请求不等预取槽位（run(fn, { user: true }) 立即开跑），且在其执行期间
+ *      排队中的预取不发车。run(fn, { key }) 的任务可用 bump(key) 提到队首（点击优先）。
+ *
+ * interface:
+ *   PrefetchPolicy.MAX_CHARS            = 100
+ *   PrefetchPolicy.MAX_CONCURRENCY      = 2
+ *   PrefetchPolicy.shouldPrefetch(text, options?) -> boolean
+ *       options.codeFragments: string[]  `[[cN]]` 按 codeFragments[N] 的实际长度计入；
+ *                                        缺该索引时按占位符自身长度计（不抛错）
+ *       options.maxChars: number         覆盖默认门槛（测试/#78 复用）
+ *   PrefetchPolicy.decide({ enabled, mode, text, codeFragments?, maxChars? })
+ *       -> { prefetch: boolean, reason: 'ok'|'disabled'|'mode'|'empty'|'too-long' }
+ *   PrefetchPolicy.createLimiter(max?) -> {
+ *       run(fn, options?) -> Promise   options.user = 用户真实请求（不排队、让预取让路）
+ *                                      options.key  = 队列键（bump 用）
+ *       bump(key) -> boolean           把该键的排队任务移到队首（已在队首/不存在时 false/true）
+ *       inflight() -> number           正在执行的**预取**数（恒 ≤ max）
+ *       pending() -> number            排队等待中的预取数
+ *   }
+ *   PrefetchPolicy.getSharedLimiter() -> limiter
+ *       全页共享的预取限流器（同一隔离世界内选区预取与区块/PDF 预取共用 2 路预算；
+ *       各自的预取不单独开预算，否则总预取并发会翻倍）
+ *
+ * 双模式加载：浏览器 top-level var 全局，node require（module.exports）。
+ * 无 top-level chrome/DOM 依赖，纯逻辑。
+ */
+
+var PrefetchPolicy = (function () {
+  // 原文去首尾空白后按码点计数的上限（spec #72 决策 14）
+  var MAX_CHARS = 100;
+  // 预取并发上限：预取最多占两路，用户真实请求优先（spec #72 决策 19）
+  var MAX_CONCURRENCY = 2;
+  // 与 code-fragments.js 同一占位符格式 `[[c0]]`（这里不依赖该模块，避免循环引用）
+  var PLACEHOLDER_RE = /\[\[c(\d+)\]\]/g;
+
+  /** 码点计数：代理对算一个（Array.from 按码点迭代） */
+  function countCodePoints(text) {
+    return Array.from(String(text)).length;
+  }
+
+  /**
+   * 长度测量：把 `[[cN]]` 展开成代码片段的实际长度后再数码点
+   * @param {string} text 已去首尾空白的原文
+   * @param {string[]} [fragments] 代码片段实际内容（占位符序号对应）
+   * @returns {number}
+   */
+  function measure(text, fragments) {
+    var list = Array.isArray(fragments) ? fragments : [];
+    var total = 0;
+    var lastIndex = 0;
+    var match;
+    PLACEHOLDER_RE.lastIndex = 0;
+    while ((match = PLACEHOLDER_RE.exec(text)) !== null) {
+      total += countCodePoints(text.slice(lastIndex, match.index));
+      var fragment = list[Number(match[1])];
+      // 缺片段（调用方忘了传/索引越界）按占位符字面长度计：宁可多算，也不静默少算
+      total += countCodePoints(fragment === undefined || fragment === null ? match[0] : String(fragment));
+      lastIndex = match.index + match[0].length;
+    }
+    total += countCodePoints(text.slice(lastIndex));
+    return total;
+  }
+
+  /**
+   * 长度门槛：去首尾空白后按码点 ≤ 100（占位符按代码实际长度计入）
+   * @param {string} text
+   * @param {{codeFragments?: string[], maxChars?: number}} [options]
+   * @returns {boolean}
+   */
+  function shouldPrefetch(text, options) {
+    if (typeof text !== 'string') return false;
+    var trimmed = text.trim();
+    if (!trimmed) return false;
+    var opts = options || {};
+    var max = typeof opts.maxChars === 'number' ? opts.maxChars : MAX_CHARS;
+    return measure(trimmed, opts.codeFragments) <= max;
+  }
+
+  /**
+   * 完整门控：开关 + 实际生效模式 + 长度门槛
+   * @param {{enabled: boolean, mode: string, text: string,
+   *          codeFragments?: string[], maxChars?: number}} options
+   * @returns {{prefetch: boolean, reason: string}}
+   */
+  function decide(options) {
+    var opts = options || {};
+    if (!opts.enabled) return { prefetch: false, reason: 'disabled' };
+    // 只认「实际生效模式」：远程无 Key 时后台实际跑本地，预取在本地是负收益
+    if (opts.mode !== 'remote') return { prefetch: false, reason: 'mode' };
+    if (typeof opts.text !== 'string' || !opts.text.trim()) return { prefetch: false, reason: 'empty' };
+    if (!shouldPrefetch(opts.text, opts)) return { prefetch: false, reason: 'too-long' };
+    return { prefetch: true, reason: 'ok' };
+  }
+
+  /**
+   * 预取限流器：预取并发上限 + 用户请求优先
+   * @param {number} [max] 预取并发上限（非法值回落到 MAX_CONCURRENCY）
+   */
+  function createLimiter(max) {
+    var limit = typeof max === 'number' && max >= 1 ? Math.floor(max) : MAX_CONCURRENCY;
+    var active = 0;      // 正在执行的预取数
+    var users = 0;       // 正在执行的用户真实请求数（>0 时排队预取不发车）
+    var queue = [];      // { key, fn, resolve, reject }
+
+    function startPrefetch(entry) {
+      active++;
+      Promise.resolve()
+        .then(function () { return entry.fn(); })
+        .then(function (value) {
+          active--;
+          entry.resolve(value);
+          pump();
+        }, function (error) {
+          active--;
+          entry.reject(error);
+          pump();
+        });
+    }
+
+    /** 发车：用户请求在跑时预取一律让路（在途的预取不打断，只停发新的） */
+    function pump() {
+      if (users > 0) return;
+      while (active < limit && queue.length > 0) {
+        startPrefetch(queue.shift());
+      }
+    }
+
+    /**
+     * @param {Function} fn 任务（返回 Promise 或值）
+     * @param {{user?: boolean, key?: string}} [options]
+     *        user=true：用户真实请求，立即开跑（并让排队中的预取让路）
+     *        key：队列键，供 bump(key) 提优先级
+     * @returns {Promise}
+     */
+    function run(fn, options) {
+      var opts = options || {};
+      if (opts.user) {
+        users++;
+        return Promise.resolve()
+          .then(function () { return fn(); })
+          .then(function (value) {
+            users--;
+            pump();
+            return value;
+          }, function (error) {
+            users--;
+            pump();
+            throw error;
+          });
+      }
+      return new Promise(function (resolve, reject) {
+        queue.push({
+          key: opts.key === undefined || opts.key === null ? null : String(opts.key),
+          fn: fn,
+          resolve: resolve,
+          reject: reject
+        });
+        pump();
+      });
+    }
+
+    /** 把某个键的排队任务提到队首（点击命中排队中的预取时用）；已在队首返回 true */
+    function bump(key) {
+      if (key === undefined || key === null) return false;
+      var target = String(key);
+      for (var i = 0; i < queue.length; i++) {
+        if (queue[i].key !== target) continue;
+        if (i === 0) return true;
+        queue.unshift(queue.splice(i, 1)[0]);
+        return true;
+      }
+      return false;
+    }
+
+    return {
+      run: run,
+      bump: bump,
+      inflight: function () { return active; },
+      pending: function () { return queue.length; }
+    };
+  }
+
+  /**
+   * 全页共享的预取限流器（惰性单例）。
+   * 选区（content.js）与区块/PDF（page-translate.js）在同一隔离世界共享全局，
+   * 各自 createLimiter 会让「预取最多两路」变成四路；统一从这里取。
+   */
+  var sharedLimiter = null;
+
+  function getSharedLimiter() {
+    if (!sharedLimiter) sharedLimiter = createLimiter(MAX_CONCURRENCY);
+    return sharedLimiter;
+  }
+
+  return {
+    MAX_CHARS: MAX_CHARS,
+    MAX_CONCURRENCY: MAX_CONCURRENCY,
+    countCodePoints: countCodePoints,
+    shouldPrefetch: shouldPrefetch,
+    decide: decide,
+    createLimiter: createLimiter,
+    getSharedLimiter: getSharedLimiter
+  };
+})();
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { PrefetchPolicy: PrefetchPolicy };
+}
