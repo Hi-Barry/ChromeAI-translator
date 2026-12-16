@@ -39,6 +39,7 @@
         "message-utils.js",
         "stream-channel.js",
         "delta-buffer.js",
+        "prefetch-policy.js",
         "code-fragments.js",
         "toast.js",
         "content.js",

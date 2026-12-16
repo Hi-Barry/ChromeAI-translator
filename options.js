@@ -34,6 +34,8 @@ const dom = {
   showPageTranslateFab: document.getElementById('showPageTranslateFab'),
   autoInterceptPdf: document.getElementById('autoInterceptPdf'),
   streamOutput: document.getElementById('streamOutput'),
+  prefetchTranslation: document.getElementById('prefetchTranslation'),
+  prefetchLocalHint: document.getElementById('prefetchLocalHint'),
   themeCandy: document.getElementById('themeCandy'),
   themeGlass: document.getElementById('themeGlass'),
   clearFabCacheBtn: document.getElementById('clearFabCacheBtn'),
@@ -113,6 +115,19 @@ function updateModeHint() {
 
   dom.apiKeyRequired.hidden = isLocal;
   updateModeBadge();
+}
+
+/**
+ * 预翻译开关的可用性：本地模式下置灰，并显示「本地模式暂不支持预取」的原因。
+ *
+ * 原因（spec #72 决策 15）：本地翻译每次调用都会重建翻译器实例、首次还可能触发模型下载，
+ * 预取在冷启动场景是负收益。置灰时**保留**用户原来的勾选状态——切回远程不必再手动打开；
+ * 内容脚本那边同样按「实际生效模式」再门控一次，所以这里只负责界面表达。
+ */
+function updatePrefetchAvailability() {
+  const isLocal = dom.modeLocal.checked;
+  if (dom.prefetchTranslation) dom.prefetchTranslation.disabled = isLocal;
+  if (dom.prefetchLocalHint) dom.prefetchLocalHint.hidden = !isLocal;
 }
 
 // ==================== 5. Language Pack ====================
@@ -485,6 +500,9 @@ function renderConfig(rawConfig) {
   applyChecked(dom.showPageTranslateFab, config.showPageTranslateFab || false);
   applyChecked(dom.autoInterceptPdf, config.autoInterceptPdf !== undefined ? config.autoInterceptPdf : DEFAULT_CONFIG.autoInterceptPdf);
   applyChecked(dom.streamOutput, config.streamOutput !== undefined ? config.streamOutput : DEFAULT_CONFIG.streamOutput);
+  applyChecked(dom.prefetchTranslation,
+    config.prefetchTranslation !== undefined ? config.prefetchTranslation : DEFAULT_CONFIG.prefetchTranslation);
+  updatePrefetchAvailability();
 
   toggleCustomModelInput();
 }
@@ -540,6 +558,7 @@ async function saveSettings() {
     showPageTranslateFab: dom.showPageTranslateFab.checked,
     autoInterceptPdf: dom.autoInterceptPdf.checked,
     streamOutput: dom.streamOutput.checked,
+    prefetchTranslation: dom.prefetchTranslation.checked,
     historyLimit: safeParseInt(dom.historyLimit.value, DEFAULT_CONFIG.historyLimit),
   };
 
@@ -694,6 +713,7 @@ function bindEvents() {
   });
 
   dom.modeLocal.addEventListener('change', () => {
+    updatePrefetchAvailability();
     if (dom.modeLocal.checked) {
       updateModeHint();
       checkLanguagePackStatus();
@@ -701,6 +721,7 @@ function bindEvents() {
   });
 
   dom.modeRemote.addEventListener('change', () => {
+    updatePrefetchAvailability();
     if (dom.modeRemote.checked) updateModeHint();
   });
 

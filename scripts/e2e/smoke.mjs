@@ -53,6 +53,17 @@ const JSON_TEXT = 'A gateway that ignores the stream flag and returns plain JSON
 const CLOSE_TEXT = '[stream] Closing the popup must abort the in-flight request.';
 const SLOW_TEXT = '[slow] Sparse chunks keep the in-progress state beyond eight seconds.';
 
+// 预取用例（ticket #77）：图标出现即预取（用户还没点），点击命中预取结果 →
+// 立即出译文且**不再发请求**。长文本（>100 码点）不预取；标记 [prefail] 的
+// 文本让 mock 一律返回 400，用来证明预取失败完全静默、点击时才走正常报错。
+const PREFETCH_TEXT = '[prefetch] The quick brown fox jumps over the lazy dog six times.';
+const PREFETCH_EXPECTED = '[译]' + PREFETCH_TEXT;
+const PREFETCH_LONG_TEXT =
+  '[prefetch-long] ' + 'The quick brown fox jumps over the lazy dog again and again.'.repeat(2);
+const PREFETCH_FAIL_TEXT = '[prefail] A failing prefetch must stay completely silent for the user.';
+const PREFETCH_CANCEL_TEXT = '[slow] A newer selection must abort this prefetch request.';
+const PREFETCH_OFF_TEXT = '[prefetch-off] The switch must stop prefetch requests entirely.';
+
 /** 夹具观测：请求日志（含 stream 标记）与「客户端提前断开」计数 */
 const fixtureState = { requests: [], earlyCloses: 0 };
 
@@ -201,6 +212,13 @@ function startFixture() {
 </style></head>
 <body style="font:16px system-ui;max-width:720px;margin:40px auto">
 <p id="target">${SHARED_TEXT}</p>
+<!-- 预取用例（ticket #77）：短文本 → 图标出现即预取；长文本 → 不预取；
+     [prefail] → mock 返回 400，预取失败必须完全静默 -->
+<p id="prefetch-target">${PREFETCH_TEXT}</p>
+<p id="prefetch-long">${PREFETCH_LONG_TEXT}</p>
+<p id="prefetch-fail">${PREFETCH_FAIL_TEXT}</p>
+<p id="prefetch-cancel">${PREFETCH_CANCEL_TEXT}</p>
+<p id="prefetch-off">${PREFETCH_OFF_TEXT}</p>
 <div class="code-wrap">
   <pre><code>go build -o lattice ./cmd/server</code></pre>
   <div class="hover-tip shown" id="tip">Copy code to clipboard</div>
@@ -255,6 +273,12 @@ function startFixture() {
         // [abortmid] 只在首次请求时掐断：重试（同文本第二次请求）必须能成功
         const abortThisTime = isAbort && !fixtureState.requests.some((r) => r.text === userText);
         fixtureState.requests.push(record);
+        // [prefail]：预取失败静默用例的注入点。4xx 不重试 → 失败确定且很快。
+        if (userText.includes('[prefail]')) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'mock rejects this text' } }));
+          return;
+        }
         const wantsSse = parsed?.stream === true && (
           burst || isThink || isEmptySse || isAbort || isSlow || userText.includes('[stream]')
         );
@@ -437,6 +461,63 @@ async function main() {
       streamSwitchState.exists === true && streamSwitchState.checked === true &&
         String(streamSwitchState.label).includes('流式输出'),
       JSON.stringify(streamSwitchState));
+
+    // 2.1.2) 「预翻译」开关：默认开启 + 内联隐私说明；本地模式下置灰并解释原因
+    const prefetchSwitch = await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+        const el = document.getElementById('prefetchTranslation');
+        const row = el ? el.closest('.form-row') : null;
+        const hint = document.getElementById('prefetchLocalHint');
+        return JSON.stringify({
+          exists: !!el,
+          checked: !!(el && el.checked),
+          disabled: !!(el && el.disabled),
+          row: row ? row.textContent : '',
+          localHintHidden: !!(hint && hint.hidden),
+        });
+      })()`,
+      returnByValue: true,
+    }, optSession);
+    const prefetchSwitchState = JSON.parse(prefetchSwitch.result?.result?.value || '{}');
+    check('设置页「预翻译」开关存在且远程默认开启，内联说明会把未点击的短文本发给 API',
+      prefetchSwitchState.exists === true && prefetchSwitchState.checked === true &&
+        prefetchSwitchState.disabled === false &&
+        String(prefetchSwitchState.row).includes('未点击的短文本发送到翻译 API') &&
+        String(prefetchSwitchState.row).includes('只存在内存'),
+      JSON.stringify(prefetchSwitchState));
+    check('远程模式下不显示「本地模式暂不支持预取」说明',
+      prefetchSwitchState.localHintHidden === true, JSON.stringify(prefetchSwitchState));
+
+    // 切到本地模式再切回：复选框必须置灰并给出原因（只验证界面表达，不保存设置）
+    const localModeState = await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+        const el = document.getElementById('prefetchTranslation');
+        const hint = document.getElementById('prefetchLocalHint');
+        const local = document.getElementById('modeLocal');
+        local.checked = true;
+        local.dispatchEvent(new Event('change'));
+        const snapshot = {
+          disabled: !!(el && el.disabled),
+          hintVisible: !!(hint && !hint.hidden),
+          hintText: hint ? hint.textContent : '',
+        };
+        const remote = document.getElementById('modeRemote');
+        remote.checked = true;
+        remote.dispatchEvent(new Event('change'));
+        snapshot.restoredEnabled = !(el && el.disabled);
+        snapshot.restoredHintHidden = !!(hint && hint.hidden);
+        return JSON.stringify(snapshot);
+      })()`,
+      returnByValue: true,
+    }, optSession);
+    const localMode = JSON.parse(localModeState.result?.result?.value || '{}');
+    check('本地模式：预翻译开关置灰并说明「本地模式暂不支持预取」',
+      localMode.disabled === true && localMode.hintVisible === true &&
+        String(localMode.hintText).includes('本地模式暂不支持预取'),
+      JSON.stringify(localMode));
+    check('切回远程模式：预翻译开关恢复可交互、原因说明撤下',
+      localMode.restoredEnabled === true && localMode.restoredHintHidden === true,
+      JSON.stringify(localMode));
 
     // 2.2) 选中清单内模型应自动回填它的 API 地址（防「模型/地址错配」404）
     const autofill = await cdp.send('Runtime.evaluate', {
@@ -915,6 +996,255 @@ async function main() {
     check('弹窗关闭后结果区不再存在（迟到的增量不得写回 UI）',
       !!closedPopup && closedPopup.exists === false,
       JSON.stringify(closedPopup));
+
+    // ==================== 4.0.4) 预取：图标出现即预取，点击即秒出（ticket #77） ====================
+    // 唯一能证明「预取命中不再发第二次网络请求」的接缝：真实 Chrome + 夹具请求计数。
+    // 断言链：选中 → 图标出现 → 恰好 1 次预取请求（此时没有弹窗/错误条/提示）→
+    // 点击 → 同一次页面求值内出现完整译文（无 loading 阶段）→ 请求数仍然是 1。
+    const selectAndShowIcon = async (elementId) => evalInWorld(`(async function(){
+      var el = document.getElementById(${JSON.stringify(elementId)});
+      if (!el) return JSON.stringify({ ok: false, reason: 'NO_ELEMENT' });
+      var range = document.createRange();
+      range.selectNodeContents(el);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      var rect = el.getBoundingClientRect();
+      document.dispatchEvent(new MouseEvent('mouseup', {
+        bubbles: true, cancelable: true,
+        clientX: Math.round(rect.left + 8), clientY: Math.round(rect.bottom - 4)
+      }));
+      var startedAt = performance.now();
+      while (performance.now() - startedAt < 4000) {
+        await new Promise(function(r){ setTimeout(r, 25); });
+        if (document.querySelector('.ai-translator-selection-icon')) {
+          return JSON.stringify({ ok: true, iconMs: Math.round(performance.now() - startedAt) });
+        }
+      }
+      return JSON.stringify({ ok: false, reason: 'NO_ICON' });
+    })()`);
+
+    const pressEscape = () => evalInWorld(
+      `(function(){ document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return 'esc'; })()`
+    );
+
+    /** 点击选区图标并在**同一次页面求值**里读弹窗：证明没有 loading 阶段 */
+    const clickIconAndReadPopup = () => evalJson(`(function(){
+      var icon = document.querySelector('.ai-translator-selection-icon');
+      if (!icon) return JSON.stringify({ ok: false, reason: 'NO_ICON' });
+      var startedAt = performance.now();
+      icon.click();
+      var elapsed = performance.now() - startedAt;
+      var popup = document.getElementById('ai-translator-popup');
+      var textEl = popup ? popup.querySelector('.translated-text') : null;
+      var bar = popup ? popup.querySelector('.translator-errorbar') : null;
+      return JSON.stringify({
+        ok: true,
+        elapsed: Math.round(elapsed),
+        text: textEl ? (textEl.textContent || '') : '',
+        loadingDots: !!(popup && popup.querySelector('.translator-dots')),
+        loadingLabel: !!(popup && popup.querySelector('.translator-loading')),
+        barVisible: !!bar && !bar.hidden,
+        iconLeft: !!document.querySelector('.ai-translator-selection-icon')
+      });
+    })()`);
+
+    const waitRequestCount = async (text, target, maxMs) => {
+      const startedAt = Date.now();
+      let count = requestsFor(text).length;
+      while (Date.now() - startedAt < maxMs) {
+        count = requestsFor(text).length;
+        if (count >= target) return count;
+        await sleep(100);
+      }
+      return count;
+    };
+
+    // (9.1) 短文本：图标出现即预取，用户还没点就已经发出 1 次请求
+    const prefetchIcon = JSON.parse(await selectAndShowIcon('prefetch-target'));
+    check('预取：选中短文本后出现翻译图标', !!prefetchIcon && prefetchIcon.ok === true,
+      JSON.stringify(prefetchIcon));
+    const prefetchBeforeClick = await waitRequestCount(PREFETCH_TEXT, 1, 8000);
+    check('预取：用户还没点，图标出现即发出 1 次预取请求',
+      prefetchBeforeClick === 1, `requests=${prefetchBeforeClick}`);
+    const quietState = await evalJson(`(function(){
+      var popup = document.getElementById('ai-translator-popup');
+      var bar = popup ? popup.querySelector('.translator-errorbar') : null;
+      return JSON.stringify({
+        popup: !!popup,
+        barVisible: !!bar && !bar.hidden,
+        toast: !!document.getElementById('ai-translate-toast'),
+        icon: !!document.querySelector('.ai-translator-selection-icon')
+      });
+    })()`);
+    check('预取：预取期间不打开弹窗、不弹提示、无错误条（图标仍在）',
+      !!quietState && quietState.popup === false && quietState.toast === false &&
+        quietState.barVisible === false && quietState.icon === true,
+      JSON.stringify(quietState));
+
+    // (9.2) 点击即秒出：同一次页面求值里已经有完整译文，没有 loading 阶段
+    const prefetchClick = await clickIconAndReadPopup();
+    check('预取命中：点击后结果立即出现（同一次求值内已是完整译文，无 loading 阶段）',
+      !!prefetchClick && prefetchClick.ok === true &&
+        prefetchClick.text === PREFETCH_EXPECTED &&
+        prefetchClick.loadingDots === false && prefetchClick.loadingLabel === false &&
+        prefetchClick.barVisible === false && prefetchClick.iconLeft === false,
+      JSON.stringify(prefetchClick && {
+        text: String(prefetchClick.text).slice(0, 80),
+        elapsed: prefetchClick.elapsed,
+        dots: prefetchClick.loadingDots
+      }));
+    console.log(`  · 预取点击耗时：${prefetchClick && prefetchClick.elapsed}ms（同一次求值内出结果）`);
+
+    // (9.3) 关键的「不重复发请求」：预取 1 次 + 点击 0 次 = 合计 1 次
+    await sleep(700);
+    check('预取 + 点击合计只产生 1 次网络请求（点击命中预取结果，未重复外发）',
+      requestsFor(PREFETCH_TEXT).length === 1,
+      `requests=${requestsFor(PREFETCH_TEXT).length}`);
+
+    // (9.4) 命中后提升为正式缓存条目（点击前只在内存，点击后落盘）
+    await sleep(400);
+    const prefetchStored = await evalJson(`chrome.storage.local.get('translation_cache_v1').then(function(r){
+      var mirror = (r && r.translation_cache_v1) || {};
+      var suffix = '|' + ${JSON.stringify(PREFETCH_TEXT)};
+      var key = Object.keys(mirror).find(function(k){ return k.slice(-suffix.length) === suffix; });
+      return JSON.stringify({ found: !!key, value: key ? String(mirror[key]) : null });
+    })`);
+    check('预取命中后被提升为正式缓存条目（点击后落盘）',
+      !!prefetchStored && prefetchStored.found === true && prefetchStored.value === PREFETCH_EXPECTED,
+      JSON.stringify(prefetchStored && { found: prefetchStored.found,
+        value: String(prefetchStored.value).slice(0, 60) }));
+    await pressEscape();
+    await sleep(300);
+
+    // (9.5) 门槛：超过 100 码点不预取；点击后按常规请求走一次并正常出译文
+    const longIcon = JSON.parse(await selectAndShowIcon('prefetch-long'));
+    check('预取门槛：长文本的图标照常出现', !!longIcon && longIcon.ok === true, JSON.stringify(longIcon));
+    await sleep(1200); // 留出发请求的窗口：预取若发生，这里必然能观察到
+    check('预取门槛：超过 100 码点的文本不产生预取请求',
+      requestsFor(PREFETCH_LONG_TEXT).length === 0,
+      `requests=${requestsFor(PREFETCH_LONG_TEXT).length}`);
+    const longClick = await clickIconAndReadPopup();
+    check('预取门槛：超长文本点击后按常规请求开始翻译（走了 loading 态）',
+      !!longClick && longClick.ok === true && longClick.loadingDots === true,
+      JSON.stringify(longClick && { dots: longClick.loadingDots, text: String(longClick.text).slice(0, 60) }));
+    const longDone = await waitPopup((s) => s.text === '[译]' + PREFETCH_LONG_TEXT, 8000);
+    check('预取门槛：超长文本点击后正常产出完整译文',
+      !!longDone && longDone.text === '[译]' + PREFETCH_LONG_TEXT,
+      String(longDone && longDone.text).slice(0, 120));
+    check('预取门槛：超长文本的请求次数与未做预取时一致（点击恰好 1 次）',
+      requestsFor(PREFETCH_LONG_TEXT).length === 1,
+      `requests=${requestsFor(PREFETCH_LONG_TEXT).length}`);
+    await pressEscape();
+    await sleep(300);
+
+    // (9.6) 预取失败完全静默；随后点击走正常流程并正常报错
+    const failIcon = JSON.parse(await selectAndShowIcon('prefetch-fail'));
+    check('预取失败：图标照常出现', !!failIcon && failIcon.ok === true, JSON.stringify(failIcon));
+    const failRequested = await waitRequestCount(PREFETCH_FAIL_TEXT, 1, 8000);
+    check('预取失败：预取请求确实发出过（用例有效，mock 对其返回 400）',
+      failRequested >= 1, `requests=${failRequested}`);
+    await sleep(1200); // 等失败结算：这段窗口里不该出现任何提示
+    const failQuiet = await evalJson(`(function(){
+      var popup = document.getElementById('ai-translator-popup');
+      var bar = popup ? popup.querySelector('.translator-errorbar') : null;
+      var textEl = popup ? popup.querySelector('.translated-text') : null;
+      return JSON.stringify({
+        popup: !!popup,
+        barVisible: !!bar && !bar.hidden,
+        text: textEl ? (textEl.textContent || '') : '',
+        toast: !!document.getElementById('ai-translate-toast'),
+        icon: !!document.querySelector('.ai-translator-selection-icon')
+      });
+    })()`);
+    check('预取失败完全静默：不弹窗、无错误条、无 toast（图标仍在等待点击）',
+      !!failQuiet && failQuiet.popup === false && failQuiet.barVisible === false &&
+        failQuiet.toast === false && failQuiet.icon === true,
+      JSON.stringify(failQuiet));
+    const failClick = await clickIconAndReadPopup();
+    const failPopup = await waitPopup((s) => s.exists && s.text.indexOf('❌') !== -1, 10000);
+    check('预取失败后点击仍走正常流程并正常报错（用户主动请求才有错误提示）',
+      !!failClick && failClick.ok === true && !!failPopup &&
+        failPopup.text.indexOf('❌') !== -1 && failPopup.barVisible === false,
+      JSON.stringify(failPopup && { text: String(failPopup.text).slice(0, 100) }));
+    await pressEscape();
+    await sleep(300);
+    // 清掉失败标记段落：后面的「整页翻译」不该再去请求它（否则会插出错误块）
+    await evalInWorld(`(function(){
+      var el = document.getElementById('prefetch-fail');
+      if (el) el.remove();
+      return 'removed';
+    })()`);
+
+    // (9.7) 被新的选中取代：旧预取被真正中止（mock 观测到连接提前关闭），且完全静默
+    const cancelIcon = JSON.parse(await selectAndShowIcon('prefetch-cancel'));
+    check('预取取消：第一段选中出现图标', !!cancelIcon && cancelIcon.ok === true, JSON.stringify(cancelIcon));
+    const cancelRequests = await waitRequestCount(PREFETCH_CANCEL_TEXT, 1, 8000);
+    check('预取取消：第一段选中已发出预取请求（慢速流，给取消留出窗口）',
+      cancelRequests === 1, `requests=${cancelRequests}`);
+    await sleep(600); // 让慢速 SSE 真的开始吐分片，此时取消才有可观测的「连接提前关闭」
+    const cancelReselect = JSON.parse(await selectAndShowIcon('prefetch-target'));
+    check('预取取消：新的选中出现图标（旧预取被取代）',
+      !!cancelReselect && cancelReselect.ok === true, JSON.stringify(cancelReselect));
+    let cancelRecord = null;
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      cancelRecord = fixtureState.requests.filter((r) => r.text === PREFETCH_CANCEL_TEXT)[0] || null;
+      if (cancelRecord && cancelRecord.earlyClose) break;
+    }
+    check('预取被新的选中取代：旧请求被真正中止（mock 观测到连接提前关闭，未白烧配额）',
+      !!cancelRecord && cancelRecord.earlyClose === true, JSON.stringify(cancelRecord));
+    const cancelQuiet = await evalJson(`(function(){
+      var popup = document.getElementById('ai-translator-popup');
+      var bar = popup ? popup.querySelector('.translator-errorbar') : null;
+      return JSON.stringify({
+        popup: !!popup,
+        barVisible: !!bar && !bar.hidden,
+        toast: !!document.getElementById('ai-translate-toast')
+      });
+    })()`);
+    check('预取取消完全静默：不弹窗、无错误条、无 toast',
+      !!cancelQuiet && cancelQuiet.popup === false && cancelQuiet.barVisible === false &&
+        cancelQuiet.toast === false,
+      JSON.stringify(cancelQuiet));
+    await pressEscape();
+    await sleep(300);
+    // 清掉慢速标记段落：后面的「整页翻译」不该再触发一条 9 秒的慢速请求
+    await evalInWorld(`(function(){
+      var el = document.getElementById('prefetch-cancel');
+      if (el) el.remove();
+      return 'removed';
+    })()`);
+
+    // (9.8) 关闭「预翻译」开关：图标出现不再预取，点击行为与改动前一致
+    const setPrefetchTranslation = (value) => evalInWorld(
+      `chrome.storage.sync.set({ prefetchTranslation: ${value} }).then(function(){ return 'ok'; })`
+    );
+    check('关闭「预翻译」开关（写入 storage）', (await setPrefetchTranslation(false)) === 'ok');
+    await sleep(600); // 等内容脚本的 storage.onChanged 生效
+    const offIcon = JSON.parse(await selectAndShowIcon('prefetch-off'));
+    check('预翻译开关关闭：图标照常出现', !!offIcon && offIcon.ok === true, JSON.stringify(offIcon));
+    await sleep(1200); // 留出发请求的窗口：关了开关就不该有预取
+    check('预翻译开关关闭：图标出现不再发起预取',
+      requestsFor(PREFETCH_OFF_TEXT).length === 0,
+      `requests=${requestsFor(PREFETCH_OFF_TEXT).length}`);
+    const offClick = await clickIconAndReadPopup();
+    const offDone = await waitPopup((s) => s.text === '[译]' + PREFETCH_OFF_TEXT, 8000);
+    check('预翻译开关关闭：点击后按常规请求开始翻译并正常出译文',
+      !!offClick && offClick.ok === true && offClick.loadingDots === true && !!offDone &&
+        offDone.text === '[译]' + PREFETCH_OFF_TEXT,
+      JSON.stringify(offClick && { dots: offClick.loadingDots, text: String(offDone && offDone.text).slice(0, 80) }));
+    check('预翻译开关关闭：点击恰好 1 次网络请求（与改动前一致）',
+      requestsFor(PREFETCH_OFF_TEXT).length === 1,
+      `requests=${requestsFor(PREFETCH_OFF_TEXT).length}`);
+    check('恢复「预翻译」开关', (await setPrefetchTranslation(true)) === 'ok');
+    await pressEscape();
+    await sleep(300);
+    await evalInWorld(`(function(){
+      var el = document.getElementById('prefetch-off');
+      if (el) el.remove();
+      return 'removed';
+    })()`);
 
     // 4.1) 整页翻译：正文要翻，控件附属文本不能翻
     const swTargetsPage = await cdp.send('Target.getTargets');

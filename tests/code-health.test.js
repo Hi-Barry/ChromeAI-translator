@@ -99,7 +99,8 @@ test('content_scripts 只有一个入口，且按依赖顺序显式列出全部�
   const js = manifest.content_scripts[0].js;
   const order = ['config.js', 'text-split.js', 'translation-cache.js', 'cache-context.js',
     'request-generation.js', 'message-utils.js', 'stream-channel.js', 'delta-buffer.js',
-    'code-fragments.js', 'toast.js', 'content.js', 'page-translate.js', 'image-translate.js'];
+    'prefetch-policy.js', 'code-fragments.js', 'toast.js', 'content.js', 'page-translate.js',
+    'image-translate.js'];
   assert.deepStrictEqual(js, order, '脚本必须按依赖顺序声明');
   assert.strictEqual(new Set(js).size, js.length, '同一脚本不得声明两次');
 });
