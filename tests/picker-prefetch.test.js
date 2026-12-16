@@ -312,6 +312,19 @@ test('编排：预取失败完全静默（不抛出、不产生未处理拒绝�
   assert.deepStrictEqual(requests.calls.map((r) => r.text), ['boom', 'next']);
 });
 
+test('编排：预取失败后同一段文本仍可再次预取（失败不得永久记成「取过」）', async () => {
+  const { prefetcher, requests, limiter } = makePrefetcher();
+  prefetcher.prefetch([candidate('flaky')], 'html');
+  await limiter.flush();
+  requests.calls[0].reject(new Error('mock failure'));
+  await flush();
+
+  assert.strictEqual(prefetcher.prefetch([candidate('flaky')], 'html'), 1,
+    '失败后再次进入选段模式必须能重新预取同一段文本');
+  await limiter.flush();
+  assert.strictEqual(requests.calls.filter((r) => r.text === 'flaky').length, 2);
+});
+
 test('编排：退出模式取消在途预取（真正中止，而不是放着跑完）', async () => {
   const { prefetcher, requests, limiter } = makePrefetcher();
   prefetcher.prefetch([candidate('inflight')], 'html');

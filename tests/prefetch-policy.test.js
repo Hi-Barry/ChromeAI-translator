@@ -275,3 +275,55 @@ test('共享限流器：多次取到同一实例（选区与区块预取共用 2
   assert.equal(typeof first.run, 'function');
   assert.equal(first.inflight(), 0);
 });
+
+// ==================== 预取去重（进行中 vs 已完成） ====================
+// 同一个页面里重复选中同一段文本时必须区分两种状态：
+//  - 进行中：不重复发车（省配额，避免两次在途）；
+//  - 已完成：永久去重（否则第二次「命中」预取产物会把未点击结果提升落盘）；
+//  - 已取消/失败：必须放行，否则用户再次选中同一段时永远不再预取。
+
+test('预取去重：进行中不重复发车，成功后永久去重', () => {
+  const guard = PrefetchPolicy.createPrefetchGuard();
+  const token = guard.begin('same text');
+  assert.ok(token, '首次开始必须拿到尝试凭据');
+  assert.equal(guard.begin('same text'), null, '进行中不得重复发车');
+  assert.equal(guard.isRunning('same text'), true);
+
+  guard.succeed('same text', token);
+  assert.equal(guard.isRunning('same text'), false);
+  assert.equal(guard.begin('same text'), null, '已成功的文本永久去重（再读会误落盘）');
+  assert.equal(guard.isDone('same text'), true);
+});
+
+test('预取去重：取消/失败后允许再次预取', () => {
+  const guard = PrefetchPolicy.createPrefetchGuard();
+  const first = guard.begin('retry me');
+  guard.fail('retry me', first);
+  assert.equal(guard.isRunning('retry me'), false);
+  assert.equal(guard.isDone('retry me'), false, '失败不得记成已完成');
+
+  const second = guard.begin('retry me');
+  assert.ok(second, '取消/失败后再次选中同一段文本必须能重新预取');
+  assert.notStrictEqual(second, first, '每次尝试要有独立凭据');
+  guard.succeed('retry me', second);
+  assert.equal(guard.begin('retry me'), null);
+});
+
+test('预取去重：旧尝试的迟到结算不得清掉新一轮的在途状态', () => {
+  const guard = PrefetchPolicy.createPrefetchGuard();
+  const older = guard.begin('race');
+  guard.fail('race', older);              // 取消旧尝试
+  const newer = guard.begin('race');      // 用户再次选中，重新预取
+  assert.ok(newer);
+
+  // 旧请求此时才以失败结算：必须被忽略
+  guard.fail('race', older);
+  assert.equal(guard.isRunning('race'), true, '新尝试仍在途，不能被旧结算删掉');
+  assert.equal(guard.begin('race'), null);
+
+  guard.succeed('race', newer);
+  assert.equal(guard.isDone('race'), true);
+  // 旧尝试迟到的成功同样不得覆盖/回滚状态
+  guard.succeed('race', older);
+  assert.equal(guard.isDone('race'), true);
+});

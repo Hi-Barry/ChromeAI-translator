@@ -480,13 +480,13 @@ var fabMenuHideTimer = null;
    *        request(text) -> {promise, cancel}（长连接请求，cancel 会让后台中止 fetch）
    */
   function createPickerPrefetcher(deps) {
-    var max = typeof deps.max === 'number' && deps.max > 0
-      ? deps.max
-      : (typeof PICKER_PREFETCH_MAX === 'number' ? PICKER_PREFETCH_MAX : 3);
+    // 默认 3 与 PICKER_PREFETCH_MAX 同义；调用方显式传入常量，编排逻辑本身不依赖外部全局
+    // （单测按函数名截取源码后独立执行，不能引用 page-translate.js 的闭包变量）
+    var max = typeof deps.max === 'number' && deps.max > 0 ? deps.max : 3;
     var slots = [];    // 在途/排队中的预取句柄
     var taken = {};    // 已预取（或正在预取）的「页 + 文本」，避免重复外发
 
-    function token(pageKey, text) {
+    function dedupeKey(pageKey, text) {
       return String(pageKey) + '\u0000' + String(text);
     }
 
@@ -514,6 +514,7 @@ var fabMenuHideTimer = null;
       return {
         text: candidate.text,
         pageKey: pageKey,
+        promise: promise,
         adopted: false,
         cancel: function () {
           if (state.cancelled) return;
@@ -535,12 +536,23 @@ var fabMenuHideTimer = null;
       for (var i = 0; i < list.length && started < max; i++) {
         var candidate = list[i];
         if (!candidate || typeof candidate.text !== 'string' || !candidate.text) continue;
-        var id = token(pageKey, candidate.text);
+        var id = dedupeKey(pageKey, candidate.text);
         if (taken[id]) continue;
         if (!deps.decide(candidate.text, candidate.codeFragments).prefetch) continue;
-        taken[id] = true;
         started++;
-        slots.push(start(candidate, pageKey));
+        var handle = start(candidate, pageKey);
+        taken[id] = handle;
+        slots.push(handle);
+        // 只有成功才永久去重：取消/失败释放记录，用户再次进入模式仍可预取同一段
+        // （旧一轮的迟到结算不得删掉新一轮的记录 —— 凭据按句柄比对）。
+        // IIFE 固定本轮 id/handle：var 只有函数作用域，闭包会串到最后一轮。
+        (function (entryId, entryHandle) {
+          entryHandle.promise.then(function () {
+            // 成功：保留 taken，第二次读取才不会把未点击的结果提升落盘
+          }, function () {
+            if (taken[entryId] === entryHandle) delete taken[entryId];
+          });
+        })(id, handle);
       }
       return started;
     }
@@ -573,7 +585,7 @@ var fabMenuHideTimer = null;
       slots = [];
       handles.forEach(function (handle) {
         if (handle.adopted) return;
-        delete taken[token(handle.pageKey, handle.text)];
+        delete taken[dedupeKey(handle.pageKey, handle.text)];
         handle.cancel();
       });
     }
@@ -586,7 +598,7 @@ var fabMenuHideTimer = null;
           keep.push(handle);
           return;
         }
-        delete taken[token(handle.pageKey, handle.text)];
+        delete taken[dedupeKey(handle.pageKey, handle.text)];
         handle.cancel();
       });
       slots = keep;
@@ -637,6 +649,7 @@ var fabMenuHideTimer = null;
       pickerPrefetcher = createPickerPrefetcher({
         cache: blockCache,
         limiter: pickerPrefetchLimiter,
+        max: PICKER_PREFETCH_MAX,
         decide: function (text, codeFragments) {
           return decidePickerPrefetch(text, codeFragments, pickerPrefetchConfig);
         },

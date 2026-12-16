@@ -34,6 +34,14 @@
  *   PrefetchPolicy.getSharedLimiter() -> limiter
  *       全页共享的预取限流器（同一隔离世界内选区预取与区块/PDF 预取共用 2 路预算；
  *       各自的预取不单独开预算，否则总预取并发会翻倍）
+ *   PrefetchPolicy.createPrefetchGuard() -> {
+ *       begin(key) -> token|null   开始一次预取尝试；同一键已在途/已成功时返回 null
+ *       succeed(key, token)        标记本次尝试成功（此后永久去重）
+ *       fail(key, token)           取消/失败：释放本次尝试，允许再次预取
+ *       isRunning(key) / isDone(key)
+ *   }
+ *       只放行「取消/失败后重试」，不把失败也记成「取过」；旧尝试的迟到结算
+ *       不会清掉新一轮的在途状态（凭据不匹配即忽略）。
  *
  * 双模式加载：浏览器 top-level var 全局，node require（module.exports）。
  * 无 top-level chrome/DOM 依赖，纯逻辑。
@@ -206,6 +214,71 @@ var PrefetchPolicy = (function () {
     return sharedLimiter;
   }
 
+  /**
+   * 预取去重状态机：区分「进行中」与「已完成」。
+   *
+   * 只用一个 Set 记「预取过」会把取消/失败也永久记住，用户再次选中同一段文本
+   * 就再也不预取；反过来，把已完成也释放掉，第二次读取预取产物会让未点击的结果
+   * 在缓存读路径被提升落盘。两者都必须避免，所以状态分成 running / done：
+   *  - begin 只放行全新的键；running 与 done 都返回 null；
+   *  - fail 只在凭据匹配时释放（旧尝试的迟到结算不得清掉新尝试的在途状态）；
+   *  - succeed 只在凭据匹配时把 running 转为 done（此后不再发车）。
+   */
+  function createPrefetchGuard() {
+    var states = new Map(); // key → { status: 'running'|'done', token }
+    var seq = 0;
+
+    function keyOf(key) {
+      return String(key);
+    }
+
+    function begin(key) {
+      var id = keyOf(key);
+      if (states.has(id)) return null;
+      var token = ++seq;
+      states.set(id, { status: 'running', token: token });
+      return token;
+    }
+
+    function stateFor(key, token) {
+      var state = states.get(keyOf(key));
+      if (!state || state.token !== token) return null;
+      return state;
+    }
+
+    function succeed(key, token) {
+      var state = stateFor(key, token);
+      if (!state || state.status !== 'running') return false;
+      state.status = 'done';
+      return true;
+    }
+
+    function fail(key, token) {
+      var state = stateFor(key, token);
+      if (!state || state.status !== 'running') return false;
+      states.delete(keyOf(key));
+      return true;
+    }
+
+    function isRunning(key) {
+      var state = states.get(keyOf(key));
+      return !!state && state.status === 'running';
+    }
+
+    function isDone(key) {
+      var state = states.get(keyOf(key));
+      return !!state && state.status === 'done';
+    }
+
+    return {
+      begin: begin,
+      succeed: succeed,
+      fail: fail,
+      isRunning: isRunning,
+      isDone: isDone
+    };
+  }
+
   return {
     MAX_CHARS: MAX_CHARS,
     MAX_CONCURRENCY: MAX_CONCURRENCY,
@@ -213,6 +286,7 @@ var PrefetchPolicy = (function () {
     shouldPrefetch: shouldPrefetch,
     decide: decide,
     createLimiter: createLimiter,
+    createPrefetchGuard: createPrefetchGuard,
     getSharedLimiter: getSharedLimiter
   };
 })();

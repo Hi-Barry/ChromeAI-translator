@@ -606,8 +606,10 @@ if (window.translatorContentScriptLoaded) {
   // 保证「预取最多两路」是全页预算而不是每处各两路
   var prefetchLimiter = PrefetchPolicy.getSharedLimiter();
   var activePrefetch = null; // { text, cancel() }
-  // 本页已经预取过的短文本：重复选中不再预取（否则会二次「命中」预取产物，还没点就先落盘）
-  var prefetchedTexts = new Set();
+  // 本页预取尝试的状态机：进行中不重复发车；**成功才永久去重**（已完成的文本再「命中」
+  // 一次会让未点击的预取产物在缓存读路径被提升落盘）；取消/失败必须释放，
+  // 否则用户再次选中同一段文本就永远不再预取。
+  var prefetchAttempts = PrefetchPolicy.createPrefetchGuard();
 
   function cancelActivePrefetch() {
     if (!activePrefetch) return;
@@ -652,8 +654,8 @@ if (window.translatorContentScriptLoaded) {
       debugLog('[AI Translator] Prefetch skipped: ' + decision.reason);
       return;
     }
-    if (prefetchedTexts.has(text)) return;
-    prefetchedTexts.add(text);
+    var attempt = prefetchAttempts.begin(text);
+    if (attempt === null) return;
 
     var state = { cancelled: false, request: null };
     var promise = popupCache.withCache(text, function () {
@@ -681,9 +683,12 @@ if (window.translatorContentScriptLoaded) {
       }
     };
 
-    // 预取失败完全静默：不提示、不写错误态（未处理拒绝也不得冒到控制台）
-    promise.catch(function () {
-      // 静默：只有用户主动发起的请求失败才提示
+    // 预取失败完全静默：不提示、不写错误态（未处理拒绝也不得冒到控制台）。
+    // 只有成功才永久去重；取消/失败释放本次尝试，下次选中同一段还能再预取。
+    promise.then(function () {
+      prefetchAttempts.succeed(text, attempt);
+    }).catch(function () {
+      prefetchAttempts.fail(text, attempt);
     });
   }
 
@@ -764,7 +769,7 @@ if (window.translatorContentScriptLoaded) {
     const cachedResult = popupCache.getCache(text);
     if (cachedResult) {
       createTranslatorPopup(text);
-      updateTranslationResult(cachedResult);
+      renderCompletedText(cachedResult);
       // createTranslatorPopup 开头的 closeExistingPopup 会清空 selectedText，须在其后补记，
       // 否则「重新翻译」按钮和同文本去重都会拿到空串
       selectedText = text;
@@ -817,7 +822,9 @@ if (window.translatorContentScriptLoaded) {
     const popup = document.getElementById('ai-translator-popup');
     if (!popup || !selectedText || selectedText.indexOf('🖼️') === 0) return;
 
-    // 推进代际：上一轮在途请求/迟到结果都不能改写本轮
+    // 先真中止上一轮在途请求（代际只丢弃迟到消息，后台 fetch 仍在白烧配额），
+    // 再推进代际：本轮之前的迟到结果/增量都不能改写弹窗
+    cancelPopupStreamRequests();
     const token = popupGeneration.begin();
 
     const textEl = popup.querySelector('.translated-text');
@@ -852,7 +859,9 @@ if (window.translatorContentScriptLoaded) {
     // 新翻译开始：清掉上一轮的错误标记（玻璃主题顶部红条）
     const existingPopup = document.getElementById('ai-translator-popup');
     if (existingPopup) existingPopup.classList.remove('has-error');
-    // 新选区立即推进代际：旧请求（无论成功或失败）都不能再改写弹窗
+    // 先真中止上一轮在途请求（只结算弹窗自己的句柄，不碰同一条连接上的预取），
+    // 再推进代际：旧请求（无论成功或失败）都不能再改写弹窗
+    cancelPopupStreamRequests();
     const token = popupGeneration.begin();
 
     // 清除旧定时器
@@ -867,7 +876,7 @@ if (window.translatorContentScriptLoaded) {
       const cached = popupCache.getCache(text);
       if (cached) {
         createTranslatorPopup(text);
-        updateTranslationResult(cached);
+        renderCompletedText(cached);
       } else {
         createTranslatorPopup(text);
         const fallbackToken = popupGeneration.begin();
@@ -914,7 +923,7 @@ if (window.translatorContentScriptLoaded) {
         clearTimeout(loadingTimer);
         loadingTimer = null;
       }
-      updateTranslationResult(cachedResult);
+      renderCompletedText(cachedResult);
       return;
     }
 
@@ -1478,10 +1487,6 @@ if (window.translatorContentScriptLoaded) {
     }
   }
 
-  function updateTranslationResult(translation) {
-    renderCompletedText(translation);
-  }
-
   function showTranslationError(error) {
     // 主动中止（弹窗关闭/连接断开/被新选中取代）：静默，不弹错误条
     if (error && error.cancelled) return;
@@ -1582,7 +1587,7 @@ if (window.translatorContentScriptLoaded) {
       if (cachedResult) {
         debugLog('[AI Translator] Cache hit (shortcut)');
         createTranslatorPopup(text);
-        updateTranslationResult(cachedResult);
+        renderCompletedText(cachedResult);
         sendResponse({ success: true, cached: true });
         return;
       }
@@ -1683,7 +1688,7 @@ if (window.translatorContentScriptLoaded) {
     // 复用已有弹窗，避免 remove+create 闪烁
     const popup = ensureImagePopupExists();
     if (translation) {
-      updateTranslationResult(translation);
+      renderCompletedText(translation);
       if (mode) {
         popupCache.setCache(label, translation);
       }
