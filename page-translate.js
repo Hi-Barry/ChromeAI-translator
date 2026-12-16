@@ -920,6 +920,7 @@ var fabMenuHideTimer = null;
     if (!pickerActive) return;
     pickerActive = false;
     currentPick = null;
+    currentPdfPara = null;
 
     document.removeEventListener('mousemove', onPickerMove, true);
     document.removeEventListener('click', onPickerClick, true);
@@ -1743,8 +1744,10 @@ var fabMenuHideTimer = null;
     if (e.target && e.target.closest && e.target.closest('.ai-translate-fab, .ai-fab-menu, #ai-translate-toast')) {
       return;
     }
-    // 点空白（无 currentPick）退出
-    if (!currentPick) {
+    // 点空白退出：HTML 路径看 currentPick，PDF 段落只记在 currentPdfPara 上
+    // （真实鼠标序列 mousemove → mousedown → click 里，PDF 的 currentPick 恒为 null）。
+    // 只看 currentPick 会让 mousedown 先退出模式并移除 click 监听，PDF 段落永远点不翻译。
+    if (!currentPick && !currentPdfPara) {
       exitPickerMode();
     }
   }

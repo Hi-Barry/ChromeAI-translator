@@ -1494,13 +1494,6 @@ if (window.translatorContentScriptLoaded) {
     }
   }
 
-  // e2e 探针兼容别名：scripts/e2e/smoke.mjs 在隔离世界里直接调用这个全局函数
-  // （顶层 function 在块级语句里按 Annex B 提升为全局）。生产路径（缓存命中 / 完成）
-  // 已全部直调 renderCompletedText；等 smoke 侧改调 renderCompletedText 后本别名可删。
-  function updateTranslationResult(translation) {
-    renderCompletedText(translation);
-  }
-
   function showTranslationError(error) {
     // 主动中止（弹窗关闭/连接断开/被新选中取代）：静默，不弹错误条
     if (error && error.cancelled) return;

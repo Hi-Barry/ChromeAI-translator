@@ -686,7 +686,7 @@ async function main() {
       createTranslatorPopup(text);
       var res = await chrome.runtime.sendMessage({ action: 'translate', text: text });
       if (!res || res.success === false) return 'ERROR: ' + (res && res.error);
-      updateTranslationResult(res.translation);
+      renderCompletedText(res.translation);
       return res.translation;
     })()`);
     check('选区翻译返回 mock 译文', translated === EXPECTED, String(translated));
@@ -2014,6 +2014,35 @@ async function main() {
     check('区块骨架：整条链路只发一次请求（骨架不是靠反复重试撑出来的）',
       requestsFor(SKELETON_TEXT).length === 1,
       `requests=${requestsFor(SKELETON_TEXT).length}`);
+
+    // (4.4) 点空白仍退出选段模式（HTML 路径）：真实鼠标序列 mousemove → mousedown → mouseup → click。
+    // 坐标取视口右下角（正文 max-width 720 之外），mousedown 即退出且不触发翻译。
+    const skelBlankTrigger = await enterPickerOn('/skeleton', swSessionForPicker);
+    let skelBlankPickerShown = false;
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      if ((await skelPage.evalInPage(`!!document.querySelector('.ai-picker-overlay')`)) === true) {
+        skelBlankPickerShown = true;
+        break;
+      }
+    }
+    const skelBlankRaw = await skelPage.evalInPage(`(function(){
+      var x = window.innerWidth - 8, y = window.innerHeight - 8;
+      var hit = document.elementFromPoint(x, y);
+      var pickable = !!(hit && hit.closest &&
+        hit.closest('p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote,pre,summary'));
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return JSON.stringify({ pickable: pickable, active: !!document.querySelector('.ai-picker-overlay') });
+    })()`);
+    const skelBlank = typeof skelBlankRaw === 'string' && skelBlankRaw.startsWith('{')
+      ? JSON.parse(skelBlankRaw) : null;
+    check('选段模式：点空白退出（HTML 路径，真实鼠标序列）',
+      skelBlankTrigger === 'sent' && skelBlankPickerShown === true &&
+        !!skelBlank && skelBlank.pickable === false && skelBlank.active === false,
+      JSON.stringify({ trigger: skelBlankTrigger, shown: skelBlankPickerShown, blank: skelBlank }));
     await cdp.send('Target.closeTarget', { targetId: skelPage.targetId });
 
     // 5) PDF 查看器：vendored PDF.js 能加载文档、跑通 worker、渲染出文本层
@@ -2219,11 +2248,14 @@ async function main() {
     const swForSkeleton = (swTargetsForSkeleton.result?.targetInfos || []).find(
       (t) => t.type === 'service_worker' && String(t.url || '').includes(extId));
     check('PDF 骨架：找到后台 service worker', !!swForSkeleton, String(!!swForSkeleton));
-    let skeletonTrigger = null;
-    if (swForSkeleton) {
-      const swSkeletonSession = (await cdp.send('Target.attachToTarget', {
+    const swSkeletonSession = swForSkeleton
+      ? (await cdp.send('Target.attachToTarget', {
         targetId: swForSkeleton.targetId, flatten: true,
-      })).result.sessionId;
+      })).result.sessionId
+      : null;
+    // 进入/重新进入选段模式共用同一条后台广播路径（扩展页仍走 runtime 广播）
+    const triggerPdfPicker = async () => {
+      if (!swSkeletonSession) return null;
       const triggerRes = await cdp.send('Runtime.evaluate', {
         expression: `new Promise(function (resolve) {
           chrome.runtime.sendMessage({ action: 'trigger-page-translate', _targetTabId: ${slowTabId} },
@@ -2236,24 +2268,48 @@ async function main() {
         awaitPromise: true,
       }, swSkeletonSession);
       const rawTrigger = triggerRes.result?.result?.value;
-      skeletonTrigger = typeof rawTrigger === 'string' && rawTrigger.startsWith('{')
+      return typeof rawTrigger === 'string' && rawTrigger.startsWith('{')
         ? JSON.parse(rawTrigger) : null;
-    }
+    };
+    const waitPdfPicker = async () => {
+      for (let i = 0; i < 40; i++) {
+        await sleep(100);
+        if ((await slowEval(`!!document.querySelector('.ai-picker-overlay')`)) === true) return true;
+      }
+      return false;
+    };
+    const skeletonTrigger = await triggerPdfPicker();
     check('PDF 骨架：进入选段模式的消息已广播（无传输错误）',
       !!skeletonTrigger && skeletonTrigger.response !== null && skeletonTrigger.lastError === null,
       JSON.stringify(skeletonTrigger));
-    let pdfPickerShown = false;
-    for (let i = 0; i < 40; i++) {
-      await sleep(100);
-      if ((await slowEval(`!!document.querySelector('.ai-picker-overlay')`)) === true) {
-        pdfPickerShown = true;
-        break;
-      }
-    }
+    const pdfPickerShown = await waitPdfPicker();
     check('PDF 骨架：选段模式已生效（覆盖层存在）', pdfPickerShown === true, String(pdfPickerShown));
     check('PDF 骨架：进入选段模式后该段落没有被预取，点击必然走真实请求',
       requestsFor(slowPara ? slowPara.text : '').length === 0,
       `requests=${requestsFor(slowPara ? slowPara.text : '').length}`);
+
+    // (6.1.1) 点空白仍退出选段模式（PDF 路径）：真实鼠标序列 mousemove → mousedown → mouseup → click。
+    // 坐标取视口右下角（不在 .page 上）——mousedown 是退出点，后续 click 不应再被选段模式接住。
+    const pdfBlankRaw = await slowEval(`(function(){
+      var x = window.innerWidth - 8, y = window.innerHeight - 8;
+      var hit = document.elementFromPoint(x, y);
+      var onPage = !!(hit && hit.closest && hit.closest('.page'));
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return JSON.stringify({ onPage: onPage, active: !!document.querySelector('.ai-picker-overlay') });
+    })()`);
+    const pdfBlank = typeof pdfBlankRaw === 'string' && pdfBlankRaw.startsWith('{')
+      ? JSON.parse(pdfBlankRaw) : null;
+    check('PDF 骨架：点空白退出选段模式（PDF 路径，真实鼠标序列）',
+      pdfPickerShown === true && !!pdfBlank && pdfBlank.onPage === false && pdfBlank.active === false,
+      JSON.stringify(pdfBlank));
+    const pdfReenterTrigger = await triggerPdfPicker();
+    const pdfReenterShown = await waitPdfPicker();
+    check('PDF 骨架：点空白退出后可重新进入选段模式',
+      !!pdfReenterTrigger && pdfReenterTrigger.lastError === null && pdfReenterShown === true,
+      JSON.stringify({ trigger: pdfReenterTrigger, shown: pdfReenterShown }));
 
     const pdfInsertProbeInstalled = await installInsertionProbe(slowEval, '.ai-pdf-translation');
     check('PDF 骨架：一次性插入探针已安装', pdfInsertProbeInstalled === 'ok', String(pdfInsertProbeInstalled));
@@ -2261,9 +2317,10 @@ async function main() {
       var x = ${slowPara ? slowPara.x : 0}, y = ${slowPara ? slowPara.y : 0};
       var before = document.querySelectorAll('.ai-pdf-translation').length;
       document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
-      // 只派发 click：真实鼠标序列里的 mousedown 会先被 onPickerMouseDown 当成「点空白」退出选段模式
-      // （PDF 路径的 currentPick 恒为 null；这是本轮实测发现的真实 bug，已写进返回，不在此处改产品代码）。
-      // 修复后应改回 mousemove → mousedown → mouseup → click 的完整序列。
+      // 完整真实鼠标序列：mousedown 不再把 PDF 段落命中当成「点空白」退出选段模式
+      // （根因是它只看 currentPick，而 PDF 段落只记在 currentPdfPara 上）。
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
       document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
       var sk = document.querySelector('.ai-pdf-translation-pending');
       var cs = sk ? getComputedStyle(sk) : null;

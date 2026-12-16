@@ -32,6 +32,18 @@ test('PDF：picker 在 PDF 内翻译段落而不是整页 textLayer', () => {
   assert.match(src, /if \(isPdfViewerPage\(\) && currentPdfPara\)/, 'picker 点击必须优先翻译 PDF 段落');
 });
 
+test('PDF：真实鼠标序列点段落时 mousedown 不得当成「点空白」退出选段模式', () => {
+  const src = read('page-translate.js');
+  const start = src.indexOf('function onPickerMouseDown');
+  assert.ok(start > 0, '缺少 onPickerMouseDown');
+  // 截到函数体结束：PDF 路径的段落只记在 currentPdfPara 上（currentPick 恒为 null），
+  // mousedown 若只看 currentPick 就会先退出模式、移除 click 监听，真实鼠标永远点不出译文。
+  const body = src.slice(start, src.indexOf('\n  }', start));
+  assert.match(body, /currentPdfPara/, 'mousedown 的空白判定必须同时考虑 PDF 段落命中');
+  assert.match(body, /currentPick/, 'HTML 路径的空白判定必须保留');
+  assert.match(body, /exitPickerMode\(\)/, '点空白仍必须退出选段模式');
+});
+
 test('PDF：FAB 菜单提供「翻译本页」与「还原 PDF 译文」', () => {
   const src = read('page-translate.js');
   assert.ok(src.includes('翻译本页'), 'FAB 菜单缺少「翻译本页」');
