@@ -141,6 +141,19 @@ test('content.js：用户真实请求走限流器优先通道（预取让路）'
   assert.match(body, /user:\s*true/, '用户请求必须标记为高优先级');
 });
 
+test('content.js：关闭弹窗只中止弹窗自己的请求，不得连带杀掉预取', () => {
+  const content = read('content.js');
+  const closeBody = extractBody(content, 'closeExistingPopup');
+  assert.match(closeBody, /cancelPopupStreamRequests\(\)/,
+    '关闭弹窗必须走「只取消弹窗请求」的通道');
+  assert.ok(!/streamClient\.cancelAll\(\)/.test(closeBody),
+    '不得用 cancelAll 连带中止预取请求（用户点击接续在途预取时会永久 loading）');
+
+  const streamBody = extractBody(content, 'requestTranslationStream');
+  assert.match(streamBody, /streamClient\.request\(/, '弹窗请求必须用 request() 才能拿到句柄');
+  assert.match(streamBody, /onRequest\(request\)/, '弹窗请求必须登记句柄');
+});
+
 test('共享模块在 manifest 与 pdf-viewer.html 中先于 content.js 加载', () => {
   const files = readManifest().content_scripts.flatMap((entry) => entry.js);
   assert.ok(files.includes('prefetch-policy.js'), 'manifest 未声明 prefetch-policy.js');

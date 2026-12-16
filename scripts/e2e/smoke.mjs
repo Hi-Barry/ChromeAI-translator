@@ -63,6 +63,7 @@ const PREFETCH_LONG_TEXT =
 const PREFETCH_FAIL_TEXT = '[prefail] A failing prefetch must stay completely silent for the user.';
 const PREFETCH_CANCEL_TEXT = '[slow] A newer selection must abort this prefetch request.';
 const PREFETCH_OFF_TEXT = '[prefetch-off] The switch must stop prefetch requests entirely.';
+const PREFETCH_INFLIGHT_TEXT = '[delay] Clicking while the prefetch is still in flight shares it.';
 
 /** 夹具观测：请求日志（含 stream 标记）与「客户端提前断开」计数 */
 const fixtureState = { requests: [], earlyCloses: 0 };
@@ -219,6 +220,7 @@ function startFixture() {
 <p id="prefetch-fail">${PREFETCH_FAIL_TEXT}</p>
 <p id="prefetch-cancel">${PREFETCH_CANCEL_TEXT}</p>
 <p id="prefetch-off">${PREFETCH_OFF_TEXT}</p>
+<p id="prefetch-inflight">${PREFETCH_INFLIGHT_TEXT}</p>
 <div class="code-wrap">
   <pre><code>go build -o lattice ./cmd/server</code></pre>
   <div class="hover-tip shown" id="tip">Copy code to clipboard</div>
@@ -303,6 +305,16 @@ function startFixture() {
           writeSseStream(res, '[译]' + userText, mode).catch(() => {
             /* 客户端提前断开：忽略 */
           });
+          return;
+        }
+        // [delay]：慢一点返回普通 JSON，制造「预取还在途中，用户已经点了」的窗口，
+        // 用来验证同键在途去重（点击复用那一次请求，而不是再发一次）
+        if (userText.includes('[delay]')) {
+          setTimeout(() => {
+            if (res.destroyed || res.writableEnded) return;
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '[译]' + userText } }] }));
+          }, 2000);
           return;
         }
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1242,6 +1254,32 @@ async function main() {
     await sleep(300);
     await evalInWorld(`(function(){
       var el = document.getElementById('prefetch-off');
+      if (el) el.remove();
+      return 'removed';
+    })()`);
+
+    // (9.9) 预取还在途中就被点击：同键在途去重必须让点击复用那一次请求（不重发）
+    const inflightIcon = JSON.parse(await selectAndShowIcon('prefetch-inflight'));
+    check('预取在途：图标照常出现', !!inflightIcon && inflightIcon.ok === true, JSON.stringify(inflightIcon));
+    const inflightRequested = await waitRequestCount(PREFETCH_INFLIGHT_TEXT, 1, 8000);
+    check('预取在途：预取请求已发出且 mock 尚未返回（延迟 2s 制造窗口）',
+      inflightRequested === 1, `requests=${inflightRequested}`);
+    const inflightClick = await clickIconAndReadPopup();
+    check('预取在途：点击后先进入进行中（结果还没回来，不是缓存命中）',
+      !!inflightClick && inflightClick.ok === true && inflightClick.loadingDots === true &&
+        inflightClick.barVisible === false,
+      JSON.stringify(inflightClick && { dots: inflightClick.loadingDots, text: String(inflightClick.text).slice(0, 60) }));
+    const inflightDone = await waitPopup((s) => s.text === '[译]' + PREFETCH_INFLIGHT_TEXT, 10000);
+    check('预取在途：点击后正常拿到译文（来自同一次在途请求）',
+      !!inflightDone && inflightDone.text === '[译]' + PREFETCH_INFLIGHT_TEXT,
+      String(inflightDone && inflightDone.text).slice(0, 120));
+    check('预取在途：点击没有产生第二次网络请求（同键在途去重生效）',
+      requestsFor(PREFETCH_INFLIGHT_TEXT).length === 1,
+      `requests=${requestsFor(PREFETCH_INFLIGHT_TEXT).length}`);
+    await pressEscape();
+    await sleep(300);
+    await evalInWorld(`(function(){
+      var el = document.getElementById('prefetch-inflight');
       if (el) el.remove();
       return 'removed';
     })()`);

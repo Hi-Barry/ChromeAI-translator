@@ -218,6 +218,32 @@ if (window.translatorContentScriptLoaded) {
     }
   });
 
+  // 弹窗自己的在途请求句柄：关闭弹窗时只中止它们。
+  // 不能用 streamClient.cancelAll()——同一条长连接上还跑着**预取**请求，
+  // 用户点了图标正好要接续那次预取时，cancelAll 会把它一起中止（客户端本地
+  // 立刻以 cancelled 结算 → 静默 → 弹窗永远停在「正在翻译...」）。
+  var popupStreamRequests = new Set();
+
+  function trackPopupStreamRequest(handle) {
+    if (!handle) return handle;
+    popupStreamRequests.add(handle);
+    var forget = function () { popupStreamRequests.delete(handle); };
+    handle.promise.then(forget, forget);
+    return handle;
+  }
+
+  function cancelPopupStreamRequests() {
+    var handles = Array.from(popupStreamRequests);
+    popupStreamRequests.clear();
+    handles.forEach(function (handle) {
+      try {
+        handle.cancel();
+      } catch (e) {
+        // 已结算：取消是幂等的
+      }
+    });
+  }
+
   // ==================== 弹窗尺寸管理 ====================
   // 弹窗宽度 & 字体大小统一使用 chrome.storage.sync 持久化
   const MIN_POPUP_WIDTH = 200;
@@ -770,7 +796,7 @@ if (window.translatorContentScriptLoaded) {
     const translation = await popupCache.withCache(text, function () {
       // 用户真实请求走限流器的优先通道：不占预取槽位，且排队中的预取给它让路
       return prefetchLimiter.run(function () {
-        return requestTranslationStream(text, handlers).then(function (response) {
+        return requestTranslationStream(text, handlers, trackPopupStreamRequest).then(function (response) {
           if (response.mode) mode = response.mode;
           return response.translation;
         });
@@ -804,7 +830,7 @@ if (window.translatorContentScriptLoaded) {
 
     const writer = createPopupDeltaWriter(token);
     prefetchLimiter.run(function () {
-      return requestTranslationStream(selectedText, writer);
+      return requestTranslationStream(selectedText, writer, trackPopupStreamRequest);
     }, { user: true })
       .then((response) => {
         if (!popupGeneration.isCurrent(token)) return;
@@ -917,9 +943,10 @@ if (window.translatorContentScriptLoaded) {
   function closeExistingPopup() {
     // 弹窗被关闭：作废在途请求，避免迟到结果重新渲染到下一个弹窗
     popupGeneration.invalidate();
-    // 中止点之一：弹窗被关闭 → 通知后台真正中止在途请求（不再白烧配额）。
-    // 客户端本地立即结算，迟到的增量/完成不会再写进 UI。
-    streamClient.cancelAll();
+    // 中止点之一：弹窗被关闭 → 通知后台真正中止**弹窗自己的**在途请求（不再白烧配额）。
+    // 只结算这些句柄：同一条长连接上的预取请求不受影响（用户重新选中同一段文本时
+    // 还能接续它），迟到的增量/完成也因代际失效不会写进 UI。
+    cancelPopupStreamRequests();
     popupPhase = POPUP_PHASE.IDLE;
     const existing = document.getElementById('ai-translator-popup');
     if (existing) {
@@ -1367,7 +1394,7 @@ if (window.translatorContentScriptLoaded) {
    *    已有半截还重发会在结果区出现重复文本（也白烧配额）；
    *  - 后台返回的翻译错误原样抛出（带 partial / cancelled），绝不偷偷重发。
    */
-  async function requestTranslationStream(text, handlers) {
+  async function requestTranslationStream(text, handlers, onRequest) {
     const onDelta = handlers && typeof handlers.onDelta === 'function' ? handlers.onDelta : null;
     const onThinking = handlers && typeof handlers.onThinking === 'function' ? handlers.onThinking : null;
 
@@ -1378,10 +1405,13 @@ if (window.translatorContentScriptLoaded) {
 
     let sawDelta = false;
     try {
-      const response = await streamClient.translate(text, {
+      const request = streamClient.request(text, {
         onDelta: onDelta ? function (delta) { sawDelta = true; onDelta(delta); } : null,
         onThinking: onThinking
       });
+      // 登记句柄：关闭弹窗/重新翻译时可以只中止弹窗自己的请求（见 cancelPopupStreamRequests）
+      if (typeof onRequest === 'function') onRequest(request);
+      const response = await request.promise;
       applyResponseMode(response.mode);
       if (!response.translation) {
         throw new Error('翻译结果为空');
