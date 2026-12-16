@@ -602,7 +602,9 @@ if (window.translatorContentScriptLoaded) {
   // ==================== 预取（选区图标出现即预取） ====================
   // 触发点只有「图标出现的那一刻」：用户在这 ~5 秒决策窗口里做决定，引擎先跑。
   // 预算：预取并发 2 路（PrefetchPolicy.MAX_CONCURRENCY），用户真实请求永远优先。
-  var prefetchLimiter = PrefetchPolicy.createLimiter();
+  // 共享限流器：区块/PDF 预取（page-translate.js）取到的是同一个实例，
+  // 保证「预取最多两路」是全页预算而不是每处各两路
+  var prefetchLimiter = PrefetchPolicy.getSharedLimiter();
   var activePrefetch = null; // { text, cancel() }
   // 本页已经预取过的短文本：重复选中不再预取（否则会二次「命中」预取产物，还没点就先落盘）
   var prefetchedTexts = new Set();

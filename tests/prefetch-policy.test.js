@@ -267,3 +267,11 @@ test('限流：max 非法时回落到默认 2 路', async () => {
   gates.forEach((g) => g.resolve());
   await Promise.all(tasks);
 });
+
+test('共享限流器：多次取到同一实例（选区与区块预取共用 2 路预算）', () => {
+  const first = PrefetchPolicy.getSharedLimiter();
+  const second = PrefetchPolicy.getSharedLimiter();
+  assert.strictEqual(first, second, '必须共享同一个实例，否则总预取并发会翻倍');
+  assert.equal(typeof first.run, 'function');
+  assert.equal(first.inflight(), 0);
+});

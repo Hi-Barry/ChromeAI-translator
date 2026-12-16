@@ -31,6 +31,9 @@
  *       inflight() -> number           正在执行的**预取**数（恒 ≤ max）
  *       pending() -> number            排队等待中的预取数
  *   }
+ *   PrefetchPolicy.getSharedLimiter() -> limiter
+ *       全页共享的预取限流器（同一隔离世界内选区预取与区块/PDF 预取共用 2 路预算；
+ *       各自的预取不单独开预算，否则总预取并发会翻倍）
  *
  * 双模式加载：浏览器 top-level var 全局，node require（module.exports）。
  * 无 top-level chrome/DOM 依赖，纯逻辑。
@@ -191,13 +194,26 @@ var PrefetchPolicy = (function () {
     };
   }
 
+  /**
+   * 全页共享的预取限流器（惰性单例）。
+   * 选区（content.js）与区块/PDF（page-translate.js）在同一隔离世界共享全局，
+   * 各自 createLimiter 会让「预取最多两路」变成四路；统一从这里取。
+   */
+  var sharedLimiter = null;
+
+  function getSharedLimiter() {
+    if (!sharedLimiter) sharedLimiter = createLimiter(MAX_CONCURRENCY);
+    return sharedLimiter;
+  }
+
   return {
     MAX_CHARS: MAX_CHARS,
     MAX_CONCURRENCY: MAX_CONCURRENCY,
     countCodePoints: countCodePoints,
     shouldPrefetch: shouldPrefetch,
     decide: decide,
-    createLimiter: createLimiter
+    createLimiter: createLimiter,
+    getSharedLimiter: getSharedLimiter
   };
 })();
 
