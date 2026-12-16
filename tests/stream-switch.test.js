@@ -38,11 +38,17 @@ test('设置页读写与保存白名单包含 streamOutput', () => {
   assert.match(js, /streamOutput:\s*dom\.streamOutput\.checked/, 'saveSettings 未写入 streamOutput');
 });
 
-test('后台按 streamOutput 决定是否发 stream:true（关闭时仍须保证出结果）', () => {
+test('streamOutput 的决定权只有一处：组装层按开关决定 stream:true / needsStreaming', () => {
+  const assembly = read('remote-assembly.js');
+  assert.match(assembly, /config\.streamOutput/, '组装层必须读取 streamOutput');
+  assert.match(assembly, /stream:\s*streamEnabled|stream:\s*false/, '关闭时请求体必须带 stream:false');
+  assert.match(assembly, /needsStreaming/, '组装层必须同时决定 needsStreaming');
+
+  // 调用方不得再覆写组装结果：两处决定流式与否＝规则分叉，迟早漂移
   const bg = read('background.js');
-  assert.match(bg, /config\.streamOutput/, 'background.js 必须读取 streamOutput');
-  assert.match(bg, /streamOutput[\s\S]{0,240}body\.stream/, '关闭时必须把请求体的 stream 置为 false');
-  assert.match(bg, /needsStreaming/, '非流式请求不得再按 SSE 读取');
+  assert.doesNotMatch(bg, /assembled\.body\.stream\s*=/, 'background.js 不得覆写组装层的 body.stream');
+  assert.doesNotMatch(bg, /assembled\.needsStreaming\s*=/, 'background.js 不得覆写组装层的 needsStreaming');
+  assert.match(bg, /needsStreaming/, 'background.js 仍须按组装结果决定读取路径（SSE / JSON）');
 });
 
 test('后台把长连接的中止信号传给 HTTP 深模块（三个中止点靠它生效）', () => {
