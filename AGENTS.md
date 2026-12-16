@@ -20,7 +20,7 @@
 
 **流式输出**：远程文本请求一律以 `stream:true` 发出（不再只对思考模型生效）。正文增量经内容脚本/侧边栏到后台的长连接推送，按 50ms 合并进结果区；思考模型的推理只驱动「思考中 · Ns」计时，推理原文不渲染。设置页「流式输出」开关（`streamOutput`，默认开）供第三方代理在流式下报错时退回一次性请求。
 
-**预翻译**（远程模式，`prefetchTranslation`）：在翻译图标出现、进入区块选段模式时，提前翻译少量 ≤100 码点的短文本；产物只进内存缓存，用户真的点击命中后才提升为正式缓存条目落盘。
+**预翻译**（远程模式，`prefetchTranslation`）：在翻译图标出现、进入区块选段模式时，提前翻译少量 ≤100 码点的短文本（选段模式取首屏内最多 3 块）；产物只进内存缓存，用户真的点击命中后才提升为正式缓存条目落盘。
 
 纯原生 JS，零构建步骤，无任何 npm 依赖。PDF.js v6.5.438（手动 vendored）实现 PDF 查看与翻译。
 
@@ -59,7 +59,7 @@ manifest.json
  │    ├── remote-assembly.js — 远程请求组装（buildTextRequest 一律 stream:true，思考参数按厂商分支）
  │    ├── stream-channel.js — 长连接通道（客户端/服务端：增量·思考心跳·完成·错误·取消）
  │    ├── delta-buffer.js — 增量合并缓冲（50ms 节流，完成时整段写一次）
- │    ├── prefetch-policy.js — 预取策略（#77/#78 交付：≤100 码点、首屏最多 3 块、并发预算、只进内存）
+ │    ├── prefetch-policy.js — 预取策略（shouldPrefetch/decide：码点 ≤100 门槛 + 开关/生效模式门控；getSharedLimiter：全页共享 2 路限流器）
  │    ├── code-fragments.js — 内联 <code> 占位符（翻译前占位、译文还原）
  │    ├── toast.js — 页面轻提示唯一实现（Toast.show，info/warn/error 三色）
  │    └── message-utils.js — 消息协议（handleTabMessage 广播核对 / isExtensionPage）
@@ -121,7 +121,7 @@ manifest.json
 | 方向 | `type` | 用途 |
 |------|--------|------|
 | 客户端 → 后台 | `translate` | 发起流式翻译 `{ requestId, text }` |
-| 客户端 → 后台 | `cancel` | 中止在途请求：弹窗关闭、重新翻译/清除、预取被更新的选中取代；长连接断开时后台自行中止该连接上全部在途请求 |
+| 客户端 → 后台 | `cancel` | 中止在途请求：弹窗关闭、重新翻译/清除、预取被更新的选中取代、选段模式退出/PDF 翻页；长连接断开时后台自行中止该连接上全部在途请求 |
 | 后台 → 客户端 | `delta` | 正文增量 `{ delta }`（推理原文不走这里） |
 | 后台 → 客户端 | `thinking` | 思考心跳 `{ seconds }`，每秒一次，UI 显示「思考中 · Ns」 |
 | 后台 → 客户端 | `done` | 完成 `{ translation, mode }`；网关无视 `stream` 返回普通 JSON 时也只发这一条（整段一次渲染） |
@@ -132,7 +132,7 @@ manifest.json
 - **普通页 vs 扩展页**：`sendTabTrigger()` 检测 `tab.url.startsWith('chrome-extension://')`，普通页用 `chrome.tabs.sendMessage`，扩展页用 `chrome.runtime.sendMessage`（广播，接收方用 `chrome.tabs.getCurrent()` 核对 `_targetTabId`）。
 - **content.js ↔ image-translate.js**：直接调用 `window.__aiTranslatorShowImagePopup/Error/Loading`（同一 content script 隔离世界，无 IPC 往返；CustomEvent 兜底路径已删除）。
 - **page-translate.js → image-translate.js**：FAB 菜单通过 `window.dispatchEvent(new CustomEvent('ai-translator:trigger-image-picker'))` 触发。
-- **content_scripts 只有一个入口**：共享模块与页面脚本按依赖顺序在 `manifest.json` 的同一条 `content_scripts[0]` 中声明一次（`config → text-split → translation-cache → cache-context → request-generation → message-utils → stream-channel → delta-buffer → code-fragments → toast → content/page/image`）。重复声明会重复执行（`translation-cache` 重跑会重置 LRU），`tests/code-health.test.js` 守卫这份顺序。
+- **content_scripts 只有一个入口**：共享模块与页面脚本按依赖顺序在 `manifest.json` 的同一条 `content_scripts[0]` 中声明一次（`config → text-split → translation-cache → cache-context → request-generation → message-utils → stream-channel → delta-buffer → prefetch-policy → code-fragments → toast → content/page/image`）。重复声明会重复执行（`translation-cache` 重跑会重置 LRU），`tests/code-health.test.js` 守卫这份顺序。
 - **长连接 vs 广播**：流式调用一律走长连接；扩展页（PDF viewer）里的 `_targetTabId` 广播核对只服务一次性 `trigger-*` 消息。
 - **config.js 多重加载**：service worker 用 `importScripts`，options/sidepanel 用 `<script>`，content script 在 manifest 中声明。确保所有修改兼容三种上下文。
 
@@ -184,7 +184,7 @@ manifest.json
 # 纯逻辑模块测试（Node 内置 runner，零 npm 依赖）:
 node --test
 
-# 浏览器冒烟测试（真实 Chrome + 内置 mock，零 npm 依赖；当前 79 条 check 断言）:
+# 浏览器冒烟测试（真实 Chrome + 内置 mock，零 npm 依赖；当前 132 条 check 断言）:
 node scripts/e2e/smoke.mjs                 # 默认 headless
 node scripts/e2e/smoke.mjs --headed        # 可见窗口排查
 CHROME_PATH=/path/to/chrome node scripts/e2e/smoke.mjs
@@ -231,7 +231,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 
 ### 存储策略
 
-- **`chrome.storage.sync`**：用户配置（`DEFAULT_CONFIG` 当前 26 个键，含 UI 主题 `uiTheme`、流式开关 `streamOutput` 与调试开关 `debugLog`）。`get(DEFAULT_CONFIG)` 自动合并默认值。
+- **`chrome.storage.sync`**：用户配置（`DEFAULT_CONFIG` 当前 27 个键，含 UI 主题 `uiTheme`、流式开关 `streamOutput`、预翻译开关 `prefetchTranslation` 与调试开关 `debugLog`）。`get(DEFAULT_CONFIG)` 自动合并默认值。
 - **`chrome.storage.local`**：弹窗位置 `popupPos`（拖动持久化，无需跨设备同步，避开 sync 写入配额）与译文缓存 `translation_cache_v1`（值为 `{ [cacheKey]: 译文 }`）。
 - **`localStorage`**：仅 sidepanel.js 存翻译历史（键 `sidepanel_history`，上限取配置 `historyLimit`，默认 300 条）。
 - **实时同步**：`chrome.storage.onChanged` 监听在 content.js、options.js、sidepanel.js、cache-context 中都有。
@@ -288,7 +288,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | page-translate.js IIFE 闭包 | `pickerActive`, `currentPick`, `fabDismissed`, `blockCache`, `pageAllTranslating` 等 | page-translate.js |
 | image-translate.js IIFE 闭包 | `pickerActive`, `isDragging` 等 | image-translate.js |
 | sidepanel.js 全局 | `_resultText`, `_resultMode`, `_stream`（active/pinned）, `_streamRequest`, `dom` 引用 | sidepanel.js |
-| 持久化配置 | `chrome.storage.sync`（26 个键） | 全局 |
+| 持久化配置 | `chrome.storage.sync`（27 个键） | 全局 |
 | 弹窗位置 | `chrome.storage.local['popupPos']` | content.js |
 | sidepanel 历史 | `localStorage['sidepanel_history']`（上限 `historyLimit`，默认 300） | sidepanel.js |
 
@@ -298,7 +298,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 
 | 文件 | 核心职责 |
 |------|----------|
-| `config.js` | 唯一配置枢纽：默认值（含 `streamOutput`）、**模型清单（`TEXT_MODEL_OPTIONS`/`IMAGE_MODEL_OPTIONS`/`PROVIDER_BASE_URLS`/`PROVIDER_PRESETS`）**、`LEGACY_MODEL_MAP` 与 `migrateModelConfig()`、`THINKING_MODEL_PATTERNS`、`detectProvider()`、语言映射、错误消息、工具函数、`debugLog()` 开关 |
+| `config.js` | 唯一配置枢纽：默认值（含 `streamOutput` 与 `prefetchTranslation`）、**模型清单（`TEXT_MODEL_OPTIONS`/`IMAGE_MODEL_OPTIONS`/`PROVIDER_BASE_URLS`/`PROVIDER_PRESETS`）**、`LEGACY_MODEL_MAP` 与 `migrateModelConfig()`、`THINKING_MODEL_PATTERNS`、`detectProvider()`、语言映射、错误消息、工具函数、`debugLog()` 开关 |
 | `manifest.json` | MV3 清单：权限、content_scripts（单入口、依赖顺序）、background、快捷键、side_panel |
 | `background.js` | Service Worker：翻译路由/执行、PDF 拦截、右键菜单、侧边栏 |
 | `content.js` | Content Script：文本选择弹窗、CSS 适配、拖动/缩放（缓存经缓存上下文模块） |
@@ -311,7 +311,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | `http-request.js` | HTTP 深模块：错误归一/超时/重试/SSE 增量出口（onDelta/onReasoning）/外部中止（signal）/错误携带 partial，fetch 可注入（request seam） |
 | `stream-channel.js` | 长连接通道：createClient（translate/request/cancelAll/dispose）+ createServer（handlePort），按 requestId 推送增量/思考心跳/完成/错误并中止 |
 | `delta-buffer.js` | 增量合并缓冲：50ms 窗口把高频增量合并为整段写入，finish 整段写一次（读屏只播一次） |
-| `prefetch-policy.js` | 预取策略（#77/#78 交付）：≤100 码点门槛、图标出现/选段模式触发、首屏最多 3 块、并发预算、结果只进内存 |
+| `prefetch-policy.js` | 预取策略（纯逻辑）：`shouldPrefetch` 按码点 ≤100 判定（`[[cN]]` 按代码实际长度计入）、`decide` 单点门控（开关 + 实际生效模式 + 门槛）、`createLimiter`/`getSharedLimiter` 全页共享 2 路并发（用户请求优先、`bump` 提队首）；选区图标与选段模式两个触发点共用 |
 | `cache-context.js` | 缓存上下文模块：getCache/setCache/withCache（同键在途去重、memoryOnly 预取），语言/生效引擎经 storage 订阅单点维护（cache store seam） |
 | `translation-cache.js` | 共享缓存模块：键 `v2\|目标语言\|engineId\|原文`（远程含模型 + 端点摘要），内存 LRU 100 + `chrome.storage.local`（800 条、500ms 防抖），IndexedDB 仅测试回退 |
 | `builtin-ai-core.js` | 本地 AI 纯核：TIMEOUTS/withTimeout/detectSourceLanguage/formatDiagnosticError，注入 MAIN world 注册全局（源码单份，node 可测） |
@@ -340,10 +340,10 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 
 > **权威来源**：`config.js` 的 `DEFAULT_CONFIG`（sync 默认值）与 `CACHE_STORAGE_KEY`（缓存键）。本节只解释分组意图，不复制完整键表，避免与代码漂移。
 
-- **chrome.storage.sync（`DEFAULT_CONFIG`，当前 26 个键；`prefetchTranslation` 接入后 27 个）**：文本/图片翻译的 API 配置、UI 偏好（含 `fabPos`）、功能开关、`historyLimit`、`debugLog`，以及 `streamOutput`（默认 `true`，「流式输出」逃生门）。
+- **chrome.storage.sync（`DEFAULT_CONFIG`，当前 27 个键）**：文本/图片翻译的 API 配置、UI 偏好（含 `fabPos`）、功能开关、`historyLimit`、`debugLog`，以及 `streamOutput`（默认 `true`，「流式输出」逃生门）与 `prefetchTranslation`（默认 `true`，仅远程生效的预翻译开关）。
 - **chrome.storage.local**：弹窗位置 `popupPos`（高频写入，避开 sync 配额）与译文缓存 `translation_cache_v1`（`{ [cacheKey]: 译文 }`）。
 - **IndexedDB**：仅在无 `chrome.storage.local` 的环境（node 测试）作为缓存回退，不再写入被访问网站的 origin。
-- **预翻译开关 `prefetchTranslation`**：默认 `true`，**仅远程模式生效**；本地模式置灰、不预取（每次调用都重建翻译器实例，冷启动预取是负收益）。#77/#78 交付时加入 `DEFAULT_CONFIG` 并同步本节；预取产物只进内存，命中后才落盘。
+- **预翻译开关 `prefetchTranslation`**：默认 `true`，**仅远程模式生效**；本地模式置灰、不预取（每次调用都重建翻译器实例，冷启动预取是负收益）。触发点只有两个：选区翻译图标出现（≤100 码点）与进入选段模式（首屏内最多 3 个短块）；预取产物只进内存，命中后才落盘。
 
 `loadConfig()` 从 storage.sync 加载并合并 `DEFAULT_CONFIG`。`getEffectiveMode()` 在 REMOTE 无 API Key 时自动降级 LOCAL。
 
@@ -408,11 +408,11 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 
 > **UI/交互结论必须来自实测**：视觉、布局、动画、命中区域等判断以 `scripts/e2e/smoke.mjs` 或浏览器实测数据为准，不得只凭阅读 CSS 下结论——本仓库审计中仅凭 CSS 阅读得出的 4 条判断经实测后被证伪。
 
-- **测试设施**：`node --test` 覆盖纯逻辑与源码级守卫（`tests/` 目录，零 npm 依赖，当前 344 条）。`tests/code-health.test.js` 守卫 toast 单实现 / manifest 单入口且脚本顺序固定 / pdf-viewer 脚本顺序 / 选中文本不进控制台 / AGENTS.md 版本号与 manifest 一致。
-- **浏览器 e2e（79 条 `check()` 断言，随票增长）**：`node scripts/e2e/smoke.mjs` 用真实 Chrome + 内置 mock 端点跑装载、设置页、选区/流式/降级、整页、PDF 全链路，零 npm 依赖，退出码 0 表示全绿。
+- **测试设施**：`node --test` 覆盖纯逻辑与源码级守卫（`tests/` 目录，零 npm 依赖，当前 408 条）。`tests/code-health.test.js` 守卫 toast 单实现 / manifest 单入口且脚本顺序固定 / pdf-viewer 脚本顺序 / 选中文本不进控制台 / AGENTS.md 版本号与 manifest 一致。
+- **浏览器 e2e（132 条 `check()` 断言，随票增长）**：`node scripts/e2e/smoke.mjs` 用真实 Chrome + 内置 mock 端点跑装载、设置页、选区/流式/降级、整页、PDF 全链路，零 npm 依赖，退出码 0 表示全绿。
   - `CHROME_PATH` 指定浏览器；`--headed` 打开可见窗口排查。
   - 并行跑多个 worktree 时必须分开端口：`E2E_CDP_PORT`（调试端口，默认 9333）与 `E2E_FIXTURE_PORT`（mock 端点，默认 8899），否则互相抢占。
-  - SSE 分片 mock 的延迟开关：`E2E_STREAM_DELAY_MS`（分片间隔，默认 120）与 `E2E_STREAM_TAIL_MS`（尾包前等待，默认 500）；拉长可让「首个增量早于完成」的断言不受调度抖动影响。夹具按文本标记选行为：`[stream]`/`[burst]` 正常分片、`[think]` 先推理后正文、`[abortmid]` 吐两片后断连、`[sseempty]` 声明流式但为空。
+  - SSE 分片 mock 的延迟开关：`E2E_STREAM_DELAY_MS`（分片间隔，默认 120）与 `E2E_STREAM_TAIL_MS`（尾包前等待，默认 500）；拉长可让「首个增量早于完成」的断言不受调度抖动影响。夹具按文本标记选行为：`[stream]`/`[burst]` 正常分片（后者密集分片）、`[think]` 先推理后正文、`[abortmid]` 吐两片后断连（仅首次请求，第二次用于验证重试）、`[sseempty]` 声明流式但为空、`[slow]` 稀疏分片（把「进行中」拖过 8 秒）、`[prefail]` mock 直接返回 400、`[delay]` 延迟 2 秒返回普通 JSON（制造「预取在途、用户已点」窗口）、预取用例 `[prefetch]`/`[prefetch-long]`（>100 码点）/`[prefetch-off]`（开关关闭）、选段模式夹具 `[pk-a]`/`[pk-b]`/`[pk-c]`（首屏三个短块）、`[pk-long]`（超门槛）、`[pk-far]`（首屏之外，`margin-top` 拉到 2400px）。
 - **验证方式**：纯逻辑之外的行为以 e2e 或浏览器实测为准；IndexedDB 回退、真实第三方 API 仍手工验证（加载解压扩展 → 设置页填 key/model → 测试连接）。
 - **已知边界条件**（新增功能时必检）：
   - PDF viewer 中所有 UI 元素必须挂 `documentElement` + capture 事件 + `setProperty('z-index', ...)`。
@@ -420,6 +420,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
   - 新 storage 字段需要同步更新 `DEFAULT_CONFIG`、设置页控件与保存白名单、读取方（content/background）与 `chrome.storage.onChanged` 监听器。
   - 新增流式入口：必须接 background 的 `partial` 透传与中止句柄（长连接断开/弹窗关闭/预取被取代），并保留 `streamOutput:false` 的一次性路径。
   - 新增预取入口：结果必须走 `CacheContext.withCache(..., { memoryOnly: true })`（只进内存、命中才落盘），失败静默。
+  - 选段模式预取的枚举范围：只取**视口内**的叶子文本块（复用整页收集器后再与视口求交集），按**光标距离**升序、等距按文档顺序；同一页同一段文本只外发一次；每次进入最多 3 个（`PICKER_PREFETCH_MAX`）。PDF 只取**当前页**（光标所在页优先，否则视口内可见面积最大的一页），翻页防抖 180ms 后先 `cancelPage` 中止旧页在途预取再取新页；退出模式 `cancelAll` 中止全部在途（被点击接管的除外），排队中的不再发车。
   - 图片翻译和文本翻译使用独立的 API 配置，互不影响。
   - `chrome.storage.sync` 有写入频率限制（1800次/小时，120次/分钟）；弹窗位置已改存 local，宽高写入有 1.5s 防抖。
   - 侧边栏本地翻译时不能直接读活动页（`frame with ID 0 is showing error page` 已修复）— 改用 background 中转。
@@ -437,8 +438,8 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 9. **chrome.storage.sync 写入配额** — 弹窗位置已存 local；宽高写入 1.5s 防抖。
 10. **纯逻辑共享模块（`text-split.js`/`sse-parser.js`/`translation-cache.js`/`cache-context.js`/`request-generation.js`/`http-request.js`/`remote-assembly.js`/`stream-channel.js`/`delta-buffer.js`/`prefetch-policy.js`/`code-fragments.js`/`toast.js`/`message-utils.js`）双模式加载** — top-level 无 chrome/DOM 依赖；浏览器用全局 var 绑定，node 用 `module.exports`；改动后必须跑 `node --test` 且同步更新 `manifest.json` content_scripts 与 `pdf-viewer.html` 的 `<script>` 列表。
 11. **共享模块只在唯一的 content_scripts 入口按依赖顺序声明一次** — 重复声明会重复执行（`translation-cache.js` 重跑会重置 LRU）；新模块要同时加进 `manifest.json`、`pdf-viewer.html` 的 `<script>` 列表和 `tests/code-health.test.js` 的顺序断言。
-12. **流式中途超时/断流：保留半截，半截不写缓存** — 已渲染文本灰化留在原处（可选中复制），下方出现错误条与「重试」；缓存只在成功 resolve 时回填，半截只存在于界面。出现增量后禁止降级重发（会重复渲染并白烧配额）；后台只在长连接断开、弹窗关闭、预取被更新的选中取代三个时点中止，整页/PDF 批量仍走代际语义（丢弃陈旧结果，不逐条中止）。
-13. **预取结果只进内存、命中才落盘** — `withCache(..., { memoryOnly: true })` 只写 LRU；同键真实请求加入在途 Promise 或真实命中时才提升为正式条目写持久层。预取失败完全静默；触发点只有翻译图标出现与进入选段模式，**不做「选中即发」**（用户放弃选中的比例不低，那等于无意图外发）。
+12. **流式中途超时/断流：保留半截，半截不写缓存** — 已渲染文本灰化留在原处（可选中复制），下方出现错误条与「重试」；缓存只在成功 resolve 时回填，半截只存在于界面。出现增量后禁止降级重发（会重复渲染并白烧配额）；中止来自客户端 cancel（弹窗关闭、重新翻译/清除、预取被更新的选中取代、选段模式退出 / PDF 翻页）与长连接断开，整页/PDF 批量仍走代际语义（丢弃陈旧结果，不逐条中止）。
+13. **预取结果只进内存、命中才落盘** — `withCache(..., { memoryOnly: true })` 只写 LRU；同键真实请求加入在途 Promise 或真实命中时才提升为正式条目写持久层。预取失败完全静默；触发点只有翻译图标出现与进入选段模式，**不做「选中即发」**（用户放弃选中的比例不低，那等于无意图外发）。选段模式只在首屏、光标附近取 ≤3 个短块；PDF 只取当前页，翻页/退出即中止旧页与在途。
 14. **本地模式不预取** — 本地每次调用都要重建 Translator 实例、首次还可能触发模型下载，冷启动预取是净负收益；等实例复用落地后才值得开。远程预取会把未点击的短文本发给翻译 API，设置页必须内联写明这一点。
 15. **划词弹窗的控件全部在顶部右侧，只放图标不放文字** — `content.js` 的弹窗头部是
     「左侧占位 + 中间提手 + 右侧图标组」三段式 flex（`translator-header-spacer` /

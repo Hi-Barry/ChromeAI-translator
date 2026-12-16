@@ -31,7 +31,7 @@ If you want the offline AI mode, also enable:
 - PDF files: opens in a built-in PDF viewer with translation support
 - Side panel (chrome sidePanel API): type or paste text to translate, view history
 - Streaming output (remote): translations grow word by word in the popup and side panel; thinking models show "Thinking · Ns" instead of dumping their reasoning. If a third-party proxy rejects `stream`, turn it off in Options → 流式输出
-- Pre-translation (remote only): short text (≤100 characters) is translated as soon as the selection icon appears, and up to 3 nearby blocks when region-picker mode starts — clicking later is instant
+- Pre-translation (remote only): short text (≤100 code points) is translated as soon as the selection icon appears, and up to 3 short blocks on the first screen (viewport) are prefetched when region-picker mode starts — clicking later is instant
 
 ## Translation backends
 
@@ -44,7 +44,7 @@ No key configured = falls back to offline mode automatically.
 
 ### Privacy in remote mode
 
-Turning on pre-translation means the extension sends short text you have **not clicked yet** to the translation API: up to 100 characters under the selection icon, plus up to 3 nearby blocks when you enter region-picker mode. Prefetched results stay **in memory only** — they are written to the extension's on-disk cache only after you actually click (or otherwise translate) that text. You can turn pre-translation off in Options; the toggle shows the same note inline.
+Turning on pre-translation means the extension sends short text you have **not clicked yet** to the translation API: up to 100 code points under the selection icon, plus up to 3 short blocks on the first screen (viewport) when you enter region-picker mode. Prefetched results stay **in memory only** — they are written to the extension's on-disk cache only after you actually click (or otherwise translate) that text. You can turn pre-translation off in Options; the toggle shows the same note inline.
 
 Local (on-device) mode never prefetches: each call rebuilds the translator instance, so prefetching would only make cold starts slower.
 
