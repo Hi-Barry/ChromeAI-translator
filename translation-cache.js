@@ -1,10 +1,17 @@
 /**
  * 翻译缓存模块 - 划词弹窗与区块翻译共享
  *
- * 键 = `${targetLanguage}|${mode}|${text}`（语言维度防止换语言后命中旧译文）
+ * 键 = `${KEY_VERSION}|${targetLanguage}|${engineId}|${text}`
+ *
+ * engineId 是「实际产出这条译文的引擎」标识：
+ *  - 本地：'local'（模型/端点维度无意义，换模型不该让本地产物失效）
+ *  - 远程：'remote:<模型>:<端点摘要>'（换模型/换端点后旧译文不得命中）
+ * 版本号保证换代后旧条目自然失效（不做迁移）；端点只留摘要，键长度可控。
+ *
  * 实现 = 内存 LRU（上限 100，get/set 均提升最近使用）
  *        + 持久层：扩展存储 chrome.storage.local（跨站/跨会话共享，不落页面域）；
  *          node 测试等无扩展存储的环境回落到 IndexedDB
+ *        预取（options.memoryOnly）只进 LRU、不写持久层；被真实命中时提升为正式条目落盘。
  *
  * 双模式加载：
  *  - 浏览器：top-level var 绑定为全局变量，content script / pdf-viewer <script> 直接引用
@@ -15,13 +22,67 @@
 var TranslationCache = (function () {
   var MAX_SIZE = 100;
   var map = new Map();
+  // 仅内存条目的键集合：预取产物不落盘，命中时提升（写入持久层并移出本集合）
+  var memoryOnlyKeys = new Set();
+  // 缓存键格式版本：升级即让旧条目全部失效（键里出现旧前缀，自然不命中）
+  var KEY_VERSION = 'v2';
   var DB_NAME = 'ChromeAITranslateCache';
   var DB_VERSION = 2;
   var STORE_NAME = 'translations';
   var _db = null;
 
-  function cacheKey(text, targetLanguage, mode) {
-    return (targetLanguage || '') + '|' + (mode || '') + '|' + text;
+  /**
+   * 引擎描述归一：接受对象 { mode, model, endpoint }，也兼容只传模式字符串
+   * @returns {{mode: string, model: string, endpoint: string}}
+   */
+  function normalizeEngine(engine) {
+    if (engine && typeof engine === 'object') {
+      return {
+        mode: engine.mode || '',
+        model: engine.model || '',
+        endpoint: engine.endpoint || ''
+      };
+    }
+    return { mode: engine || '', model: '', endpoint: '' };
+  }
+
+  /**
+   * 端点归一：去首尾空白与尾斜杠；只有 scheme/host 转小写（路径大小写可能有意义）
+   */
+  function normalizeEndpoint(url) {
+    var s = String(url || '').trim();
+    if (!s) return '';
+    s = s.replace(/\/+$/, '');
+    var m = s.match(/^([a-z]+:\/\/)([^\/]*)([\s\S]*)$/i);
+    if (m) s = m[1].toLowerCase() + m[2].toLowerCase() + m[3];
+    return s;
+  }
+
+  /**
+   * 端点摘要：FNV-1a 32 位 → base36 短串。
+   * 只用于区分端点（不是安全哈希）；键里放摘要而不是整条 URL，避免持久层键过长。
+   */
+  function endpointDigest(url) {
+    var s = normalizeEndpoint(url);
+    if (!s) return '';
+    var h = 0x811c9dc5;
+    for (var i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return h.toString(36);
+  }
+
+  function engineId(engine) {
+    var e = normalizeEngine(engine);
+    if (e.mode === 'remote') {
+      return 'remote:' + e.model + ':' + endpointDigest(e.endpoint);
+    }
+    return e.mode || '';
+  }
+
+  function cacheKey(text, targetLanguage, engine) {
+    return KEY_VERSION + '|' + (targetLanguage || '') + '|' + engineId(engine) + '|' + text;
   }
 
   // 打开超时：另一个标签页持旧连接导致升级被阻塞（onblocked）时，不能永远挂起。
@@ -80,8 +141,11 @@ var TranslationCache = (function () {
   // node 测试 / 无扩展存储环境回落到 IndexedDB（保持既有测试与降级行为）。
   var PERSIST_LIMIT = 800;
   var WRITE_DEBOUNCE_MS = 500;
+  // 存储键沿用 config.js 的 CACHE_STORAGE_KEY（不跟着键格式版本改名：
+  // 旧条目留在原处，靠插入顺序淘汰自然清理，设置页「清除缓存」也能一次清干净）
   var storageKey = (typeof CACHE_STORAGE_KEY === 'string' && CACHE_STORAGE_KEY) || 'translation_cache_v1';
   var mirror = null;        // { cacheKey: value }
+  var mirrorLoading = null; // 首次加载的同一个 Promise（并发写入必须落到同一个镜像）
   var writeTimer = null;
   var watchedArea = null;
 
@@ -107,16 +171,20 @@ var TranslationCache = (function () {
 
   function loadMirror() {
     if (mirror) return Promise.resolve(mirror);
+    // 首次加载期间的并发写入共用同一份镜像：否则每条写入各建一个 {key: value}，
+    // 后完成的覆盖先完成的，持久层会丢条目（批量翻译时一次丢几百条）。
+    if (mirrorLoading) return mirrorLoading;
     var area = extensionStorage();
     if (!area) return Promise.resolve(null);
     cleanupLegacyDb();
-    return area.get(storageKey).then(function (res) {
+    mirrorLoading = area.get(storageKey).then(function (res) {
       mirror = (res && res[storageKey]) || {};
       return mirror;
     }).catch(function () {
       mirror = {};
       return mirror;
     });
+    return mirrorLoading;
   }
 
   function pruneMirror() {
@@ -155,6 +223,7 @@ var TranslationCache = (function () {
       if (next && mirror && JSON.stringify(next) === JSON.stringify(mirror)) return;
       mirror = next && typeof next === 'object' ? next : {};
       map.clear();
+      memoryOnlyKeys.clear();
     });
   }
 
@@ -229,14 +298,19 @@ var TranslationCache = (function () {
 
   /**
    * 同步快路径：内存 LRU 查找（命中提升为最近使用）
+   * 预取条目（memoryOnly）在这里被真实命中时提升为正式条目：写持久层并移出仅内存集合。
    * @returns {string|undefined}
    */
-  function get(text, targetLanguage, mode) {
-    var key = cacheKey(text, targetLanguage, mode);
+  function get(text, targetLanguage, engine) {
+    var key = cacheKey(text, targetLanguage, engine);
     if (!map.has(key)) return undefined;
     var value = map.get(key);
     map.delete(key);
     map.set(key, value);
+    if (memoryOnlyKeys.has(key)) {
+      memoryOnlyKeys.delete(key);
+      persist(key, value);
+    }
     return value;
   }
 
@@ -244,8 +318,8 @@ var TranslationCache = (function () {
    * 异步持久化查找：内存未命中时查 IndexedDB（调用方负责用 set 回填）
    * @returns {Promise<string|undefined>}
    */
-  function getPersisted(text, targetLanguage, mode) {
-    var key = cacheKey(text, targetLanguage, mode);
+  function getPersisted(text, targetLanguage, engine) {
+    var key = cacheKey(text, targetLanguage, engine);
     if (extensionStorage()) {
       watchStorage();
       return storageGet(key);
@@ -254,17 +328,24 @@ var TranslationCache = (function () {
   }
 
   /**
-   * 写入：内存 LRU（带逐出）+ IndexedDB fire-and-forget
+   * 写入内存 LRU（带逐出）；被逐出的条目同时清掉「仅内存」标记
    */
-  function set(text, targetLanguage, mode, value) {
-    var key = cacheKey(text, targetLanguage, mode);
+  function remember(key, value) {
     if (map.has(key)) {
       map.delete(key);
     }
     if (map.size >= MAX_SIZE) {
-      map.delete(map.keys().next().value);
+      var evicted = map.keys().next().value;
+      map.delete(evicted);
+      memoryOnlyKeys.delete(evicted);
     }
     map.set(key, value);
+  }
+
+  /**
+   * 写持久层（fire-and-forget）：扩展存储优先，无扩展环境回落 IndexedDB
+   */
+  function persist(key, value) {
     if (extensionStorage()) {
       watchStorage();
       storageSet(key, value);
@@ -274,10 +355,32 @@ var TranslationCache = (function () {
   }
 
   /**
+   * 写入：内存 LRU（带逐出）+ 持久层 fire-and-forget
+   *
+   * @param {string} text
+   * @param {string} targetLanguage
+   * @param {string|Object} engine 引擎描述（见 cacheKey）
+   * @param {string} value
+   * @param {Object} [options] { memoryOnly: true } = 预取产物，只进内存、不落盘；
+   *        被 get 真实命中时再提升为正式条目（见 get）。
+   */
+  function set(text, targetLanguage, engine, value, options) {
+    var key = cacheKey(text, targetLanguage, engine);
+    remember(key, value);
+    if (options && options.memoryOnly) {
+      memoryOnlyKeys.add(key);
+      return;
+    }
+    memoryOnlyKeys.delete(key);
+    persist(key, value);
+  }
+
+  /**
    * 清空全部缓存（内存 + IndexedDB）
    */
   function clear() {
     map.clear();
+    memoryOnlyKeys.clear();
     if (extensionStorage()) {
       watchStorage();
       storageClear();
@@ -288,7 +391,9 @@ var TranslationCache = (function () {
 
   return {
     MAX_SIZE: MAX_SIZE,
+    KEY_VERSION: KEY_VERSION,
     cacheKey: cacheKey,
+    endpointDigest: endpointDigest,
     get: get,
     getPersisted: getPersisted,
     set: set,
