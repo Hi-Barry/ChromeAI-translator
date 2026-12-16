@@ -29,6 +29,8 @@ var _resultText = '';
 var _resultMode = '';
 var _lastSource = '';
 var _historyLimit = 300;
+// 「流式输出」开关（默认开）：关闭后与 content.js 一样退回一次性请求 + 一次性渲染
+var _streamOutput = true;
 
 // ==================== 流式翻译状态 ====================
 // 距底部多少像素以内算“仍贴底”：超出后视为用户主动上滚，新内容不再抢滚动位置
@@ -279,18 +281,33 @@ function requestTranslationOnce(text) {
 }
 
 /**
- * 流式翻译（长连接）：增量逐片回调，完成时 resolve 完整译文。
- * 返回 #75 request() 的句柄 { requestId, promise, cancel }：cancel() 通知后台中止在途请求。
- * 只有传输层失败（建连失败/连接断开）才降级到一次性通道；
- * 后台返回的翻译错误原样抛出，避免失败后偷偷重发一次请求。
+ * 翻译请求入口：默认走流式长连接，两种情况退回一次性通道——
+ *  1) 「流式输出」开关关闭（与 content.js 的旧路径一致）；
+ *  2) 传输层失败（建连失败/连接断开）且**尚未渲染任何增量**。
+ * 已出现过增量还重发，会在结果区出现重复文本并白烧配额（与 content.js 的 sawDelta 守卫同一条规则）；
+ * 后台返回的翻译错误原样抛出，绝不偷偷重发。
+ *
+ * @returns {{requestId: ?string, promise: Promise, cancel: Function}}
+ *          句柄形状与 #75 request() 一致，cancel() 通知后台中止在途 fetch。
  */
 function requestTranslationStream(text, onDelta) {
-  var handle = streamClient.request(text, { onDelta: onDelta });
+  if (_streamOutput === false) {
+    return { requestId: null, promise: requestTranslationOnce(text), cancel: function () {} };
+  }
+  var sawDelta = false;
+  var handle = streamClient.request(text, {
+    onDelta: onDelta ? function (delta) {
+      sawDelta = true;
+      onDelta(delta);
+    } : null
+  });
   var promise = handle.promise.then(function (response) {
     if (!response || !response.translation) throw new Error('翻译结果为空');
     return { translation: response.translation, mode: response.mode || '' };
   }, function (error) {
     if (!error || error.transport !== true) throw error;
+    // 已有半截：保持原样上抛（带 transport 标志），由调用方保留半截 + 报错，绝不重发
+    if (sawDelta) throw error;
     return requestTranslationOnce(text);
   });
   // 降级到一次性通道后句柄已结算，cancel() 是空操作（该请求靠代际丢弃结果）
@@ -346,8 +363,17 @@ function runTranslation(text) {
     setLoading(false);
     writer.cancel();
     var message = error && error.message ? error.message : '翻译失败';
-    var keepPartial = _stream.active;
-    if (keepPartial) endStreamView();
+    // 半截保留：已经渲染过的增量，或后台随错误带回的 partial（可能比已渲染的更完整）
+    var partial = error && typeof error.partial === 'string' ? error.partial.trim() : '';
+    var keepPartial = _stream.active || partial !== '';
+    if (keepPartial) {
+      endStreamView();
+      dom.resultArea.hidden = false;
+      if (partial) {
+        dom.resultText.textContent = partial;
+        _resultText = partial;
+      }
+    }
     showError(message, keepPartial);
   });
 }
@@ -406,9 +432,7 @@ function doClear() {
   panelGeneration.invalidate();
   // 并通知后台真正中止 fetch（已放弃的请求不该继续消耗配额）
   cancelStreamRequest();
-  _stream.active = false;
-  dom.resultArea.classList.remove('sp-result-streaming');
-  dom.resultText.removeAttribute('aria-busy');
+  endStreamView();
   setLoading(false);
   dom.inputText.value = '';
   dom.resultArea.hidden = true;
@@ -533,6 +557,7 @@ function loadPanelConfig() {
   if (!promise) return;
   Promise.resolve(promise).then(function (config) {
     _historyLimit = (config && config.historyLimit) || 300;
+    _streamOutput = config && config.streamOutput !== false;
     // UI 主题：挂在 <html> 上，sidepanel.css 按 [data-theme="glass"] 换肤
     document.documentElement.dataset.theme = config && config.uiTheme === 'glass' ? 'glass' : 'candy';
     applyEngineConfig(config);
@@ -552,6 +577,10 @@ function init() {
     }
     if (changes.uiTheme) {
       document.documentElement.dataset.theme = changes.uiTheme.newValue === 'glass' ? 'glass' : 'candy';
+    }
+    // 「流式输出」开关：下一次请求即时生效（关闭后走一次性通道）
+    if (changes.streamOutput) {
+      _streamOutput = changes.streamOutput.newValue !== false;
     }
     var engineChanged = false;
     ['translationMode', 'apiKey', 'model', 'customModel'].forEach(function (key) {
