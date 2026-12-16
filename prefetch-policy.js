@@ -36,8 +36,8 @@
  *       pending() -> number            排队等待中的请求数（用户 + 预取）
  *   }
  *   PrefetchPolicy.getSharedLimiter() -> limiter
- *       全页共享的预取限流器（同一隔离世界内选区预取与区块/PDF 预取共用 2 路预算；
- *       各自的预取不单独开预算，否则总预取并发会翻倍）
+ *       全页共享的请求预算（同一隔离世界内选区预取、选段模式/PDF 预取与批量翻译
+ *       共用 6 路总预算、预取最多 2 路；各自的预取不单独开预算，否则总并发会翻倍）
  *   PrefetchPolicy.createPrefetchGuard() -> {
  *       begin(key) -> token|null   开始一次预取尝试；同一键已在途/已成功时返回 null
  *       succeed(key, token)        标记本次尝试成功（此后永久去重）

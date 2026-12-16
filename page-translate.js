@@ -522,12 +522,12 @@ var fabMenuHideTimer = null;
         return deps.limiter.run(function () {
           // 排队期间已被取消：不发车（不白烧配额）
           if (state.cancelled) throw cancelledError();
-        state.request = deps.request(candidate.text);
-        return state.request.promise.then(function (response) {
-          if (!response || !response.translation) throw new Error('翻译结果为空');
-          // 带出实际生效模式：预取产物同样按实际引擎记账
-          return { value: response.translation, mode: response.mode || '' };
-        });
+          state.request = deps.request(candidate.text);
+          return state.request.promise.then(function (response) {
+            if (!response || !response.translation) throw new Error('翻译结果为空');
+            // 带出实际生效模式：预取产物同样按实际引擎记账
+            return { value: response.translation, mode: response.mode || '' };
+          });
         }, { key: candidate.text });
       }, { memoryOnly: true });
       // 预取失败完全静默：不提示、不写错误态、不打印用户文本
