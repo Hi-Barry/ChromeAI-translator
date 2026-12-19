@@ -47,3 +47,11 @@ token*.json
 
 # Éó¼ÆÖĞ¼ä²úÎï£¨º¬°²È«·¢ÏÖ£¬½ûÖ¹Èë¿â£©
 codereview-progress/
+
+# README æ¼”ç¤ºç´ æå½•åˆ¶ä¸­é—´äº§ç‰©ï¼ˆGIF äº§ç‰©åœ¨ docs/assets/demos/ï¼Œè¦å…¥åº“ï¼‰
+scripts/demo/.capture/
+.tmp-*/
+
+# Python bytecode caches (demo compose scripts)
+__pycache__/
+*.pyc
