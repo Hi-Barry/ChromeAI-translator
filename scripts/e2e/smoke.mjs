@@ -77,6 +77,13 @@ const PICKER_SLOW_A = '[slow] The first slow picker prefetch must be aborted whe
 const PICKER_SLOW_B = '[slow] The second slow picker prefetch must also be aborted on cancellation.';
 const PICKER_SLOW_C = '[slow] The third slow picker prefetch must never start after cancellation.';
 
+// 控件附属文本按子树过滤（issue #82 / ticket #83）：GitHub 代码块复制控件的 tooltip 文案。
+// 普通包装 div 包着 button + tooltip 兄弟节点时，旧逻辑会把 tooltip 文案当正文翻译/预取。
+const GITHUB_TOOLTIP_TEXT = 'Copy code to clipboard';
+const CONTROL_MIXED_TEXT =
+  'A normal paragraph inside the mixed container must still be translated even though ' +
+  'a copy control tooltip lives beside it in the same box.';
+
 // 侧边栏流式（spec #72「侧边栏流式」）：侧边栏页当普通标签页打开，结果区按 50ms 合并逐片增长，
 // 期间输入框与「翻译」按钮的屏幕坐标必须一点不动，完成后移除流式类恢复自然高度。
 // 末尾不留空格：sidepanel.js 的 doTranslate → runTranslation 拿的是 textarea.value.trim()，
@@ -266,9 +273,10 @@ function startFixture() {
   <button type="button" id="copy-btn">Copy code</button>
 </div>
 <!-- GitHub 把整个 README 包在 .js-snippet-clipboard-copy-unpositioned 里：
-     祖先命中 [class*=clipboard] 不得导致整块正文被跳过（回归守卫） -->
+     祖先命中 [class*=clipboard] 不得导致整块正文被跳过（回归守卫）；内部含 tooltip 标记也不得整块跳过 -->
 <div class="js-snippet-clipboard-copy-unpositioned" style="padding:8px">
   <p id="readme-para">Use the Desktop App to research, write, review code and carry out tasks.</p>
+  <span data-component="Tooltip" aria-hidden="true" popover="auto">Copy code to clipboard</span>
 </div>
 <p id="real-para">Point a client at the server and register the first account.</p>
 <div style="position:absolute;left:8px;bottom:8px;width:420px" id="abs-panel">
@@ -306,6 +314,39 @@ function startFixture() {
 <p id="sk-block">${SKELETON_TEXT}</p>
 </body></html>`;
 
+  // 控件附属文本按子树过滤夹具（issue #82 / ticket #83）：
+  // 与 GitHub 代码块复制控件相同的形态——普通 <div>（自身无任何属性/类名）只包着
+  // <button aria-labelledby="…"> 和 <span data-component="Tooltip" aria-hidden="true"
+  // popover="auto">Copy code to clipboard</span> 兄弟节点；另有一个混排容器（tooltip + 正常段落）
+  // 与 .js-snippet-clipboard-copy-unpositioned 包裹的 README 正文（内部也放 tooltip 标记）。
+  const controlSubtextHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Control Subtext</title>
+<style>
+  body { font:16px system-ui; margin:0; padding:24px; max-width:720px; }
+  .gh-copy-stage > div { display:inline-block; padding:12px; }
+  [data-component="Tooltip"] { display:inline-block; }
+  #gh-mixed { padding:12px; }
+  #gh-mixed p { margin:0; }
+</style></head>
+<body>
+<section class="gh-copy-stage">
+  <div>
+    <button data-component="IconButton" type="button" aria-labelledby="_r_l_" id="gh-copy-btn">
+      <svg data-component="Octicon" aria-hidden="true" width="16" height="16"></svg>
+    </button>
+    <span data-component="Tooltip" class="prc-TooltipV2-Tooltip-tLeuB CopyToClipboardIconButton-module_cDNttW_tooltip" aria-hidden="true" id="_r_l_" aria-label="Copy code to clipboard" popover="auto">${GITHUB_TOOLTIP_TEXT}</span>
+  </div>
+</section>
+<div id="gh-mixed">
+  <p id="gh-mixed-para">${CONTROL_MIXED_TEXT}</p>
+  <button type="button" aria-labelledby="_r_m_" id="gh-mixed-btn"><svg aria-hidden="true" width="16" height="16"></svg></button>
+  <span data-component="Tooltip" aria-hidden="true" id="_r_m_" aria-label="Copy code to clipboard" popover="auto">${GITHUB_TOOLTIP_TEXT}</span>
+</div>
+<div class="js-snippet-clipboard-copy-unpositioned" style="padding:8px">
+  <p id="control-readme-para">Use the Desktop App to research, write, review code and carry out tasks.</p>
+  <span data-component="Tooltip" aria-hidden="true" popover="auto">${GITHUB_TOOLTIP_TEXT}</span>
+</div>
+</body></html>`;
+
   const pdfBytes = makeMinimalPdf();
   // 第二份单页 PDF（PDF 单段骨架用例）：单行 10pt、105 码点、带 [delay] 标记。
   // 文本来自字符串字面量，不含需要转义的括号，可以直接嵌进 PDF 字符串。
@@ -325,9 +366,15 @@ function startFixture() {
       res.end(bytes);
       return;
     }
-    if (req.url === '/picker' || req.url === '/picker-cancel' || req.url === '/skeleton') {
+    if (req.url === '/picker' || req.url === '/picker-cancel' || req.url === '/skeleton' ||
+        req.url === '/control-subtext') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      const html = { '/picker': pickerHtml, '/picker-cancel': pickerCancelHtml, '/skeleton': skeletonHtml }[req.url];
+      const html = {
+        '/picker': pickerHtml,
+        '/picker-cancel': pickerCancelHtml,
+        '/skeleton': skeletonHtml,
+        '/control-subtext': controlSubtextHtml,
+      }[req.url];
       res.end(html);
       return;
     }
@@ -1734,6 +1781,253 @@ async function main() {
     check('选段模式取消：排队中的第三条预取不再发车（退出后没有新请求）',
       slowTotalAfter === slowTotalAtEscape, `atEscape=${slowTotalAtEscape} after=${slowTotalAfter}`);
     await cdp.send('Target.closeTarget', { targetId: cancelPickPage.targetId });
+
+    // ==================== 4.3.1) 控件附属文本按子树过滤（issue #82 / ticket #83） ====================
+    // GitHub 复制控件：普通包装 <div> 包住 <button aria-labelledby> + tooltip <span>。
+    // 选区翻译（悬停高亮 / 点击区块）与整页翻译都不得把包装容器当正文，也不得翻译/请求 tooltip 文案；
+    // 同一容器里只要有正常正文，仍然只翻译正文段落。
+    const controlPage = await openPickerPage('/control-subtext');
+    check('控件附属文本：夹具页已加载且 page-translate 已注入',
+      controlPage.injected === true, String(controlPage.injected));
+    const controlEntered = await enterPickerOn('/control-subtext', swSessionForPicker);
+    check('控件附属文本：已触发进入选段模式', controlEntered === 'sent', String(controlEntered));
+    let controlPickerShown = false;
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      if ((await controlPage.evalInPage(`!!document.querySelector('.ai-picker-overlay')`)) === true) {
+        controlPickerShown = true;
+        break;
+      }
+    }
+    check('控件附属文本：选段模式已生效（覆盖层存在）',
+      controlPickerShown === true, String(controlPickerShown));
+    await sleep(600); // 留出预取窗口：包装 div 的 tooltip 文案绝不能被预取外发
+    check('控件附属文本：进入选段模式不预取 tooltip 文案',
+      requestsFor(GITHUB_TOOLTIP_TEXT).length === 0,
+      `requests=${requestsFor(GITHUB_TOOLTIP_TEXT).length}`);
+
+    // 悬停包装 <div>（按钮 + tooltip 的普通父节点）：不得高亮、不得成为候选块
+    const controlHoverRaw = await controlPage.evalInPage(`(function(){
+      var btn = document.getElementById('gh-copy-btn');
+      var wrapper = btn ? btn.parentElement : null;
+      if (!wrapper) return JSON.stringify({ ok: false, reason: 'NO_WRAPPER' });
+      var r = wrapper.getBoundingClientRect();
+      var x = Math.round(r.left + 4), y = Math.round(r.top + 4);
+      var hit = document.elementFromPoint(x, y);
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      var overlay = document.querySelector('.ai-picker-overlay');
+      return JSON.stringify({
+        ok: true,
+        hitWrapper: hit === wrapper,
+        overlayDisplay: overlay ? getComputedStyle(overlay).display : 'NO_OVERLAY'
+      });
+    })()`);
+    const controlHover = typeof controlHoverRaw === 'string' && controlHoverRaw.startsWith('{')
+      ? JSON.parse(controlHoverRaw) : null;
+    check('控件附属文本：悬停包装 div 不产生高亮框（无候选块）',
+      !!controlHover && controlHover.ok === true && controlHover.hitWrapper === true &&
+        controlHover.overlayDisplay === 'none',
+      JSON.stringify(controlHover));
+
+    // 点击同一包装 <div>：不插入译文、不显示翻译计数、不外发 tooltip 译请求
+    const controlClickRaw = await controlPage.evalInPage(`(function(){
+      var btn = document.getElementById('gh-copy-btn');
+      var wrapper = btn ? btn.parentElement : null;
+      if (!wrapper) return JSON.stringify({ ok: false, reason: 'NO_WRAPPER' });
+      var r = wrapper.getBoundingClientRect();
+      var x = Math.round(r.left + 4), y = Math.round(r.top + 4);
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      var toast = document.getElementById('ai-translate-toast');
+      var next = wrapper.nextElementSibling;
+      return JSON.stringify({
+        ok: true,
+        wrapperTranslated: wrapper.hasAttribute('data-ai-translated'),
+        insertedAfterWrapper: !!(next && next.classList.contains('ai-translation')),
+        translations: document.querySelectorAll('.ai-translation').length,
+        toastText: toast ? String(toast.textContent || '') : '',
+        pickerActive: !!document.querySelector('.ai-picker-overlay')
+      });
+    })()`);
+    const controlClick = typeof controlClickRaw === 'string' && controlClickRaw.startsWith('{')
+      ? JSON.parse(controlClickRaw) : null;
+    await sleep(500);
+    const controlAfterClickRaw = await controlPage.evalInPage(`JSON.stringify({
+      translations: document.querySelectorAll('.ai-translation').length,
+      copyTranslated: document.getElementById('gh-copy-btn').hasAttribute('data-ai-translated'),
+      tooltipTranslated: document.getElementById('_r_l_').hasAttribute('data-ai-translated')
+    })`);
+    let controlAfter = null;
+    try { controlAfter = JSON.parse(controlAfterClickRaw); } catch { /* ignore */ }
+    check('控件附属文本：点击包装 div 不插入译文、不显示翻译计数、picker 退出',
+      !!controlClick && controlClick.ok === true &&
+        controlClick.wrapperTranslated === false &&
+        controlClick.insertedAfterWrapper === false &&
+        controlClick.translations === 0 &&
+        controlClick.toastText.indexOf('正在翻译') === -1 &&
+        controlClick.pickerActive === false,
+      JSON.stringify(controlClick));
+    check('控件附属文本：点击包装 div 后无译文、按钮与 tooltip 未被标记翻译、无 tooltip 请求',
+      !!controlAfter && controlAfter.translations === 0 && controlAfter.copyTranslated === false &&
+        controlAfter.tooltipTranslated === false &&
+        requestsFor(GITHUB_TOOLTIP_TEXT).length === 0,
+      JSON.stringify({ after: controlAfter, requests: requestsFor(GITHUB_TOOLTIP_TEXT).length }));
+
+    // 同一容器里还有正常段落：悬停/点击混排容器只翻译该正文段落，不因内部含 tooltip 整块跳过
+    const mixedEntered = await enterPickerOn('/control-subtext', swSessionForPicker);
+    let mixedPickerShown = false;
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      if ((await controlPage.evalInPage(`!!document.querySelector('.ai-picker-overlay')`)) === true) {
+        mixedPickerShown = true;
+        break;
+      }
+    }
+    check('控件附属文本：重新进入选段模式（混排容器用例）',
+      mixedEntered === 'sent' && mixedPickerShown === true,
+      JSON.stringify({ sent: mixedEntered, shown: mixedPickerShown }));
+    const mixedHoverRaw = await controlPage.evalInPage(`(function(){
+      var container = document.getElementById('gh-mixed');
+      if (!container) return JSON.stringify({ ok: false, reason: 'NO_CONTAINER' });
+      var r = container.getBoundingClientRect();
+      var x = Math.round(r.left + 4), y = Math.round(r.top + 4);
+      var hit = document.elementFromPoint(x, y);
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      var overlay = document.querySelector('.ai-picker-overlay');
+      return JSON.stringify({
+        ok: true,
+        hitContainer: hit === container,
+        overlayDisplay: overlay ? getComputedStyle(overlay).display : 'NO_OVERLAY'
+      });
+    })()`);
+    const mixedHover = typeof mixedHoverRaw === 'string' && mixedHoverRaw.startsWith('{')
+      ? JSON.parse(mixedHoverRaw) : null;
+    check('控件附属文本：悬停含正文的容器仍有高亮框（容器不因含 tooltip 被整块跳过）',
+      !!mixedHover && mixedHover.ok === true && mixedHover.hitContainer === true &&
+        mixedHover.overlayDisplay !== 'none' && mixedHover.overlayDisplay !== 'NO_OVERLAY',
+      JSON.stringify(mixedHover));
+    const mixedClickRaw = await controlPage.evalInPage(`(function(){
+      var container = document.getElementById('gh-mixed');
+      var r = container.getBoundingClientRect();
+      var x = Math.round(r.left + 4), y = Math.round(r.top + 4);
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      var toast = document.getElementById('ai-translate-toast');
+      return JSON.stringify({ toastText: toast ? String(toast.textContent || '') : '' });
+    })()`);
+    const mixedClick = typeof mixedClickRaw === 'string' && mixedClickRaw.startsWith('{')
+      ? JSON.parse(mixedClickRaw) : null;
+    let mixedDone = null;
+    for (let i = 0; i < 80; i++) {
+      await sleep(150);
+      const raw = await controlPage.evalInPage(`(function(){
+        var para = document.getElementById('gh-mixed-para');
+        var next = para ? para.nextElementSibling : null;
+        var tooltip = document.getElementById('_r_m_');
+        return JSON.stringify({
+          inserted: !!(next && next.classList.contains('ai-translation')),
+          text: next ? String(next.textContent || '') : '',
+          tooltipTranslated: !!(tooltip && tooltip.hasAttribute('data-ai-translated')),
+          containerTranslations: document.getElementById('gh-mixed').querySelectorAll('.ai-translation').length
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        const parsed = JSON.parse(raw);
+        if (parsed.inserted) { mixedDone = parsed; break; }
+      }
+    }
+    check('控件附属文本：点击混排容器只翻译其中的正文段落（不整块跳过、不翻译 tooltip）',
+      !!mixedDone && mixedDone.inserted === true &&
+        String(mixedDone.text).includes('[译]' + CONTROL_MIXED_TEXT) &&
+        mixedDone.tooltipTranslated === false && mixedDone.containerTranslations === 1 &&
+        !!mixedClick && mixedClick.toastText.includes('正在翻译 1 个文本块') &&
+        requestsFor(CONTROL_MIXED_TEXT).length === 1 &&
+        requestsFor(GITHUB_TOOLTIP_TEXT).length === 0,
+      JSON.stringify({ mixedDone, toast: mixedClick && mixedClick.toastText,
+        paraReq: requestsFor(CONTROL_MIXED_TEXT).length,
+        tipReq: requestsFor(GITHUB_TOOLTIP_TEXT).length }));
+
+    await cdp.send('Target.closeTarget', { targetId: controlPage.targetId });
+    await sleep(400);
+
+    // 整页翻译：同一夹具的包装 div/按钮/tooltip 均不翻译、不请求；混排正文与 README 正文照常翻译
+    const controlAllPage = await openPickerPage('/control-subtext');
+    check('控件附属文本（整页）：夹具页已加载且 page-translate 已注入',
+      controlAllPage.injected === true, String(controlAllPage.injected));
+    const controlAllTrigger = await cdp.send('Runtime.evaluate', {
+      expression: `chrome.tabs.query({}, function (tabs) {
+        var t = tabs.find(function (x) {
+          return String(x.url || '').split('?')[0].endsWith('/control-subtext');
+        });
+        if (!t) return;
+        chrome.tabs.sendMessage(t.id, { action: 'trigger-page-translate-all' }, function () {});
+      }); 'sent'`,
+      returnByValue: true,
+    }, swSessionForPicker);
+    check('控件附属文本（整页）：已触发整页翻译',
+      controlAllTrigger.result?.result?.value === 'sent',
+      JSON.stringify(controlAllTrigger.result?.result?.value));
+    let controlAllState = null;
+    for (let i = 0; i < 80; i++) {
+      await sleep(150);
+      const raw = await controlAllPage.evalInPage(`(function(){
+        var mixedPara = document.getElementById('gh-mixed-para');
+        var readmePara = document.getElementById('control-readme-para');
+        var btn = document.getElementById('gh-copy-btn');
+        var wrapper = btn ? btn.parentElement : null;
+        var tip = document.getElementById('_r_l_');
+        var mixed = document.getElementById('gh-mixed');
+        function nextIsTranslation(el) {
+          var next = el ? el.nextElementSibling : null;
+          return !!(next && next.classList.contains('ai-translation'));
+        }
+        return JSON.stringify({
+          mixedInserted: nextIsTranslation(mixedPara),
+          mixedText: nextIsTranslation(mixedPara) ? String(mixedPara.nextElementSibling.textContent || '') : '',
+          readmeInserted: nextIsTranslation(readmePara),
+          readmeText: nextIsTranslation(readmePara) ? String(readmePara.nextElementSibling.textContent || '') : '',
+          wrapperTranslated: !!(wrapper && wrapper.hasAttribute('data-ai-translated')),
+          wrapperNextTranslation: !!(wrapper && wrapper.nextElementSibling &&
+            wrapper.nextElementSibling.classList.contains('ai-translation')),
+          btnTranslated: !!(btn && btn.hasAttribute('data-ai-translated')),
+          tipTranslated: !!(tip && tip.hasAttribute('data-ai-translated')),
+          tipNextTranslation: !!(tip && tip.nextElementSibling &&
+            tip.nextElementSibling.classList.contains('ai-translation')),
+          stageTranslations: document.querySelectorAll('.gh-copy-stage .ai-translation').length,
+          mixedTranslations: mixed ? mixed.querySelectorAll('.ai-translation').length : -1
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        const parsed = JSON.parse(raw);
+        if (parsed.mixedInserted && parsed.readmeInserted) { controlAllState = parsed; break; }
+      }
+    }
+    check('控件附属文本（整页）：混排容器正文段落与 README 正文照常翻译',
+      !!controlAllState && controlAllState.mixedInserted === true &&
+        controlAllState.readmeInserted === true &&
+        String(controlAllState.mixedText).includes('[译]' + CONTROL_MIXED_TEXT) &&
+        String(controlAllState.readmeText).includes('[译]Use the Desktop App'),
+      JSON.stringify(controlAllState && {
+        mixed: controlAllState.mixedInserted,
+        readme: controlAllState.readmeInserted,
+      }));
+    check('控件附属文本（整页）：包装 div/按钮/tooltip 均不被翻译，混排容器只产出 1 个译文块',
+      !!controlAllState && controlAllState.wrapperTranslated === false &&
+        controlAllState.wrapperNextTranslation === false &&
+        controlAllState.btnTranslated === false &&
+        controlAllState.tipTranslated === false &&
+        controlAllState.tipNextTranslation === false &&
+        controlAllState.stageTranslations === 0 &&
+        controlAllState.mixedTranslations === 1,
+      JSON.stringify(controlAllState));
+    check('控件附属文本（整页）：请求日志中不出现 Copy code to clipboard',
+      requestsFor(GITHUB_TOOLTIP_TEXT).length === 0,
+      `requests=${requestsFor(GITHUB_TOOLTIP_TEXT).length}`);
+    await cdp.send('Target.closeTarget', { targetId: controlAllPage.targetId });
 
     // ==================== 4.4) 侧边栏流式（spec #72「侧边栏流式」） ====================
     // 侧边栏页当普通标签页打开（与既有 PDF viewer 用例同一手法）：sidepanel.html 不依赖
