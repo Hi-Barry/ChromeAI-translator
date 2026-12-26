@@ -90,7 +90,7 @@ var fabMenuHideTimer = null;
   //  - 类名子串在祖先里太常见，只能认元素自身：GitHub 把**整个 README** 包在
   //    <div class="js-snippet-clipboard-copy-unpositioned"> 里，用 closest() 匹配
   //    [class*=clipboard] 会让整块 README 的 picker 不出框、整页翻译也漏掉
-  var NON_CONTENT_ANCESTOR_SELECTOR = '[role="tooltip"], [aria-hidden="true"], [hidden]';
+  var NON_CONTENT_ANCESTOR_SELECTOR = '[data-component="Tooltip"], [role="tooltip"], [aria-hidden="true"], [hidden]';
   var NON_CONTENT_SELF_SELECTOR = [
     '[class*="sr-only"]',
     '[class*="visually-hidden"]',
@@ -142,7 +142,12 @@ var fabMenuHideTimer = null;
     if (el.closest(NON_CONTENT_ANCESTOR_SELECTOR)) return true;
     // 类名类只能看元素自身（见选择器定义处的说明）
     if (el.matches(NON_CONTENT_SELF_SELECTOR)) return true;
+    // 被交互控件 aria-labelledby / aria-describedby 引用的元素是控件附属文本
+    if (isReferencedByInteractiveControl(el)) return true;
     var style = window.getComputedStyle(el);
+    // 隐藏子树（display:none / visibility:hidden / opacity:0）也不参与正文提取
+    if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return true;
+    if (parseFloat(style.opacity) === 0) return true;
     // 经典 sr-only 写法：clip: rect(0,0,0,0)
     if (style.clip && /rect\(\s*0(px)?[,\s]+0(px)?[,\s]+0(px)?[,\s]+0(px)?\s*\)/.test(style.clip)) return true;
     // 现代写法：clip-path: inset(50%)
@@ -162,6 +167,53 @@ var fabMenuHideTimer = null;
         rect.width <= 320 && rect.height <= 60 &&
         el.textContent.trim().length <= 80) return true;
     return false;
+  }
+
+  /**
+   * 是否被交互控件通过 aria-labelledby / aria-describedby 引用
+   *
+   * GitHub 复制按钮的 tooltip 就是一个被 <button aria-labelledby="…"> 引用的兄弟 <span>；
+   * 它未必总有 aria-hidden/role=tooltip，但按无障碍语义仍是控件附属文本，不能当正文翻译。
+   * 正文容器（.markdown-body）里的 <a> 是正文链接，不算控制引用方（沿用 isInsideRenderedDoc 规则）。
+   */
+  function isReferencedByInteractiveControl(el) {
+    if (!el || el.nodeType !== 1) return false;
+    var id = el.getAttribute && el.getAttribute('id');
+    if (!id) return false;
+    var root = el.ownerDocument || document;
+    var escaped = typeof CSS !== 'undefined' && CSS.escape
+      ? CSS.escape(id)
+      : String(id).replace(/["\\]/g, '\\$&');
+    var refs = root.querySelectorAll(
+      '[aria-labelledby~="' + escaped + '"], [aria-describedby~="' + escaped + '"]'
+    );
+    for (var i = 0; i < refs.length; i++) {
+      var ref = refs[i];
+      if (ref === el) continue;
+      if (!ref.matches(INTERACTIVE_SELECTOR)) continue;
+      if (ref.tagName === 'A' && isInsideRenderedDoc(ref)) continue;
+      return true;
+    }
+    return false;
+  }
+
+  /** 元素是否处于交互控件内（正文容器内的 <a> 是正文链接，放行） */
+  function isInsideInteractiveControl(el) {
+    if (!el || !el.closest) return false;
+    var interactive = el.closest(INTERACTIVE_SELECTOR);
+    if (!interactive) return false;
+    if (interactive.tagName === 'A' && isInsideRenderedDoc(interactive)) return false;
+    return true;
+  }
+
+  /**
+   * 按子树判断控件附属文本：文本提取每进入一个子节点都要过这一层，
+   * 跳过交互控件内部以及 isNonContentText 覆盖的 tooltip / sr-only / aria-hidden / 引用元素 / 隐藏子树。
+   */
+  function isNonContentSubtree(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (isInsideInteractiveControl(el)) return true;
+    return isNonContentText(el);
   }
 
   /**
@@ -253,6 +305,9 @@ var fabMenuHideTimer = null;
         text += node.nodeValue;
         return;
       }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      // 按子树跳过交互控件与控件附属文本（tooltip / sr-only / aria-hidden / 引用元素 / 隐藏子树）
+      if (isNonContentSubtree(node)) return;
       if (node.tagName === 'CODE') {
         fragments.push(node.textContent);
         text += CodeFragments.placeholder(fragments.length - 1);
@@ -960,8 +1015,7 @@ var fabMenuHideTimer = null;
     // 排除 FAB 与 toast（picker 模式不可翻译自身 UI）
     if (el.closest('.ai-translate-fab, #ai-translate-toast')) return null;
     // 排除交互元素内部（渲染文档正文里的链接除外——那是正文文字，不是导航/按钮）
-    var interactive = el.closest(INTERACTIVE_SELECTOR);
-    if (interactive && !(interactive.tagName === 'A' && isInsideRenderedDoc(interactive))) return null;
+    if (isInsideInteractiveControl(el)) return null;
     // 排除无障碍/提示文本（复制按钮的 tooltip、sr-only 标签）
     if (isNonContentText(el)) return null;
 
@@ -973,7 +1027,7 @@ var fabMenuHideTimer = null;
           !isNonContentText(node) &&
           !node.hasAttribute('data-ai-translated') &&
           !isCodeBlock(node) &&
-          node.textContent.trim().length >= MIN_TEXT_LENGTH &&
+          buildTranslatableText(node).text.length >= MIN_TEXT_LENGTH &&
           // 折叠 details 内仅 summary（折叠标题）可见可翻译，其余内容跳过
           (!node.closest('details:not([open])') || node.closest('summary'))) {
         return node;
@@ -1600,14 +1654,15 @@ var fabMenuHideTimer = null;
       if (isNonContentText(el)) continue;
       if (el.hasAttribute('data-ai-translated')) continue;
       if (el.closest('.ai-translation')) continue;
-      if (el.closest(INTERACTIVE_SELECTOR)) continue;
+      if (isInsideInteractiveControl(el)) continue;
       // 折叠 details 内仅 summary（折叠标题）可见可翻译，其余内容（faq-body 等）跳过；
       // 展开后（open 属性）整棵子树正常收集
       if (el.closest('details:not([open])') && !el.closest('summary')) continue;
       if (isCodeBlock(el)) continue;
       // 跳过非叶子（含有子可翻译块）
       if (el.querySelector(PICKABLE_SELECTOR)) continue;
-      if (el.textContent.trim().length < MIN_TEXT_LENGTH) continue;
+      // 过滤掉控件附属文本后没有剩余正文：不收集、不计数、不发请求
+      if (buildTranslatableText(el).text.length < MIN_TEXT_LENGTH) continue;
       blocks.push(el);
     }
     return blocks;

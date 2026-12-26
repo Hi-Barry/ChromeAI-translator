@@ -125,3 +125,56 @@ test('picker：渲染文档正文（.markdown-body）里的链接算正文，不
   assert.match(src, /interactive\.tagName === 'A' && isInsideRenderedDoc\(interactive\)/,
     '正文容器内的 A 必须放行，其它交互元素仍排除');
 });
+
+// ==================== 控件附属文本按子树过滤（issue #82 / ticket #83） ====================
+// 实测案例：GitHub 代码块复制控件外层是一个没有属性/类名的普通 <div>，
+// 里面只有 <button aria-labelledby="…"> 和 data-component="Tooltip" 的兄弟 <span>。
+// 旧实现只检查候选块自身/祖先，不检查后代；buildTranslatableText 又盲目递归所有文本节点，
+// 于是包装 <div> 被当成叶子文本块，把隐藏 tooltip 文案「Copy code to clipboard」翻了出去。
+// 修复规则：按文本节点/子树粒度排除交互控件与控件附属文本；过滤后无正文则不成为候选块。
+
+test('控件附属文本：子树过滤必须识别 data-component=Tooltip 与 aria-labelledby/describedby 引用', () => {
+  const src = read('page-translate.js');
+  assert.ok(src.includes('[data-component="Tooltip"]'), '必须识别 data-component="Tooltip"');
+  assert.match(src, /function isNonContentSubtree/, '必须有按子树判断控件附属文本的入口');
+  assert.match(src, /function isReferencedByInteractiveControl/, '必须有交互控件引用元素判定');
+  assert.match(src, /aria-labelledby/, '必须识别 aria-labelledby 引用');
+  assert.match(src, /aria-describedby/, '必须识别 aria-describedby 引用');
+  assert.match(src, /INTERACTIVE_SELECTOR/, '引用方只认交互控件（INTERACTIVE_SELECTOR）');
+});
+
+test('控件附属文本：文本提取遍历子节点时必须按子树排除，不能只看元素自身', () => {
+  const src = read('page-translate.js');
+  const buildStart = src.indexOf('function buildTranslatableText');
+  const buildEnd = src.indexOf('async function translateSingleBlock');
+  assert.ok(buildStart > 0 && buildEnd > buildStart, '缺少 buildTranslatableText');
+  const build = src.slice(buildStart, buildEnd);
+  assert.match(build, /isNonContentSubtree\(node\)/, '文本提取每进入一个节点都必须走子树过滤');
+  assert.match(build, /walk\(node\.childNodes\[i\]\)/, '过滤必须在递归子节点之前');
+  const subtreeStart = src.indexOf('function isNonContentSubtree');
+  const subtreeEnd = src.indexOf('function buildTranslatableText');
+  assert.ok(subtreeStart > 0 && subtreeEnd > subtreeStart, 'isNonContentSubtree 必须定义在文本提取之前');
+  const subtree = src.slice(subtreeStart, subtreeEnd);
+  assert.match(subtree, /isInsideInteractiveControl\(|closest\(INTERACTIVE_SELECTOR\)/,
+    '子树过滤必须排除交互控件内部文本');
+  assert.match(subtree, /isNonContentText\(/, '子树过滤必须复用既有非正文判定');
+  // 类名子串选择器仍只能匹配元素自身，不得改为祖先匹配（GitHub README 回归）
+  assert.doesNotMatch(subtree, /closest\(NON_CONTENT_SELF_SELECTOR\)/,
+    '类名子串选择器不得按祖先匹配');
+});
+
+test('控件附属文本：候选收集与 picker 按过滤后的正文判空', () => {
+  const src = read('page-translate.js');
+  const collectStart = src.indexOf('function collectLeafTextBlocks');
+  const collectEnd = src.indexOf('async function translateBlocks');
+  assert.ok(collectStart > 0 && collectEnd > collectStart, '缺少 collectLeafTextBlocks');
+  const collect = src.slice(collectStart, collectEnd);
+  assert.match(collect, /buildTranslatableText\(el\)\.text\.length < MIN_TEXT_LENGTH/,
+    '收集叶子块必须按过滤后的正文长度判空');
+  const pickerStart = src.indexOf('function findPickable');
+  const pickerEnd = src.indexOf('function positionOverlay');
+  assert.ok(pickerStart > 0 && pickerEnd > pickerStart, '缺少 findPickable');
+  const picker = src.slice(pickerStart, pickerEnd);
+  assert.match(picker, /buildTranslatableText\(node\)\.text\.length >= MIN_TEXT_LENGTH/,
+    'picker 向上查找必须按过滤后的正文长度判空');
+});
