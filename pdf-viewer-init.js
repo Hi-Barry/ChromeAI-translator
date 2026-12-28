@@ -42,8 +42,11 @@
     layers: [],             // 名字像水印的图层（只作为"这份文档有水印"的证据）
     pagesScanned: 0,
     textItemsDropped: 0,
-    maskedPages: 0,
-    maskedPixels: 0,
+    // 按页号去重：同一页多次 pagerendered / textlayerrendered 只算 1 页，
+    // 像素按页记录并在重新应用遮罩时替换该页旧值（不重复累加）
+    maskStats: WM && typeof WM.createMaskStats === 'function'
+      ? WM.createMaskStats()
+      : { record: function () {}, pageCount: function () { return 0; }, totalPixels: function () { return 0; } },
     errors: []
   };
   const wmPageProto = { value: null };
@@ -89,20 +92,18 @@
   }
 
   /**
-   * 收集该页水印文字的区域（换算到页面 canvas 的像素坐标）。
+   * 收集该页水印文字的区域（页面 CSS 坐标，相对页面左上角）。
+   * 页面遮罩层与高清 OCR 临时 canvas 共用这份区域，再按各自倍率/选区偏移换算。
    * @param {HTMLElement} pageEl
-   * @param {HTMLCanvasElement} pageCanvas
    * @returns {Array<{x0:number,y0:number,x1:number,y1:number}>}
    */
-  function wmWatermarkRegions(pageEl, pageCanvas) {
+  function wmWatermarkRegionsCss(pageEl) {
     const textLayer = pageEl.querySelector('.textLayer');
     if (!textLayer) return [];
     const keys = [...wmState.strings].filter(Boolean);
     if (!keys.length) return [];
     const pageRect = pageEl.getBoundingClientRect();
     if (!pageRect.width || !pageRect.height) return [];
-    const kx = pageCanvas.width / pageRect.width;
-    const ky = pageCanvas.height / pageRect.height;
     const regions = [];
     textLayer.querySelectorAll('span').forEach(function (sp) {
       const text = WM.normalizeString(sp.textContent);
@@ -111,14 +112,33 @@
       if (!hit) return;
       const r = sp.getBoundingClientRect();
       if (!r.width || !r.height) return;
-      regions.push({
-        x0: Math.max(0, Math.round((r.left - pageRect.left) * kx)),
-        y0: Math.max(0, Math.round((r.top - pageRect.top) * ky)),
-        x1: Math.min(pageCanvas.width, Math.round((r.right - pageRect.left) * kx)),
-        y1: Math.min(pageCanvas.height, Math.round((r.bottom - pageRect.top) * ky))
-      });
+      const x0 = Math.max(0, r.left - pageRect.left);
+      const y0 = Math.max(0, r.top - pageRect.top);
+      const x1 = Math.min(pageRect.width, r.right - pageRect.left);
+      const y1 = Math.min(pageRect.height, r.bottom - pageRect.top);
+      if (x1 <= x0 || y1 <= y0) return;
+      regions.push({ x0: x0, y0: y0, x1: x1, y1: y1 });
     });
     return regions;
+  }
+
+  /**
+   * 收集该页水印文字的区域（换算到页面 canvas 的像素坐标）。
+   * @param {HTMLElement} pageEl
+   * @param {HTMLCanvasElement} pageCanvas
+   * @returns {Array<{x0:number,y0:number,x1:number,y1:number}>}
+   */
+  function wmWatermarkRegions(pageEl, pageCanvas) {
+    const pageRect = pageEl.getBoundingClientRect();
+    if (!pageRect.width || !pageRect.height) return [];
+    return WM.mapRegionsToCanvas(wmWatermarkRegionsCss(pageEl), {
+      selectionLeft: 0,
+      selectionTop: 0,
+      scaleX: pageCanvas.width / pageRect.width,
+      scaleY: pageCanvas.height / pageRect.height,
+      canvasWidth: pageCanvas.width,
+      canvasHeight: pageCanvas.height
+    });
   }
 
   /**
@@ -145,30 +165,13 @@
     try {
       ctx.drawImage(pageCanvas, 0, 0);
       const img = ctx.getImageData(0, 0, overlay.width, overlay.height);
-      const d = img.data;
-      const W = overlay.width;
-      let changed = 0;
-      regions.forEach(function (r) {
-        for (let y = r.y0; y < r.y1; y++) {
-          for (let x = r.x0; x < r.x1; x++) {
-            const i = (y * W + x) * 4;
-            const mx = Math.max(d[i], d[i + 1], d[i + 2]);
-            const mn = Math.min(d[i], d[i + 1], d[i + 2]);
-            if (mx < 110) continue;                       // 深色正文/线条：保留
-            if (mx - mn > 40) continue;                   // 彩色（商标/图片）：保留
-            if (d[i] === 255 && d[i + 1] === 255 && d[i + 2] === 255) continue;
-            d[i] = 255; d[i + 1] = 255; d[i + 2] = 255;
-            changed++;
-          }
-        }
-      });
+      const changed = WM.whitenRegions(img.data, overlay.width, overlay.height, regions);
       if (!changed) {
         ctx.clearRect(0, 0, overlay.width, overlay.height);
         return 0;
       }
       ctx.putImageData(img, 0, 0);
-      wmState.maskedPages++;
-      wmState.maskedPixels += changed;
+      wmState.maskStats.record(pageNumber, changed);
       return changed;
     } catch (e) {
       wmState.errors.push('overlay:' + pageNumber + ' ' + ((e && e.message) || e));
@@ -350,8 +353,8 @@
         layers: wmState.layers,
         pagesScanned: wmState.pagesScanned,
         textItemsDropped: wmState.textItemsDropped,
-        maskedPages: wmState.maskedPages,
-        maskedPixels: wmState.maskedPixels,
+        maskedPages: wmState.maskStats.pageCount(),
+        maskedPixels: wmState.maskStats.totalPixels(),
         errors: wmState.errors
       };
     };
@@ -363,7 +366,7 @@
     if (!wmState.docHasWatermark) return;
     let msg;
     if (wmState.strings.size) {
-      msg = '已隐藏水印：' + wmState.strings.size + ' 组文字（' + wmState.maskedPages + ' 页）';
+      msg = '已隐藏水印：' + wmState.strings.size + ' 组文字（' + wmState.maskStats.pageCount() + ' 页）';
     } else if (wmState.layers.length) {
       msg = '已隐藏水印图层：' + wmState.layers.map(function (g) { return g.name; }).join('、');
     } else {
@@ -429,20 +432,26 @@
       background: 'rgb(255,255,255)'
     }).promise;
 
-    // 水印：这张图是我们自己的临时 canvas，直接在上面洗掉“浅色 + 中性色”像素即可
-    // （不会影响页面渲染）；OCR 输入反而更干净。
+    // 水印：这张图是我们自己的临时 canvas（不影响页面渲染），但洗白必须像页面遮罩一样
+    // 只在水印文字区域内进行——整幅选区刷“浅色 + 中性色”会洗掉浅灰正文/表格线。
+    // 复用文本层水印区域（页面 CSS 坐标），按「选区相对页面偏移 × 重渲染倍率」换算到本 canvas。
     if (wmEnabled() && wmState.docHasWatermark) {
       try {
-        const img = ctx.getImageData(0, 0, width, height);
-        const px = img.data;
-        for (let i = 0; i < px.length; i += 4) {
-          const mx = Math.max(px[i], px[i + 1], px[i + 2]);
-          const mn = Math.min(px[i], px[i + 1], px[i + 2]);
-          if (mx < 110) continue;
-          if (mx - mn > 40) continue;
-          px[i] = 255; px[i + 1] = 255; px[i + 2] = 255;
+        const pageEl = document.querySelector('.page[data-page-number="' + pageNumber + '"]');
+        const cssRegions = pageEl ? wmWatermarkRegionsCss(pageEl) : [];
+        const regions = WM.mapRegionsToCanvas(cssRegions, {
+          selectionLeft: rect.left || 0,
+          selectionTop: rect.top || 0,
+          scaleX: factor,
+          scaleY: factor,
+          canvasWidth: width,
+          canvasHeight: height
+        });
+        if (regions.length) {
+          const img = ctx.getImageData(0, 0, width, height);
+          const changed = WM.whitenRegions(img.data, width, height, regions);
+          if (changed) ctx.putImageData(img, 0, 0);
         }
-        ctx.putImageData(img, 0, 0);
       } catch (e) {
         wmState.errors.push('hires:' + ((e && e.message) || e));
       }
