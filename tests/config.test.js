@@ -35,10 +35,9 @@ test('模式：REMOTE 无 Key 降级为 LOCAL', () => {
   assert.equal(getEffectiveMode({ translationMode: 'remote', apiKey: '' }), 'local');
 });
 
-test('模式：配置缺失时回落到默认模式', () => {
-  const mode = getEffectiveMode({});
-  assert.equal(typeof mode, 'string');
-  assert.ok(['local', 'remote'].includes(mode));
+test('模式：配置缺失时回落到 local', () => {
+  assert.strictEqual(getEffectiveMode({}), 'local');
+  assert.strictEqual(getEffectiveMode(undefined), 'local');
 });
 
 test('模式：只有空白字符的 Key 视为未配置', () => {
@@ -63,7 +62,9 @@ test('错误文案：403/404/429/5xx 都能按 status 归一', () => {
     const err = new Error('provider says something in english');
     err.status = status;
     const expected = ERROR_MESSAGES[String(status)];
-    if (expected) assert.equal(getFriendlyErrorMessage(err), expected, `status ${status}`);
+    assert.strictEqual(typeof expected, 'string', `ERROR_MESSAGES 缺少 status ${status} 的期望文案`);
+    assert.ok(expected.length > 0, `status ${status} 的期望文案不能为空`);
+    assert.equal(getFriendlyErrorMessage(err), expected, `status ${status}`);
   });
 });
 
