@@ -17,8 +17,18 @@ function read(file) {
   return fs.readFileSync(path.join(ROOT, file), 'utf8');
 }
 
-/** 运行期会注入页面的脚本：日志必须走 debugLog，避免把内部信息/用户文本写进宿主页面 */
-const RUNTIME_SCRIPTS = ['content.js', 'page-translate.js', 'image-translate.js', 'background.js'];
+/** 运行期会注入页面的脚本：日志必须走 debugLog，避免把内部信息/用户文本写进宿主页面
+ *  - MAIN world 注入脚本（builtin-ai-core.js / builtin-ai-inject.js）无法使用 debugLog，必须自身静默
+ *  - http-request.js 的重试日志走可注入 logger（默认静默），不得裸 console.log */
+const RUNTIME_SCRIPTS = [
+  'content.js',
+  'page-translate.js',
+  'image-translate.js',
+  'background.js',
+  'http-request.js',
+  'builtin-ai-core.js',
+  'builtin-ai-inject.js'
+];
 
 test('运行期脚本不得直接使用 console.log（必须经 debugLog）', () => {
   const offenders = [];
@@ -31,6 +41,41 @@ test('运行期脚本不得直接使用 console.log（必须经 debugLog）', ()
     });
   });
   assert.deepStrictEqual(offenders, [], `请改用 debugLog(...)：${offenders.join(', ')}`);
+});
+
+test('MAIN world 注入脚本不引用扩展 API，也不向页面控制台输出', () => {
+  for (const file of ['builtin-ai-core.js', 'builtin-ai-inject.js']) {
+    const src = read(file)
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '');
+    assert.doesNotMatch(src, /\bconsole\s*\.\s*(?:log|error|warn|info|debug)\s*\(/,
+      `${file} 位于 MAIN world，不得直接写页面控制台`);
+    assert.doesNotMatch(src, /\bchrome\s*\.\s*(?:runtime|storage|scripting|tabs)\b/,
+      `${file} 位于 MAIN world，不得引用扩展 API`);
+    assert.doesNotMatch(src, /\bdebugLog\s*\(/,
+      `${file} 位于 MAIN world，不得假定扩展的 debugLog 存在`);
+  }
+});
+
+test('background.js 日志一律走 debugLog，响应校验不得输出完整 payload', () => {
+  const src = read('background.js');
+  assert.doesNotMatch(src, /\bconsole\s*\.\s*(?:log|error|warn|info|debug)\s*\(/,
+    'Service Worker 日志必须经 debugLog 门控（默认关闭）');
+  assert.doesNotMatch(src, /Invalid response structure:\s*,\s*data\b/,
+    '文本响应格式错误不得把完整响应体写进日志');
+  assert.doesNotMatch(src, /Invalid image response structure:\s*,\s*data\b/,
+    '图片响应格式错误不得把完整响应体写进日志');
+  assert.match(src, /logger:\s*debugLog/,
+    'HTTP 深模块的重试日志应接通 debugLog 门控');
+});
+
+test('去水印消息发送捕获异步拒绝（background 广播与 pdf-viewer 菜单同步）', () => {
+  const bg = read('background.js');
+  assert.match(bg, /MessageUtils\.sendSafely\(\{[\s\S]{0,200}?action:\s*'toggle-watermark'/,
+    'background 切换去水印广播必须经安全发送助手');
+  const pv = read('pdf-viewer-init.js');
+  assert.match(pv, /MessageUtils\.sendSafely\(\{[\s\S]{0,200}?action:\s*'update-watermark-menu'/,
+    'pdf-viewer 去水印菜单同步必须经安全发送助手');
 });
 
 test('debugLog 只在 config.js 里实现一次', () => {

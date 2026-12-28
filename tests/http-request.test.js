@@ -203,6 +203,49 @@ test('rateLimitRetries: 0 时 429 不重试', async () => {
   assert.equal(attempt, 1);
 });
 
+test('重试日志默认静默；注入 logger 时只输出安全摘要（不含密钥/请求体/用户文本）', async () => {
+  const originalLog = console.log;
+  const consoleCalls = [];
+  console.log = (...args) => consoleCalls.push(args);
+  try {
+    let calls = 0;
+    await assert.rejects(
+      request('https://api.example.com/v1/chat/completions',
+        { Authorization: 'Bearer sk-secret' },
+        { messages: [{ role: 'user', content: '用户私密原文' }] },
+        {
+          retries: 1,
+          retryDelay: 0,
+          fetch: async () => { calls++; throw new TypeError('Failed to fetch'); }
+        }),
+      (err) => err.type === 'network'
+    );
+    assert.equal(calls, 2);
+    assert.deepEqual(consoleCalls, [], '默认不得把重试日志直接写进控制台');
+  } finally {
+    console.log = originalLog;
+  }
+
+  const logs = [];
+  await assert.rejects(
+    request('https://api.example.com/v1/chat/completions',
+      { Authorization: 'Bearer sk-secret' },
+      { messages: [{ role: 'user', content: '用户私密原文' }] },
+      {
+        retries: 1,
+        retryDelay: 0,
+        logger: (...args) => logs.push(args),
+        fetch: async () => { throw new TypeError('Failed to fetch'); }
+      }),
+    (err) => err.type === 'network'
+  );
+  assert.equal(logs.length, 1, '发生一次重试应经注入 logger 记录一次');
+  const serialized = JSON.stringify(logs);
+  assert.ok(!serialized.includes('sk-secret'), '日志不得包含密钥/请求头');
+  assert.ok(!serialized.includes('用户私密原文'), '日志不得包含用户文本/请求体');
+  assert.ok(serialized.includes('1'), '安全摘要应包含重试次数');
+});
+
 test('429 与网络错误混合：各自按独立计数重试', async () => {
   let attempt = 0;
   const fetch = fetchWith((i) => {
@@ -464,7 +507,7 @@ test('HTTP 错误保留 status 供上层按状态码归一化', async () => {
  *  - 'hang'   ：挂起直到传入的 AbortSignal 中止（复现真实 fetch 在 abort 时的 AbortError）
  *  - 'network'：直接抛连接类错误
  */
-function stallingStream(mode, signal) {
+function stallingStream(mode, signal, onHang) {
   const chunks = [
     encode('data: {"choices":[{"delta":{"content":"半截"}}]}\n'),
     encode('data: {"choices":[{"delta":{"content":"译文"}}]}\n'),
@@ -475,12 +518,14 @@ function stallingStream(mode, signal) {
       if (index < chunks.length) return Promise.resolve({ done: false, value: chunks[index++] });
       if (mode === 'network') return Promise.reject(new TypeError('network error'));
       return new Promise((resolve, reject) => {
-        if (!signal) return; // 无中止信号：永久挂起（由测试超时暴露问题）
-        signal.addEventListener('abort', () => {
-          const e = new Error('The user aborted a request.');
-          e.name = 'AbortError';
-          reject(e);
-        }, { once: true });
+        if (signal) {
+          signal.addEventListener('abort', () => {
+            const e = new Error('The user aborted a request.');
+            e.name = 'AbortError';
+            reject(e);
+          }, { once: true });
+        }
+        if (typeof onHang === 'function') onHang();
       });
     },
     cancel: async function () {}
@@ -488,19 +533,61 @@ function stallingStream(mode, signal) {
   return { ok: true, status: 200, statusText: 'OK', headers: { get: () => null }, body: { getReader: () => reader } };
 }
 
-test('流式超时：错误携带已累积的部分内容（不清屏重来的根因）', async () => {
+/** 可控调度器：0ms 等待（重试退避）在微任务执行，超时定时器挂起由测试显式触发 */
+function createManualTimers() {
+  let nextId = 1;
+  const pending = new Map();
+  return {
+    setTimeout(fn, ms) {
+      if (ms === 0) {
+        Promise.resolve().then(fn);
+        return 0;
+      }
+      const id = nextId++;
+      pending.set(id, fn);
+      return id;
+    },
+    clearTimeout(id) { pending.delete(id); },
+    pendingCount() { return pending.size; },
+    fireAll() {
+      const callbacks = Array.from(pending.values());
+      pending.clear();
+      callbacks.forEach((fn) => fn());
+    }
+  };
+}
+
+test('流式超时（可控调度）：type=timeout、保留 partial、fetch 仅调用一次', async () => {
   const deltas = [];
-  const err = await request('u', {}, {}, {
+  const timers = createManualTimers();
+  let calls = 0;
+  let markHang;
+  const hangReached = new Promise((resolve) => { markHang = resolve; });
+  const promise = request('u', {}, {}, {
     stream: true,
-    timeout: 20,
+    timeout: 50,
     retries: 2,
     retryDelay: 0,
+    timers,
     onDelta: (d) => deltas.push(d),
-    fetch: async (url, init) => stallingStream('hang', init.signal)
+    fetch: async (url, init) => {
+      calls++;
+      if (calls > 1) throw new TypeError('retry must not happen after partial');
+      return stallingStream('hang', init.signal, markHang);
+    }
   }).then(() => null).catch((e) => e);
+
+  await hangReached;
+  assert.deepEqual(deltas, ['半截', '译文'], '超时前已推送增量');
+  assert.equal(calls, 1, '超时前只请求一次');
+  assert.equal(timers.pendingCount(), 1, '应有一个挂起的超时定时器');
+  timers.fireAll();
+
+  const err = await promise;
   assert.ok(err, '必须抛错');
   assert.equal(err.type, 'timeout');
   assert.equal(err.partial, '半截译文', '错误对象必须带出已累积文本');
+  assert.equal(calls, 1, '已收到 partial 后超时不得重试');
   assert.deepEqual(deltas, ['半截', '译文'], '已推送的增量不会被撤回');
 });
 

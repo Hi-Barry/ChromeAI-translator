@@ -10,12 +10,30 @@
 importScripts(
   chrome.runtime.getURL('config.js'),
   chrome.runtime.getURL('injectable-tabs.js'),
+  chrome.runtime.getURL('builtin-ai-errors.js'),
   chrome.runtime.getURL('remote-assembly.js'),
   chrome.runtime.getURL('sse-parser.js'),
   chrome.runtime.getURL('http-request.js'),
   chrome.runtime.getURL('message-utils.js'),
   chrome.runtime.getURL('stream-channel.js')
 );
+
+/** 日志安全摘要：仅保留结构与数量，绝不输出响应正文、模型全文、请求头或密钥 */
+function summarizeResponseShape(data) {
+  if (data === null) return { responseType: 'null' };
+  if (typeof data !== 'object') return { responseType: typeof data };
+  return {
+    responseType: 'object',
+    topLevelKeys: Object.keys(data).slice(0, 10),
+    hasChoices: Array.isArray(data.choices),
+    choicesCount: Array.isArray(data.choices) ? data.choices.length : 0
+  };
+}
+
+function safeErrorMessage(error) {
+  if (error && error.message) return String(error.message);
+  return String(error);
+}
 
 /**
  * 验证URL格式
@@ -70,7 +88,8 @@ async function translateWithAPI(text, config, handlers) {
     retries: 2,
     onDelta: streamEnabled ? onDelta : null,
     onReasoning: streamEnabled ? onReasoning : null,
-    signal: signal
+    signal: signal,
+    logger: debugLog
   };
 
   let translation;
@@ -87,7 +106,7 @@ async function translateWithAPI(text, config, handlers) {
     } else {
       // 非流式，或网关无视 stream:true 仍回普通 JSON：同一条提取/校验路径
       if (!data || !data.choices || !data.choices[0] || !data.choices[0].message) {
-        console.error('[AI Translator] Invalid response structure:', data);
+        debugLog('[AI Translator] Invalid response structure:', summarizeResponseShape(data));
         throw new Error('API响应格式无效');
       }
       translation = data.choices[0].message.content;
@@ -159,7 +178,7 @@ async function translateWithBuiltInAI(text, targetLanguage, tabId) {
       },
       (injectResults) => {
         if (chrome.runtime.lastError) {
-          console.error('[AI Translator] executeScript inject error:', chrome.runtime.lastError);
+          debugLog('[AI Translator] executeScript inject error:', safeErrorMessage(chrome.runtime.lastError));
           reject(new Error(chrome.runtime.lastError.message));
           return;
         }
@@ -173,14 +192,14 @@ async function translateWithBuiltInAI(text, targetLanguage, tabId) {
           (results) => {
             // 优先检查 chrome.runtime.lastError（注入失败：tab 不存在、被 chrome:// 拒绝等）
             if (chrome.runtime.lastError) {
-              console.error('[AI Translator] executeScript error:', chrome.runtime.lastError);
+              debugLog('[AI Translator] executeScript error:', safeErrorMessage(chrome.runtime.lastError));
               reject(new Error(chrome.runtime.lastError.message));
               return;
             }
 
             // 其次检查 results 本身是否有效（防御性编程）
             if (!results || !results.length) {
-              console.error('[AI Translator] executeScript returned no results');
+              debugLog('[AI Translator] executeScript returned no results');
               reject(new Error('注入脚本无返回值，可能页面不允许注入'));
               return;
             }
@@ -248,11 +267,12 @@ async function translateWithImageAPI(imageBase64, config) {
   try {
     const { content: data } = await request(assembled.url, assembled.headers, assembled.body, {
       timeout: 60000,
-      rateLimitRetries: 0
+      rateLimitRetries: 0,
+      logger: debugLog
     });
 
     if (!data.choices || !data.choices[0] || !data.choices[0].message) {
-      console.error('[AI Translator] Invalid image response structure:', data);
+      debugLog('[AI Translator] Invalid image response structure:', summarizeResponseShape(data));
       throw new Error('图片翻译 API 响应格式无效');
     }
 
@@ -288,12 +308,13 @@ async function testConnection(config) {
     throw new Error('API Base URL 格式无效');
   }
   
-  const url = `${apiBaseUrl}/models`;
+  const url = RemoteAssembly.buildConnectionUrl(apiBaseUrl);
   
   try {
     await request(url, { 'Authorization': `Bearer ${apiKey}` }, undefined, {
       method: 'GET',
-      timeout: 10000
+      timeout: 10000,
+      logger: debugLog
     });
     return { success: true, message: '连接成功' };
   } catch (error) {
@@ -335,7 +356,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     try {
       chrome.tabs.captureVisibleTab(sender.tab?.windowId, { format: 'png' }, function (dataUrl) {
         if (chrome.runtime.lastError) {
-          console.error('[AI Translator] captureVisibleTab error:', chrome.runtime.lastError);
+          debugLog('[AI Translator] captureVisibleTab error:', safeErrorMessage(chrome.runtime.lastError));
           sendResponse({ success: false, error: chrome.runtime.lastError.message });
           return;
         }
@@ -445,26 +466,27 @@ async function handleTranslation(text, tabId, handlers) {
         : '\u6CA1\u6709\u53EF\u7528\u7684\u666E\u901A\u7F51\u9875\u6765\u6267\u884C\u79BB\u7EBFAI\u7FFB\u8BD1\uFF0C\u8BF7\u6253\u5F00\u4E00\u4E2A\u7F51\u9875\u540E\u91CD\u8BD5\uFF0C\u6216\u5207\u6362\u5230\u8FDC\u7A0B\u7FFB\u8BD1\u6A21\u5F0F');
     }
 
-    // 逐一尝试候选标签页，直到成功或全部失败
-    var lastError = null;
-    for (var i = 0; i < candidates.length; i++) {
-      var candidate = (i === 0) ? tabId : candidates[i];
-      try {
-        const translation = await translateWithBuiltInAI(text, config.targetLanguage, candidate);
-        return { translation, mode: effectiveMode };
-      } catch (err) {
-        lastError = err;
-        // 预期的注入失败：扩展页面 / 错误页，继续尝试下一个
-        if (err.message && (
-          err.message.indexOf('Cannot access contents') !== -1 ||
-          err.message.indexOf('Frame with ID 0') !== -1
-        )) {
-          debugLog('[AI Translator] 标签页', candidate, '不可注入:', err.message.substring(0, 60));
-          continue;
+    // 逐一尝试候选标签页，直到成功、全局致命错误或全部候选失败。
+    // 候选级失败（标签页关闭/无帧/拒绝注入/空结果等）继续下一个候选；
+    // 内置 AI 不可用、语言对不支持等致命错误立即中止且不降级。
+    const outcome = await BuiltInAIErrors.runCandidates(
+      candidates,
+      function (candidate) {
+        return translateWithBuiltInAI(text, config.targetLanguage, candidate);
+      },
+      {
+        onCandidateError: function (err, candidate) {
+          var msg = err && err.message ? err.message : String(err || '');
+          debugLog('[AI Translator] 标签页', candidate, '不可注入:', msg.substring(0, 60));
         }
-        // 非预期错误（API 不可用等），不再重试
-        throw err;
       }
+    );
+
+    if (outcome.status === 'ok') {
+      return { translation: outcome.value, mode: effectiveMode };
+    }
+    if (outcome.status === 'fatal') {
+      throw outcome.error;
     }
 
     // 全部候选都失败，有 Key 则降级
@@ -473,7 +495,7 @@ async function handleTranslation(text, tabId, handlers) {
       const translation = await translateWithAPI(text, config, handlers);
       return { translation, mode: TRANSLATION_MODE.REMOTE };
     }
-    throw lastError || new Error('\u6CA1\u6709\u53EF\u7528\u7684\u666E\u901A\u7F51\u9875\u6765\u6267\u884C\u79BB\u7EBFAI\u7FFB\u8BD1');
+    throw outcome.error || new Error('\u6CA1\u6709\u53EF\u7528\u7684\u666E\u901A\u7F51\u9875\u6765\u6267\u884C\u79BB\u7EBFAI\u7FFB\u8BD1');
   }
   const translation = await translateWithAPI(text, config, handlers);
   return { translation, mode: effectiveMode };
@@ -634,7 +656,7 @@ createContextMenus();
 // 点击扩展图标打开侧边栏
 // 主路径：浏览器原生行为，Chrome 系最可靠；Vivaldi 等浏览器可能不支持（静默不生效）
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(function (e) {
-  console.warn('[AI Translator] 侧边栏初始化失败:', e);
+  debugLog('[AI Translator] 侧边栏初始化失败:', safeErrorMessage(e));
 });
 
 // 兜底：openPanelOnActionClick 不生效的浏览器（如 Vivaldi）点击图标会触发 onClicked。
@@ -645,7 +667,7 @@ chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(functi
 chrome.action.onClicked.addListener(function (tab) {
   if (!tab || !tab.id) return;
   chrome.sidePanel.open({ tabId: tab.id }).catch(function (e) {
-    console.warn('[AI Translator] sidePanel.open() 失败:', e.message,
+    debugLog('[AI Translator] sidePanel.open() 失败:', safeErrorMessage(e),
       '——替代入口：把扩展面板地址添加为浏览器侧边面板/网页面板');
   });
 });
@@ -653,34 +675,34 @@ chrome.action.onClicked.addListener(function (tab) {
 chrome.contextMenus.onClicked.addListener(function (info, tab) {
   if (info.menuItemId === 'translate-page' && tab && tab.id) {
     sendTabTrigger(tab, { action: 'trigger-page-translate' }).catch(function (e) {
-      console.warn('[AI Translator] Failed to send trigger-page-translate:', e);
+      debugLog('[AI Translator] Failed to send trigger-page-translate:', safeErrorMessage(e));
     });
   }
   if (info.menuItemId === 'translate-page-all' && tab && tab.id) {
     // PDF viewer 的 canvas 渲染无 DOM 文本，整页翻译不可用——点击静默忽略（等价隐藏入口）
     if (tab.url && tab.url.includes('pdf-viewer.html')) return;
     sendTabTrigger(tab, { action: 'trigger-page-translate-all' }).catch(function (e) {
-      console.warn('[AI Translator] Failed to send trigger-page-translate-all:', e);
+      debugLog('[AI Translator] Failed to send trigger-page-translate-all:', safeErrorMessage(e));
     });
   }
   if (info.menuItemId === 'revert-page-translate' && tab && tab.id) {
     // 还原同样只对普通页生效
     if (tab.url && tab.url.includes('pdf-viewer.html')) return;
     sendTabTrigger(tab, { action: 'revert-page-translate' }).catch(function (e) {
-      console.warn('[AI Translator] Failed to send revert-page-translate:', e);
+      debugLog('[AI Translator] Failed to send revert-page-translate:', safeErrorMessage(e));
     });
   }
   if (info.menuItemId === 'translate-selection' && tab && tab.id) {
     // 选中文本后右键翻译：复用 content.js 的 trigger-translation 消息
     // content.js 会读取 window.getSelection() 并弹出翻译弹窗
     sendTabTrigger(tab, { action: 'trigger-translation' }).catch(function (e) {
-      console.warn('[AI Translator] Failed to send trigger-translation:', e);
+      debugLog('[AI Translator] Failed to send trigger-translation:', safeErrorMessage(e));
     });
   }
   if (info.menuItemId === 'translate-image' && tab && tab.id) {
     // 图片选区翻译：进入截图选区模式
     sendTabTrigger(tab, { action: 'trigger-image-translate' }).catch(function (e) {
-      console.warn('[AI Translator] Failed to send trigger-image-translate:', e);
+      debugLog('[AI Translator] Failed to send trigger-image-translate:', safeErrorMessage(e));
     });
   }
   if (info.menuItemId === 'open-pdf-translator') {
@@ -693,7 +715,7 @@ chrome.contextMenus.onClicked.addListener(function (info, tab) {
   if (info.menuItemId === 'pdf-toggle-watermark' && tab && tab.id) {
     // 只在 PDF 查看器页面执行，其他页面静默忽略
     if (!tab.url || !tab.url.includes('pdf-viewer.html')) return;
-    chrome.runtime.sendMessage({
+    MessageUtils.sendSafely({
       action: 'toggle-watermark',
       _targetTabId: tab.id
     });
@@ -838,6 +860,6 @@ chrome.commands.onCommand.addListener(async (command) => {
       });
     }
   } catch (error) {
-    console.error('[AI Translator] Command handler error:', error);
+    debugLog('[AI Translator] Command handler error:', safeErrorMessage(error));
   }
 });

@@ -145,6 +145,8 @@ function makeMinimalPdf(options) {
   const opts = options || {};
   const content = opts.content || 'BT /F1 24 Tf 40 120 Td (Hello PDF.js vendored) Tj ET';
   const mediaBox = opts.mediaBox || '0 0 400 200';
+  // WinAnsiEncoding 用于项目符号（0x95）等非 ASCII 字形；ASCII 夹具保持默认编码不变。
+  const fontEncoding = opts.winAnsi ? ' /Encoding /WinAnsiEncoding' : '';
   const objects = [
     // 关键：必须带一个 AcroForm 文本域。PDFScriptingManager.setDocument 在「无表单字段
     // 且无 JS 动作」时会提前 return，永远不会去建 QuickJS 沙箱——那样 sandbox 包装丢了
@@ -153,9 +155,9 @@ function makeMinimalPdf(options) {
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
     `<< /Type /Page /Parent 2 0 R /MediaBox [${mediaBox}] /Resources << /Font << /F1 5 0 R /Helv 7 0 R >> >> /Contents 4 0 R /Annots [6 0 R] >>`,
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    `<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica${fontEncoding} >>`,
     '<< /Type /Annot /Subtype /Widget /FT /Tx /T (smokeField) /Rect [40 40 240 70] /P 3 0 R /F 4 /DA (/Helv 12 Tf 0 g) >>',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    `<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica${fontEncoding} >>`,
   ];
   let out = '%PDF-1.7\n';
   const offsets = [];
@@ -170,6 +172,60 @@ function makeMinimalPdf(options) {
   });
   out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`;
   return Buffer.from(out, 'latin1');
+}
+
+// 项目符号列表夹具（ticket #93）：三条独立项目符号行 → groupPdfParagraphs 合并成一组。
+// 0x95 在 WinAnsiEncoding 里是 bullet（•）；行距 20pt 小于 group 合并阈值且不影响段落拆分。
+const BULLET_PDF_LINES = [
+  'First bullet item with enough text to translate',
+  'Second bullet item with enough text to translate',
+  'Third bullet item with enough text to translate',
+];
+function makeBulletPdf() {
+  const content = BULLET_PDF_LINES.map((text, i) =>
+    `BT /F1 12 Tf 24 ${250 - i * 20} Td (\\225 ${text}) Tj ET`
+  ).join('\n');
+  return makeMinimalPdf({ content, mediaBox: '0 0 500 300', winAnsi: true });
+}
+
+// PDF 浮层缩放夹具（ticket #93）：第一段下方留大空白（贴下方），第二/三段紧邻（覆盖模式）。
+// 每行都在页面右侧留出 >10% 空白 → collectPdfParagraphs 不会把相邻行并成同一段。
+const OVERLAY_PDF_LINES = [
+  'First paragraph for zoom relayout with enough text.',
+  'Second paragraph close above the third paragraph.',
+  'Third paragraph directly under second makes cover mode.',
+];
+function makeOverlayPdf() {
+  const ys = [390, 300, 275];
+  const content = OVERLAY_PDF_LINES.map((text, i) =>
+    `BT /F1 14 Tf 24 ${ys[i]} Td (${text}) Tj ET`
+  ).join('\n');
+  return makeMinimalPdf({ content, mediaBox: '0 0 500 500' });
+}
+
+// 去水印夹具（ticket #93）：一页中包含
+//  - 正常 12pt 正文（正文中位字号）
+//  - 底部浅灰表格线（实心矩形，RGB 0.78 ≈ 199）和浅灰正文标签
+//  - 两处 45° 浅灰大字水印 CONFIDENTIAL（跨同页重复 2 次 → 被 learnWatermarkStrings 学到）
+const WATERMARK_TEXT = 'CONFIDENTIAL';
+const WATERMARK_PDF = {
+  width: 600,
+  height: 400,
+  grayRect: { x: 24, y: 24, w: 240, h: 10 }, // PDF 用户坐标（左下原点）
+};
+function makeWatermarkedPdf() {
+  const r = WATERMARK_PDF.grayRect;
+  const content = [
+    'BT /F1 12 Tf 28 370 Td (Normal body text line for median size.) Tj ET',
+    'BT /F1 12 Tf 28 350 Td (Another normal body text line for median size.) Tj ET',
+    '0.78 0.78 0.78 rg',
+    `${r.x} ${r.y} ${r.w} ${r.h} re f`,
+    'BT /F1 12 Tf 24 54 Td (Light gray table label text) Tj ET',
+    '0.62 0.62 0.62 rg',
+    `BT /F1 34 Tf 0.7071 0.7071 -0.7071 0.7071 160 150 Tm (${WATERMARK_TEXT}) Tj ET`,
+    `BT /F1 34 Tf 0.7071 0.7071 -0.7071 0.7071 300 140 Tm (${WATERMARK_TEXT}) Tj ET`,
+  ].join('\n');
+  return makeMinimalPdf({ content, mediaBox: `0 0 ${WATERMARK_PDF.width} ${WATERMARK_PDF.height}` });
 }
 
 function sseData(payload) {
@@ -347,6 +403,13 @@ function startFixture() {
 </div>
 </body></html>`;
 
+  // 内容脚本交互夹具（ticket #93）：图片选区 user-select / 剪贴板兜底 / 看门狗。
+  const interactionsHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Interactions</title>
+<style>body{font:16px system-ui;margin:0;padding:24px;max-width:720px}</style></head>
+<body>
+<p id="interaction-text">Interaction fixture paragraph for clipboard and popup checks.</p>
+</body></html>`;
+
   const pdfBytes = makeMinimalPdf();
   // 第二份单页 PDF（PDF 单段骨架用例）：单行 10pt、105 码点、带 [delay] 标记。
   // 文本来自字符串字面量，不含需要转义的括号，可以直接嵌进 PDF 字符串。
@@ -354,9 +417,19 @@ function startFixture() {
     content: `BT /F1 10 Tf 24 100 Td (${PDF_SKELETON_TEXT}) Tj ET`,
     mediaBox: '0 0 900 200',
   });
+  const bulletPdfBytes = makeBulletPdf();
+  const overlayPdfBytes = makeOverlayPdf();
+  const watermarkedPdfBytes = makeWatermarkedPdf();
   const server = createServer((req, res) => {
-    if (req.url === '/test.pdf' || req.url === '/slow.pdf') {
-      const bytes = req.url === '/test.pdf' ? pdfBytes : slowPdfBytes;
+    if (req.url === '/test.pdf' || req.url === '/slow.pdf' || req.url === '/bullets.pdf' ||
+        req.url === '/overlay.pdf' || req.url === '/watermarked.pdf') {
+      const bytes = {
+        '/test.pdf': pdfBytes,
+        '/slow.pdf': slowPdfBytes,
+        '/bullets.pdf': bulletPdfBytes,
+        '/overlay.pdf': overlayPdfBytes,
+        '/watermarked.pdf': watermarkedPdfBytes,
+      }[req.url];
       res.writeHead(200, {
         'Content-Type': 'application/pdf',
         'Content-Length': bytes.length,
@@ -367,13 +440,14 @@ function startFixture() {
       return;
     }
     if (req.url === '/picker' || req.url === '/picker-cancel' || req.url === '/skeleton' ||
-        req.url === '/control-subtext') {
+        req.url === '/control-subtext' || req.url === '/interactions') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       const html = {
         '/picker': pickerHtml,
         '/picker-cancel': pickerCancelHtml,
         '/skeleton': skeletonHtml,
         '/control-subtext': controlSubtextHtml,
+        '/interactions': interactionsHtml,
       }[req.url];
       res.end(html);
       return;
@@ -2215,6 +2289,350 @@ async function main() {
       }));
     await cdp.send('Target.closeTarget', { targetId: spTarget.result.targetId });
 
+    // ==================== 4.4.1) 侧边栏边界路径（ticket #93） ====================
+    // 真实 Chrome 里用可控 port / 挂起配置 Promise 驱动 sidepanel.js：
+    //  - 配置未落定前首屏不得显示「已降级」
+    //  - delta 后紧接 error（合并窗口未触发）保留半截并恢复自然高度/解除忙碌
+    //  - 点击历史条目通知后台 cancel 在途请求，迟到 delta/done 不覆盖历史译文
+    const spEdgeBootstrap = `(function(){
+      window.__e2eBootstrapError = '';
+      function override(obj, prop, fn){
+        try {
+          obj[prop] = fn;
+          if (obj[prop] === fn) return;
+          throw new Error('assignment did not stick');
+        } catch (e1) {
+          try {
+            Object.defineProperty(obj, prop, { configurable: true, writable: true, value: fn });
+            if (obj[prop] === fn) return;
+            throw new Error('defineProperty did not stick');
+          } catch (e2) {
+            window.__e2eBootstrapError += prop + ': ' + (e1.message || e1) + ' / ' + (e2.message || e2) + '; ';
+          }
+        }
+      }
+      var msgListeners = [];
+      var discListeners = [];
+      window.__e2ePort = {
+        posted: [],
+        emit: function(msg){
+          var list = msgListeners.slice();
+          for (var i = 0; i < list.length; i++) list[i](msg);
+        }
+      };
+      try {
+        override(chrome.runtime, 'connect', function(info){
+          return {
+            name: info && info.name,
+            onMessage: { addListener: function(fn){ msgListeners.push(fn); } },
+            onDisconnect: { addListener: function(fn){ discListeners.push(fn); } },
+            postMessage: function(msg){ window.__e2ePort.posted.push(JSON.parse(JSON.stringify(msg))); },
+            disconnect: function(){}
+          };
+        });
+      } catch (e) { window.__e2eBootstrapError += 'connect-outer: ' + (e.message || e) + '; '; }
+      var origGet = chrome.storage.sync.get.bind(chrome.storage.sync);
+      window.__e2eConfig = { requested: false, resolve: null };
+      try {
+        override(chrome.storage.sync, 'get', function(defaults, callback){
+          if (defaults && typeof defaults === 'object' &&
+              Object.prototype.hasOwnProperty.call(defaults, 'apiKey')) {
+            window.__e2eConfig.requested = true;
+            return new Promise(function(resolve){
+              window.__e2eConfig.resolve = function(){
+                return origGet(defaults).then(function(result){
+                  if (typeof callback === 'function') callback(result);
+                  resolve(result);
+                  return result;
+                });
+              };
+            });
+          }
+          return origGet.apply(chrome.storage.sync, arguments);
+        });
+      } catch (e) { window.__e2eBootstrapError += 'storage-outer: ' + (e.message || e) + '; '; }
+      window.__engineHistory = [];
+      document.addEventListener('DOMContentLoaded', function(){
+        var el = document.getElementById('engineIndicator');
+        if (!el) return;
+        function snap(){
+          window.__engineHistory.push({
+            hidden: el.hidden,
+            text: el.textContent || '',
+            mode: el.dataset.mode === undefined ? null : el.dataset.mode
+          });
+        }
+        snap();
+        new MutationObserver(snap).observe(el, {
+          attributes: true, attributeFilter: ['hidden', 'data-mode'],
+          childList: true, characterData: true, subtree: true
+        });
+      });
+    })();`;
+    const spEdgeTarget = await cdp.send('Target.createTarget', { url: 'about:blank' });
+    const spEdgeSession = (await cdp.send('Target.attachToTarget', {
+      targetId: spEdgeTarget.result.targetId, flatten: true,
+    })).result.sessionId;
+    await cdp.send('Page.enable', {}, spEdgeSession);
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: spEdgeBootstrap }, spEdgeSession);
+    await cdp.send('Emulation.setDeviceMetricsOverride',
+      { width: 420, height: 900, deviceScaleFactor: 1, mobile: false }, spEdgeSession);
+    await cdp.send('Runtime.enable', {}, spEdgeSession);
+    await cdp.send('Page.navigate', {
+      url: `chrome-extension://${extId}/sidepanel.html`,
+    }, spEdgeSession);
+    const spEdgeEval = async (expression) => {
+      const res = await cdp.send('Runtime.evaluate', {
+        expression, returnByValue: true, awaitPromise: true,
+      }, spEdgeSession);
+      if (res.result?.exceptionDetails) {
+        return `EXCEPTION: ${res.result.exceptionDetails.exception?.description?.slice(0, 300)}`;
+      }
+      return res.result?.result?.value;
+    };
+    let spEdgePending = null;
+    for (let i = 0; i < 60; i++) {
+      await sleep(100);
+      const raw = await spEdgeEval(`(function(){
+        var ind = document.getElementById('engineIndicator');
+        return JSON.stringify({
+          requested: !!(window.__e2eConfig && window.__e2eConfig.requested),
+          hasInput: !!document.getElementById('inputText'),
+          hasButton: !!document.getElementById('btnTranslate'),
+          hidden: ind ? ind.hidden : null,
+          text: ind ? (ind.textContent || '') : '',
+          mode: ind && ind.dataset.mode !== undefined ? ind.dataset.mode : null,
+          history: window.__engineHistory || [],
+          bootError: window.__e2eBootstrapError || ''
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        spEdgePending = JSON.parse(raw);
+        if (spEdgePending.requested && spEdgePending.hasInput && spEdgePending.hasButton) break;
+      }
+    }
+    check('侧边栏首屏：配置 Promise 未落定时引擎指示器保持隐藏、不显示「已降级」',
+      !!spEdgePending && spEdgePending.requested === true && spEdgePending.hasInput === true &&
+        spEdgePending.hidden === true && !/已降级/.test(String(spEdgePending.text)) &&
+        spEdgePending.mode === null &&
+        !spEdgePending.history.some((h) => !h.hidden && /已降级/.test(h.text)),
+      JSON.stringify(spEdgePending));
+    await spEdgeEval(`(function(){
+      if (window.__e2eConfig && typeof window.__e2eConfig.resolve === 'function') {
+        window.__e2eConfig.resolve();
+      }
+      return 'ok';
+    })()`);
+    let spEdgeResolved = null;
+    for (let i = 0; i < 40; i++) {
+      await sleep(80);
+      const raw = await spEdgeEval(`(function(){
+        var ind = document.getElementById('engineIndicator');
+        return JSON.stringify({
+          hidden: ind ? ind.hidden : null,
+          text: ind ? (ind.textContent || '') : '',
+          mode: ind && ind.dataset.mode !== undefined ? ind.dataset.mode : null,
+          history: window.__engineHistory || []
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        spEdgeResolved = JSON.parse(raw);
+        if (spEdgeResolved.hidden === false && spEdgeResolved.mode === 'remote') break;
+      }
+    }
+    check('侧边栏首屏：配置落定后只显示正确远程状态，全程未闪现「已降级」',
+      !!spEdgeResolved && spEdgeResolved.hidden === false &&
+        spEdgeResolved.mode === 'remote' &&
+        /远程 · deepseek-flash/.test(String(spEdgeResolved.text)) &&
+        !spEdgeResolved.history.some((h) => /已降级/.test(String(h.text))),
+      JSON.stringify(spEdgeResolved));
+
+    // delta 后紧接 error（50ms 合并窗口内未落 DOM）：半截必须保留并解除流式态
+    const spEdgeStart = await spEdgeEval(`(function(){
+      var input = document.getElementById('inputText');
+      input.value = 'delta-error probe';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      document.getElementById('btnTranslate').click();
+      return 'clicked';
+    })()`);
+    check('侧边栏错误路径：已发起一次翻译', spEdgeStart === 'clicked', String(spEdgeStart));
+    let spEdgeTranslateReq = null;
+    for (let i = 0; i < 40; i++) {
+      await sleep(50);
+      const raw = await spEdgeEval(`JSON.stringify((window.__e2ePort.posted || []).filter(function(m){
+        return m.type === 'translate';
+      }))`);
+      if (typeof raw === 'string' && raw.startsWith('[')) {
+        const list = JSON.parse(raw);
+        if (list.length > 0) { spEdgeTranslateReq = list[list.length - 1]; break; }
+      }
+    }
+    check('侧边栏错误路径：后台端口收到 translate 请求', !!spEdgeTranslateReq && !!spEdgeTranslateReq.requestId,
+      JSON.stringify(spEdgeTranslateReq));
+    const spDeltaErrorRaw = await spEdgeEval(`(function(){
+      var reqId = ${JSON.stringify(spEdgeTranslateReq ? spEdgeTranslateReq.requestId : '')};
+      window.__e2ePort.emit({ type: 'delta', requestId: reqId, delta: 'BUFFERED_PARTIAL' });
+      window.__e2ePort.emit({ type: 'error', requestId: reqId, error: 'NETWORK_DROP' });
+      return 'emitted';
+    })()`);
+    check('侧边栏错误路径：同一任务内先 delta 再 error（合并窗口未触发）',
+      spDeltaErrorRaw === 'emitted', String(spDeltaErrorRaw));
+    await sleep(150);
+    const spDeltaErrorRawState = await spEdgeEval(`(function(){
+      var area = document.getElementById('resultArea');
+      var text = document.getElementById('resultText');
+      var err = document.getElementById('errorMsg');
+      var load = document.getElementById('loadingIndicator');
+      return JSON.stringify({
+        resultHidden: area.hidden,
+        text: text.textContent || '',
+        errorHidden: err.hidden,
+        errorText: err.textContent || '',
+        streamingClass: area.classList.contains('sp-result-streaming'),
+        maxHeight: getComputedStyle(area).maxHeight,
+        busy: text.getAttribute('aria-busy'),
+        loadingHidden: load.hidden
+      });
+    })()`);
+    const spDeltaErrorState = typeof spDeltaErrorRawState === 'string' && spDeltaErrorRawState.startsWith('{')
+      ? JSON.parse(spDeltaErrorRawState) : null;
+    check('侧边栏错误路径：50ms 窗口内缓冲增量被保留、错误条可见并恢复自然高度/解除忙碌',
+      !!spDeltaErrorState && spDeltaErrorState.resultHidden === false &&
+        spDeltaErrorState.text === 'BUFFERED_PARTIAL' &&
+        spDeltaErrorState.errorHidden === false &&
+        String(spDeltaErrorState.errorText).includes('NETWORK_DROP') &&
+        spDeltaErrorState.streamingClass === false &&
+        spDeltaErrorState.maxHeight === 'none' &&
+        spDeltaErrorState.busy === null &&
+        spDeltaErrorState.loadingHidden === true,
+      JSON.stringify(spDeltaErrorState));
+
+    // 点击历史条目：取消在途请求（端口 cancel），迟到 delta/done 不覆盖历史译文
+    await spEdgeEval(`(function(){
+      var input = document.getElementById('inputText');
+      input.value = 'history cancel source';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      document.getElementById('btnTranslate').click();
+      return 'clicked';
+    })()`);
+    let spEdgeReq2 = null;
+    for (let i = 0; i < 40; i++) {
+      await sleep(50);
+      const raw = await spEdgeEval(`JSON.stringify((window.__e2ePort.posted || []).filter(function(m){
+        return m.type === 'translate';
+      }))`);
+      if (typeof raw === 'string' && raw.startsWith('[')) {
+        const list = JSON.parse(raw);
+        if (list.length >= 2) { spEdgeReq2 = list[list.length - 1]; break; }
+      }
+    }
+    check('侧边栏历史回填：第二条在途翻译已发出', !!spEdgeReq2 && !!spEdgeReq2.requestId,
+      JSON.stringify(spEdgeReq2));
+    await spEdgeEval(`(function(){
+      var reqId = ${JSON.stringify(spEdgeReq2 ? spEdgeReq2.requestId : '')};
+      window.__e2ePort.emit({ type: 'delta', requestId: reqId, delta: 'OLD_PARTIAL' });
+      localStorage.setItem('sidepanel_history', JSON.stringify([
+        { source: 'old history source', target: 'HISTORY_TARGET', mode: 'local', time: Date.now() }
+      ]));
+      return 'seeded';
+    })()`);
+    await sleep(120); // 越过 50ms 合并窗口，确认流式高度/忙碌态已生效
+    const spBeforeHistoryClick = await spEdgeEval(`(function(){
+      var area = document.getElementById('resultArea');
+      var text = document.getElementById('resultText');
+      document.getElementById('btnShowHistory').click();
+      var items = document.querySelectorAll('.sp-history-item');
+      return JSON.stringify({
+        streaming: area.classList.contains('sp-result-streaming'),
+        maxHeight: getComputedStyle(area).maxHeight,
+        busy: text.getAttribute('aria-busy'),
+        text: text.textContent || '',
+        items: items.length
+      });
+    })()`);
+    const spBeforeHistory = typeof spBeforeHistoryClick === 'string' && spBeforeHistoryClick.startsWith('{')
+      ? JSON.parse(spBeforeHistoryClick) : null;
+    check('侧边栏历史回填：前置流式态生效且历史条目可点击',
+      !!spBeforeHistory && spBeforeHistory.streaming === true &&
+        spBeforeHistory.maxHeight !== 'none' && spBeforeHistory.busy === 'true' &&
+        spBeforeHistory.text === 'OLD_PARTIAL' && spBeforeHistory.items === 1,
+      JSON.stringify(spBeforeHistory));
+    await spEdgeEval(`(function(){
+      var item = document.querySelector('.sp-history-item');
+      if (item) item.click();
+      return 'clicked';
+    })()`);
+    await sleep(100);
+    const spAfterHistoryClick = await spEdgeEval(`(function(){
+      var area = document.getElementById('resultArea');
+      var text = document.getElementById('resultText');
+      var err = document.getElementById('errorMsg');
+      var load = document.getElementById('loadingIndicator');
+      var btn = document.getElementById('btnTranslate');
+      return JSON.stringify({
+        text: text.textContent || '',
+        resultHidden: area.hidden,
+        streaming: area.classList.contains('sp-result-streaming'),
+        maxHeight: getComputedStyle(area).maxHeight,
+        busy: text.getAttribute('aria-busy'),
+        loadingHidden: load.hidden,
+        btnDisabled: btn.disabled,
+        errorHidden: err.hidden,
+        posted: window.__e2ePort.posted || []
+      });
+    })()`);
+    const spAfterHistory = typeof spAfterHistoryClick === 'string' && spAfterHistoryClick.startsWith('{')
+      ? JSON.parse(spAfterHistoryClick) : null;
+    const spCancelForReq2 = spAfterHistory && Array.isArray(spAfterHistory.posted)
+      ? spAfterHistory.posted.filter((m) => m.type === 'cancel' &&
+          m.requestId === (spEdgeReq2 && spEdgeReq2.requestId)) : [];
+    check('侧边栏历史回填：点击历史条目取消在途请求（端口 cancel）并清理流式态/显示历史译文',
+      !!spAfterHistory && spCancelForReq2.length === 1 &&
+        spAfterHistory.text === 'HISTORY_TARGET' &&
+        spAfterHistory.resultHidden === false &&
+        spAfterHistory.streaming === false &&
+        spAfterHistory.maxHeight === 'none' &&
+        spAfterHistory.busy === null &&
+        spAfterHistory.loadingHidden === true &&
+        spAfterHistory.btnDisabled === false &&
+        spAfterHistory.errorHidden === true,
+      JSON.stringify({ cancel: spCancelForReq2, state: spAfterHistory && {
+        text: spAfterHistory.text, streaming: spAfterHistory.streaming,
+        maxHeight: spAfterHistory.maxHeight, busy: spAfterHistory.busy,
+        loadingHidden: spAfterHistory.loadingHidden, btnDisabled: spAfterHistory.btnDisabled,
+        errorHidden: spAfterHistory.errorHidden, resultHidden: spAfterHistory.resultHidden,
+      } }));
+    await spEdgeEval(`(function(){
+      var reqId = ${JSON.stringify(spEdgeReq2 ? spEdgeReq2.requestId : '')};
+      window.__e2ePort.emit({ type: 'delta', requestId: reqId, delta: 'LATE_DELTA' });
+      return 'delta-sent';
+    })()`);
+    await sleep(120);
+    await spEdgeEval(`(function(){
+      var reqId = ${JSON.stringify(spEdgeReq2 ? spEdgeReq2.requestId : '')};
+      window.__e2ePort.emit({ type: 'done', requestId: reqId, translation: 'LATE_DONE', mode: 'remote' });
+      return 'done-sent';
+    })()`);
+    await sleep(120);
+    const spAfterLate = await spEdgeEval(`(function(){
+      var text = document.getElementById('resultText');
+      var area = document.getElementById('resultArea');
+      return JSON.stringify({
+        text: text.textContent || '',
+        streaming: area.classList.contains('sp-result-streaming'),
+        history: JSON.parse(localStorage.getItem('sidepanel_history') || '[]')
+      });
+    })()`);
+    const spLateState = typeof spAfterLate === 'string' && spAfterLate.startsWith('{')
+      ? JSON.parse(spAfterLate) : null;
+    check('侧边栏历史回填：迟到 delta/done 不覆盖历史译文、不写回历史记录',
+      !!spLateState && spLateState.text === 'HISTORY_TARGET' &&
+        spLateState.streaming === false &&
+        Array.isArray(spLateState.history) && spLateState.history.length === 1 &&
+        spLateState.history[0].target === 'HISTORY_TARGET',
+      JSON.stringify(spLateState));
+    await cdp.send('Target.closeTarget', { targetId: spEdgeTarget.result.targetId });
+
     // ==================== 4.5) 区块骨架：译文到达前可见，到达后一次性插入（spec #72） ====================
     // 真实浏览器断言（tests/pending-skeleton.test.js 只是源码正则守卫，证明不了运行时行为）。
     // 夹具块 194 码点 > 预取门槛 → 进入选段模式不预取它，点击必然走真实请求；
@@ -2397,6 +2815,211 @@ async function main() {
       JSON.stringify({ trigger: skelBlankTrigger, shown: skelBlankPickerShown, blank: skelBlank }));
     await cdp.send('Target.closeTarget', { targetId: skelPage.targetId });
 
+    // ==================== 4.6) 内容脚本交互（ticket #93） ====================
+    // 真实 Chrome 里验证：#87 的图片选区 user-select 恢复、剪贴板兜底与看门狗复位。
+    const interactionPage = await openPickerPage('/interactions');
+    check('内容脚本交互：夹具页已加载且内容脚本已注入',
+      interactionPage.injected === true, String(interactionPage.injected));
+    const iw = interactionPage.evalInWorldOfPage;
+    await iw(`(function(){
+      window.__e2eErrors = [];
+      window.addEventListener('error', function(e){
+        window.__e2eErrors.push('error: ' + (e.message || (e.error && e.error.message) || e.error));
+      });
+      window.addEventListener('unhandledrejection', function(e){
+        window.__e2eErrors.push('rejection: ' + ((e.reason && e.reason.message) || e.reason));
+      });
+      return 'ok';
+    })()`);
+
+    // 图片选区：进入/退出恢复宿主原有 body 内联 user-select（含 !important 优先级）
+    const imgPickerRaw = await iw(`(function(){
+      document.body.style.setProperty('user-select', 'text');
+      var before = document.body.style.getPropertyValue('user-select');
+      window.dispatchEvent(new CustomEvent('ai-translator:trigger-image-picker'));
+      var during = document.body.style.getPropertyValue('user-select');
+      var overlayDuring = !!document.querySelector('.ai-image-picker-overlay');
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      var after = document.body.style.getPropertyValue('user-select');
+      var overlayAfter = !!document.querySelector('.ai-image-picker-overlay');
+
+      document.body.style.setProperty('user-select', 'all', 'important');
+      window.dispatchEvent(new CustomEvent('ai-translator:trigger-image-picker'));
+      var during2 = document.body.style.getPropertyValue('user-select');
+      window.dispatchEvent(new CustomEvent('ai-translator:trigger-image-picker')); // 活跃期间重复进入不得覆盖快照
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      var after2 = document.body.style.getPropertyValue('user-select');
+      var priority2 = document.body.style.getPropertyPriority('user-select');
+      document.body.style.removeProperty('user-select');
+      return JSON.stringify({
+        before: before, during: during, overlayDuring: overlayDuring,
+        after: after, overlayAfter: overlayAfter,
+        during2: during2, after2: after2, priority2: priority2
+      });
+    })()`);
+    const imgPicker = typeof imgPickerRaw === 'string' && imgPickerRaw.startsWith('{')
+      ? JSON.parse(imgPickerRaw) : null;
+    check('图片选区交互：进入时禁用文本选择、退出恢复原有 user-select 内联值（含优先级）',
+      !!imgPicker && imgPicker.before === 'text' && imgPicker.during === 'none' &&
+        imgPicker.overlayDuring === true && imgPicker.after === 'text' &&
+        imgPicker.overlayAfter === false && imgPicker.during2 === 'none' &&
+        imgPicker.after2 === 'all' && imgPicker.priority2 === 'important',
+      JSON.stringify(imgPicker));
+
+    // 剪贴板：navigator.clipboard 缺失 / writeText 同步抛错时落到 execCommand('copy') 且不产生未捕获异常
+    const clipboardSetup = await iw(`(function(){
+      createTranslatorPopup('clipboard source');
+      renderCompletedText('COPY_TARGET_TEXT');
+      window.__copyCalls = [];
+      window.__origExecCommand = document.execCommand;
+      document.execCommand = function(cmd){
+        var sel = window.getSelection();
+        window.__copyCalls.push({ cmd: cmd, selected: sel ? sel.toString() : '' });
+        return true;
+      };
+      window.__origClipboardDesc = Object.getOwnPropertyDescriptor(navigator, 'clipboard') || null;
+      return 'ok';
+    })()`);
+    check('剪贴板交互：弹窗与复制兜底探针已安装', clipboardSetup === 'ok', String(clipboardSetup));
+    const copyMissingRaw = await iw(`(function(){
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, get: function(){ return undefined; } });
+      window.__copyCalls.length = 0;
+      var btn = document.querySelector('#translator-copy-btn');
+      var err = null;
+      try { btn.click(); } catch (e) { err = e.message; }
+      return JSON.stringify({
+        err: err,
+        calls: window.__copyCalls.slice(),
+        title: btn.title,
+        copiedClass: btn.classList.contains('copied'),
+        errors: window.__e2eErrors.slice()
+      });
+    })()`);
+    const copyMissing = typeof copyMissingRaw === 'string' && copyMissingRaw.startsWith('{')
+      ? JSON.parse(copyMissingRaw) : null;
+    check('剪贴板交互：navigator.clipboard 缺失时点击复制不抛错并落到 execCommand 兜底',
+      !!copyMissing && copyMissing.err === null && copyMissing.calls.length === 1 &&
+        copyMissing.calls[0].cmd === 'copy' &&
+        String(copyMissing.calls[0].selected).includes('COPY_TARGET_TEXT') &&
+        copyMissing.title === '已复制' && copyMissing.copiedClass === true &&
+        copyMissing.errors.length === 0,
+      JSON.stringify(copyMissing));
+    const copyThrowRaw = await iw(`(function(){
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: function(){ throw new Error('Clipboard API blocked in insecure context'); },
+          write: function(){ throw new Error('Clipboard API blocked in insecure context'); }
+        }
+      });
+      window.__copyCalls.length = 0;
+      var btn = document.querySelector('#translator-copy-btn');
+      var err = null;
+      try { btn.click(); } catch (e) { err = e.message; }
+      return JSON.stringify({
+        err: err,
+        calls: window.__copyCalls.slice(),
+        title: btn.title,
+        copiedClass: btn.classList.contains('copied'),
+        errors: window.__e2eErrors.slice()
+      });
+    })()`);
+    const copyThrow = typeof copyThrowRaw === 'string' && copyThrowRaw.startsWith('{')
+      ? JSON.parse(copyThrowRaw) : null;
+    check('剪贴板交互：writeText 同步抛错不产生未捕获异常并落到 execCommand 兜底',
+      !!copyThrow && copyThrow.err === null && copyThrow.calls.length === 1 &&
+        copyThrow.calls[0].cmd === 'copy' &&
+        String(copyThrow.calls[0].selected).includes('COPY_TARGET_TEXT') &&
+        copyThrow.title === '已复制' && copyThrow.copiedClass === true &&
+        copyThrow.errors.length === 0,
+      JSON.stringify(copyThrow));
+    // 还原剪贴板 / execCommand / 关闭弹窗，为看门狗用例留干净状态
+    await iw(`(function(){
+      if (window.__origClipboardDesc) Object.defineProperty(navigator, 'clipboard', window.__origClipboardDesc);
+      else { try { delete navigator.clipboard; } catch (e) {} }
+      document.execCommand = window.__origExecCommand;
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      window.__e2eErrors.length = 0;
+      return 'ok';
+    })()`);
+
+    // 看门狗：把 130s 真实定时器缩短成 80ms（只影响隔离世界的 setTimeout），
+    // 验证超时后 isImageTranslating 复位 → 点空白可关弹窗，之后可重新发起图片翻译。
+    const watchdogStartRaw = await iw(`(function(){
+      window.__origSetTimeout = window.setTimeout;
+      window.setTimeout = function(fn, delay){
+        var args = Array.prototype.slice.call(arguments, 2);
+        var d = (typeof delay === 'number' && delay >= 100000) ? 80 : delay;
+        return window.__origSetTimeout.apply(window, [fn, d].concat(args));
+      };
+      window.__aiTranslatorShowImageLoading();
+      var popup = document.getElementById('ai-translator-popup');
+      var textEl = popup ? popup.querySelector('.translated-text') : null;
+      document.body.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      return JSON.stringify({
+        popup: !!popup,
+        text: textEl ? (textEl.textContent || '') : '',
+        stillOpenWhileLoading: !!document.getElementById('ai-translator-popup')
+      });
+    })()`);
+    const watchdogStart = typeof watchdogStartRaw === 'string' && watchdogStartRaw.startsWith('{')
+      ? JSON.parse(watchdogStartRaw) : null;
+    check('看门狗：图片加载中弹窗出现且点击空白不得关闭',
+      !!watchdogStart && watchdogStart.popup === true &&
+        watchdogStart.stillOpenWhileLoading === true,
+      JSON.stringify(watchdogStart));
+    let watchdogTimeoutState = null;
+    for (let i = 0; i < 40; i++) {
+      await sleep(50);
+      const raw = await iw(`(function(){
+        var popup = document.getElementById('ai-translator-popup');
+        var textEl = popup ? popup.querySelector('.translated-text') : null;
+        return JSON.stringify({
+          exists: !!popup,
+          text: textEl ? (textEl.textContent || '') : '',
+          busy: textEl ? textEl.getAttribute('aria-busy') : null,
+          errors: window.__e2eErrors.slice()
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        const st = JSON.parse(raw);
+        if (st.exists && String(st.text).includes('翻译超时')) {
+          watchdogTimeoutState = st;
+          break;
+        }
+      }
+    }
+    check('看门狗：超时后弹窗展示超时错误且无未捕获异常',
+      !!watchdogTimeoutState && String(watchdogTimeoutState.text).includes('翻译超时') &&
+        watchdogTimeoutState.busy === 'false' && watchdogTimeoutState.errors.length === 0,
+      JSON.stringify(watchdogTimeoutState));
+    const watchdogCloseRaw = await iw(`(function(){
+      document.body.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      var closed = !document.getElementById('ai-translator-popup');
+      window.setTimeout = window.__origSetTimeout;
+      window.__aiTranslatorShowImageLoading();
+      window.__aiTranslatorShowImagePopup('WATCHDOG_RETRY_OK', 'remote');
+      var popup = document.getElementById('ai-translator-popup');
+      var textEl = popup ? popup.querySelector('.translated-text') : null;
+      var retryText = textEl ? (textEl.textContent || '') : '';
+      document.body.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      return JSON.stringify({
+        closed: closed,
+        retryText: retryText,
+        closedAfterRetry: !document.getElementById('ai-translator-popup'),
+        errors: window.__e2eErrors.slice()
+      });
+    })()`);
+    const watchdogClose = typeof watchdogCloseRaw === 'string' && watchdogCloseRaw.startsWith('{')
+      ? JSON.parse(watchdogCloseRaw) : null;
+    check('看门狗：超时后点空白可关闭弹窗，且可重新发起图片翻译并正常关闭',
+      !!watchdogClose && watchdogClose.closed === true &&
+        String(watchdogClose.retryText).includes('WATCHDOG_RETRY_OK') &&
+        watchdogClose.closedAfterRetry === true &&
+        watchdogClose.errors.length === 0,
+      JSON.stringify(watchdogClose));
+    await cdp.send('Target.closeTarget', { targetId: interactionPage.targetId });
+
     // 5) PDF 查看器：vendored PDF.js 能加载文档、跑通 worker、渲染出文本层
     // 先开 about:blank 再导航：这样才能在文档加载前就开始收集控制台/网络错误
     const pdfTarget = await cdp.send('Target.createTarget', { url: 'about:blank' });
@@ -2573,11 +3196,12 @@ async function main() {
           texts: paras.map(function(p){ return String(p.text).slice(0, 40); }) });
       }
       var pr = page.getBoundingClientRect();
+      var bl = page.clientLeft || 0, bt = page.clientTop || 0;
       return JSON.stringify({
         ok: true,
         text: hit.text,
-        x: Math.round(pr.left + (hit.left + hit.right) / 2),
-        y: Math.round(pr.top + (hit.top + hit.bottom) / 2),
+        x: Math.round(pr.left + bl + (hit.left + hit.right) / 2),
+        y: Math.round(pr.top + bt + (hit.top + hit.bottom) / 2),
         paras: paras.length
       });
     })()`);
@@ -2765,6 +3389,769 @@ async function main() {
       requestsFor(slowPara ? slowPara.text : '').length === 1,
       `requests=${requestsFor(slowPara ? slowPara.text : '').length}`);
     await cdp.send('Target.closeTarget', { targetId: slowPdfTarget.result.targetId });
+
+    // ==================== 6.2) PDF 项目符号合并键 + 缩放重排 + 去水印（ticket #93） ====================
+    const openPdfViewer = async (filePath, options) => {
+      const opts = options || {};
+      const target = await cdp.send('Target.createTarget', { url: 'about:blank' });
+      const targetId = target.result.targetId;
+      const sessionId = (await cdp.send('Target.attachToTarget', {
+        targetId, flatten: true,
+      })).result.sessionId;
+      await cdp.send('Page.enable', {}, sessionId);
+      if (opts.initScript) {
+        await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: opts.initScript }, sessionId);
+      }
+      await cdp.send('Runtime.enable', {}, sessionId);
+      await cdp.send('Page.navigate', {
+        url: `chrome-extension://${extId}/pdf-viewer.html?file=http://127.0.0.1:${FIXTURE_PORT}${filePath}`,
+      }, sessionId);
+      const evalFn = async (expression) => {
+        const res = await cdp.send('Runtime.evaluate', {
+          expression, returnByValue: true, awaitPromise: true,
+        }, sessionId);
+        if (res.result?.exceptionDetails) {
+          return `EXCEPTION: ${res.result.exceptionDetails.exception?.description?.slice(0, 300)}`;
+        }
+        return res.result?.result?.value;
+      };
+      let ready = false;
+      let state = null;
+      for (let i = 0; i < 60; i++) {
+        await sleep(250);
+        const raw = await evalFn(`(function(){
+          var app = window.PDFViewerApplication;
+          return JSON.stringify({
+            pages: app && app.pdfDocument ? app.pdfDocument.numPages : 0,
+            spans: document.querySelectorAll('.textLayer span').length,
+            debug: !!(window.__ptDebug && window.__ptDebug.collectPdfParagraphs && window.__ptDebug.groupPdfParagraphs)
+          });
+        })()`);
+        if (typeof raw === 'string' && raw.startsWith('{')) {
+          state = JSON.parse(raw);
+          if (state.pages > 0 && state.spans > 0 && state.debug) { ready = true; break; }
+        }
+      }
+      return { targetId, sessionId, eval: evalFn, ready, state };
+    };
+    const attachSwSessionForPdf = async () => {
+      const targets = await cdp.send('Target.getTargets');
+      const swTarget = (targets.result?.targetInfos || []).find(
+        (t) => t.type === 'service_worker' && String(t.url || '').includes(extId));
+      if (!swTarget) return null;
+      const attached = await cdp.send('Target.attachToTarget', {
+        targetId: swTarget.targetId, flatten: true,
+      });
+      return attached.result?.sessionId || null;
+    };
+    const swSendPdfMessage = async (session, message) => {
+      if (!session) return null;
+      const res = await cdp.send('Runtime.evaluate', {
+        expression: `new Promise(function(resolve){
+          chrome.runtime.sendMessage(${JSON.stringify(message)}, function(response){
+            resolve(JSON.stringify({
+              response: response || null,
+              lastError: chrome.runtime.lastError ? chrome.runtime.lastError.message : null
+            }));
+          });
+        })`,
+        returnByValue: true, awaitPromise: true,
+      }, session);
+      const raw = res.result?.result?.value;
+      return typeof raw === 'string' && raw.startsWith('{') ? JSON.parse(raw) : null;
+    };
+    const pdfTabIdOf = async (viewer) => {
+      const raw = await viewer.eval(`new Promise(function(resolve){
+        chrome.tabs.getCurrent(function(tab){ resolve(String(tab && tab.id)); });
+      })`);
+      return Number(raw);
+    };
+    const swPdfSession = await attachSwSessionForPdf();
+    check('PDF 新用例：找到后台 service worker', !!swPdfSession, String(swPdfSession));
+
+    // (6.2.1) 项目符号：单条先翻译后，「翻译本页」仍翻译合并组其余条目（不被键冲突跳过）
+    const bulletViewer = await openPdfViewer('/bullets.pdf');
+    check('PDF 项目符号：夹具页已加载且文本层/段落模型可用',
+      bulletViewer.ready === true, JSON.stringify(bulletViewer.state));
+    let bulletModel = null;
+    for (let i = 0; i < 30; i++) {
+      const raw = await bulletViewer.eval(`(function(){
+        var page = document.querySelector('#viewerContainer .page');
+        if (!page) return JSON.stringify({ ok: false, reason: 'NO_PAGE' });
+        var paras = window.__ptDebug.collectPdfParagraphs(page);
+        var grouped = window.__ptDebug.groupPdfParagraphs(page);
+        return JSON.stringify({
+          ok: true,
+          paras: paras.map(function(p){
+            return { text: p.text, left: p.left, top: p.top, right: p.right, bottom: p.bottom };
+          }),
+          grouped: grouped.map(function(g){
+            return {
+              text: g.text, count: g.count, group: !!g.group,
+              memberKeys: g.memberKeys || [], left: g.left, top: g.top,
+              right: g.right, bottom: g.bottom
+            };
+          })
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        bulletModel = JSON.parse(raw);
+        if (bulletModel.ok && bulletModel.grouped && bulletModel.grouped.length >= 1) break;
+      }
+      await sleep(150);
+    }
+    check('PDF 项目符号：三条项目符号解析为 3 段且合并组包含全部成员',
+      !!bulletModel && bulletModel.ok === true &&
+        bulletModel.paras.length === 3 &&
+        bulletModel.grouped.length === 1 &&
+        bulletModel.grouped[0].group === true &&
+        bulletModel.grouped[0].count === 3 &&
+        bulletModel.grouped[0].memberKeys.length === 3 &&
+        String(bulletModel.grouped[0].text).includes(BULLET_PDF_LINES[0]) &&
+        String(bulletModel.grouped[0].text).includes(BULLET_PDF_LINES[1]) &&
+        String(bulletModel.grouped[0].text).includes(BULLET_PDF_LINES[2]),
+      JSON.stringify(bulletModel && {
+        paras: bulletModel.paras.map((p) => p.text),
+        grouped: bulletModel.grouped,
+      }));
+    const bulletTabId = await pdfTabIdOf(bulletViewer);
+    check('PDF 项目符号：拿到该标签页的 tab id',
+      Number.isInteger(bulletTabId) && bulletTabId > 0, String(bulletTabId));
+    const bulletPickerTrigger = await swSendPdfMessage(swPdfSession, {
+      action: 'trigger-page-translate', _targetTabId: bulletTabId,
+    });
+    let bulletPickerShown = false;
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      if ((await bulletViewer.eval(`!!document.querySelector('.ai-picker-overlay')`)) === true) {
+        bulletPickerShown = true;
+        break;
+      }
+    }
+    check('PDF 项目符号：选段模式已进入',
+      !!bulletPickerTrigger && bulletPickerTrigger.lastError === null && bulletPickerShown === true,
+      JSON.stringify({ trigger: bulletPickerTrigger, shown: bulletPickerShown }));
+    const bulletClickRaw = await bulletViewer.eval(`(function(){
+      var page = document.querySelector('#viewerContainer .page');
+      var paras = window.__ptDebug.collectPdfParagraphs(page);
+      if (!paras.length) return JSON.stringify({ ok: false, reason: 'NO_PARA' });
+      var first = paras[0];
+      var pr = page.getBoundingClientRect();
+      var x = Math.round(pr.left + (first.left + first.right) / 2);
+      var y = Math.round(pr.top + (first.top + first.bottom) / 2);
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return JSON.stringify({ ok: true, text: first.text, x: x, y: y });
+    })()`);
+    const bulletClick = typeof bulletClickRaw === 'string' && bulletClickRaw.startsWith('{')
+      ? JSON.parse(bulletClickRaw) : null;
+    check('PDF 项目符号：已点击第一条项目符号（picker 单段入口）',
+      !!bulletClick && bulletClick.ok === true, JSON.stringify(bulletClick));
+    const firstBulletText = bulletClick ? bulletClick.text : '';
+    let singleBulletBoxes = null;
+    for (let i = 0; i < 60; i++) {
+      await sleep(150);
+      const raw = await bulletViewer.eval(`(function(){
+        var boxes = Array.prototype.slice.call(document.querySelectorAll('.ai-pdf-translation'));
+        return JSON.stringify({
+          count: boxes.length,
+          boxes: boxes.map(function(b){
+            return {
+              key: b.getAttribute('data-key') || '',
+              text: String(b.textContent || '')
+            };
+          })
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        const parsed = JSON.parse(raw);
+        if (parsed.count >= 1 && parsed.boxes.some((b) => b.text.includes('[译]' + firstBulletText))) {
+          singleBulletBoxes = parsed;
+          break;
+        }
+      }
+    }
+    check('PDF 项目符号：单段翻译生成单段浮层（data-key 为 single: 前缀）',
+      !!singleBulletBoxes && singleBulletBoxes.count === 1 &&
+        singleBulletBoxes.boxes[0].key.startsWith('single:') &&
+        singleBulletBoxes.boxes[0].text.includes('[译]' + firstBulletText),
+      JSON.stringify(singleBulletBoxes));
+    const groupText = bulletModel && bulletModel.grouped && bulletModel.grouped[0]
+      ? bulletModel.grouped[0].text : '';
+    const bulletAllTrigger = await swSendPdfMessage(swPdfSession, {
+      action: 'trigger-page-translate-all', _targetTabId: bulletTabId,
+    });
+    check('PDF 项目符号：已触发「翻译本页」',
+      !!bulletAllTrigger && bulletAllTrigger.lastError === null,
+      JSON.stringify(bulletAllTrigger));
+    let bulletAfterAll = null;
+    for (let i = 0; i < 80; i++) {
+      await sleep(200);
+      const raw = await bulletViewer.eval(`(function(){
+        var boxes = Array.prototype.slice.call(document.querySelectorAll('.ai-pdf-translation'));
+        return JSON.stringify({
+          count: boxes.length,
+          boxes: boxes.map(function(b){
+            return {
+              key: b.getAttribute('data-key') || '',
+              mode: b.getAttribute('data-mode') || '',
+              text: String(b.textContent || '')
+            };
+          })
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        const parsed = JSON.parse(raw);
+        if (parsed.count === 1 && parsed.boxes[0].key.startsWith('group:')) {
+          bulletAfterAll = parsed;
+          break;
+        }
+      }
+    }
+    const normalizedGroupText = String(groupText).replace(/\s+/g, ' ').trim();
+    check('PDF 项目符号：整组翻译替换单段浮层，合并组其余条目也被翻译（不被键冲突跳过）',
+      !!bulletAfterAll && bulletAfterAll.count === 1 &&
+        bulletAfterAll.boxes[0].key.startsWith('group:') &&
+        bulletAfterAll.boxes[0].text.includes('[译]' + normalizedGroupText) &&
+        bulletAfterAll.boxes[0].text.includes(BULLET_PDF_LINES[1]) &&
+        bulletAfterAll.boxes[0].text.includes(BULLET_PDF_LINES[2]),
+      JSON.stringify({ box: bulletAfterAll, expected: '[译]' + normalizedGroupText }));
+    check('PDF 项目符号：合并组确实发出了包含其余条目的翻译请求',
+      requestsFor(groupText).length >= 1 ||
+        fixtureState.requests.some((r) => r.text.includes(BULLET_PDF_LINES[1]) &&
+          r.text.includes(BULLET_PDF_LINES[2])),
+      JSON.stringify(fixtureState.requests.filter((r) => String(r.text).includes(BULLET_PDF_LINES[1])).map((r) => r.text)));
+    await cdp.send('Target.closeTarget', { targetId: bulletViewer.targetId });
+
+    // (6.2.2) 缩放/重渲染后浮层仍锚定段落、互不重叠且不越界
+    const overlayViewer = await openPdfViewer('/overlay.pdf');
+    check('PDF 悬浮层：夹具页已加载且文本层/段落模型可用',
+      overlayViewer.ready === true, JSON.stringify(overlayViewer.state));
+    let overlayModel = null;
+    for (let i = 0; i < 30; i++) {
+      const raw = await overlayViewer.eval(`(function(){
+        var page = document.querySelector('#viewerContainer .page');
+        if (!page) return JSON.stringify({ ok: false, reason: 'NO_PAGE' });
+        var paras = window.__ptDebug.collectPdfParagraphs(page);
+        return JSON.stringify({
+          ok: true,
+          paras: paras.map(function(p){ return { text: p.text, topPct: p.topPct, bottomPct: p.bottomPct }; })
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        overlayModel = JSON.parse(raw);
+        if (overlayModel.ok && overlayModel.paras.length === 3) break;
+      }
+      await sleep(150);
+    }
+    check('PDF 悬浮层：夹具解析出 3 个独立段落（贴下方/覆盖混合场景）',
+      !!overlayModel && overlayModel.ok === true && overlayModel.paras.length === 3,
+      JSON.stringify(overlayModel && overlayModel.paras.map((p) => p.text)));
+    const overlayTabId = await pdfTabIdOf(overlayViewer);
+    const overlayAllTrigger = await swSendPdfMessage(swPdfSession, {
+      action: 'trigger-page-translate-all', _targetTabId: overlayTabId,
+    });
+    check('PDF 悬浮层：已触发「翻译本页」',
+      !!overlayAllTrigger && overlayAllTrigger.lastError === null, JSON.stringify(overlayAllTrigger));
+    const readOverlayLayout = async () => {
+      const raw = await overlayViewer.eval(`(function(){
+        var page = document.querySelector('#viewerContainer .page[data-page-number="1"]');
+        if (!page) return JSON.stringify({ ok: false, reason: 'NO_PAGE' });
+        var pr = page.getBoundingClientRect();
+        var cs = getComputedStyle(page);
+        var bl = parseFloat(cs.borderLeftWidth) || 0;
+        var bt = parseFloat(cs.borderTopWidth) || 0;
+        var br = parseFloat(cs.borderRightWidth) || 0;
+        var bb = parseFloat(cs.borderBottomWidth) || 0;
+        var cw = pr.width - bl - br;
+        var ch = pr.height - bt - bb;
+        var nodes = Array.prototype.slice.call(page.querySelectorAll('.ai-pdf-translation'));
+        return JSON.stringify({
+          ok: true,
+          scale: window.PDFViewerApplication ? window.PDFViewerApplication.pdfViewer.currentScale : 0,
+          page: { width: cw, height: ch },
+          boxes: nodes.map(function(b){
+            var r = b.getBoundingClientRect();
+            var rel = b.__aiPdfRel || null;
+            return {
+              key: b.getAttribute('data-key') || '',
+              mode: b.getAttribute('data-mode') || '',
+              collapsed: b.getAttribute('data-pdf-collapsed') === 'true',
+              text: String(b.textContent || ''),
+              rect: {
+                left: r.left - pr.left - bl, top: r.top - pr.top - bt,
+                right: r.right - pr.left - bl, bottom: r.bottom - pr.top - bt,
+                width: r.width, height: r.height
+              },
+              rel: rel ? {
+                topPct: rel.topPct, bottomPct: rel.bottomPct,
+                leftPct: rel.leftPct, widthPct: rel.widthPct
+              } : null
+            };
+          })
+        });
+      })()`);
+      if (typeof raw !== 'string' || !raw.startsWith('{')) return null;
+      return JSON.parse(raw);
+    };
+    const validateOverlayLayout = (layout) => {
+      if (!layout || layout.ok !== true) return { ok: false, issues: ['no-layout'] };
+      const issues = [];
+      const W = layout.page.width;
+      const H = layout.page.height;
+      const boxes = layout.boxes || [];
+      if (boxes.length !== 3) issues.push(`count=${boxes.length}`);
+      boxes.forEach((b, i) => {
+        if (!b.rel) issues.push(`${i}:no-rel`);
+        if (b.collapsed) issues.push(`${i}:collapsed`);
+        if (!(b.rect.width > 0 && b.rect.height > 0)) issues.push(`${i}:empty-rect`);
+        if (b.mode !== 'below' && b.mode !== 'cover') issues.push(`${i}:mode=${b.mode}`);
+        if (b.rect.left < -1 || b.rect.right > W + 1 ||
+            b.rect.top < -1 || b.rect.bottom > H + 1) {
+          issues.push(`${i}:bounds=${JSON.stringify(b.rect)} page=${W}x${H}`);
+        }
+        if (b.rel) {
+          if (b.mode === 'below') {
+            const exp = (b.rel.bottomPct / 100) * H + 3;
+            if (Math.abs(b.rect.top - exp) > 2.5) {
+              issues.push(`${i}:below-anchor ${b.rect.top.toFixed(1)} vs ${exp.toFixed(1)}`);
+            }
+          } else if (b.mode === 'cover') {
+            const exp = (b.rel.topPct / 100) * H;
+            if (Math.abs(b.rect.top - exp) > 2.5) {
+              issues.push(`${i}:cover-anchor ${b.rect.top.toFixed(1)} vs ${exp.toFixed(1)}`);
+            }
+            if (b.rect.bottom < (b.rel.topPct / 100) * H - 1) {
+              issues.push(`${i}:cover-not-covering-paragraph`);
+            }
+          }
+        }
+      });
+      for (let i = 0; i < boxes.length; i++) {
+        for (let j = i + 1; j < boxes.length; j++) {
+          const a = boxes[i].rect;
+          const b = boxes[j].rect;
+          const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+          const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+          if (ox > 1 && oy > 1) issues.push(`overlap ${i}-${j} ${ox.toFixed(1)}x${oy.toFixed(1)}`);
+        }
+      }
+      return {
+        ok: issues.length === 0,
+        issues,
+        modes: boxes.map((b) => b.mode),
+        keys: boxes.map((b) => b.key),
+        modeByKey: boxes.reduce((acc, b) => { acc[b.key] = b.mode; return acc; }, {}),
+        scale: layout.scale,
+        pageW: W,
+        pageH: H,
+        sumTop: boxes.reduce((sum, b) => sum + b.rect.top, 0),
+      };
+    };
+    let overlayLayout0 = null;
+    for (let i = 0; i < 80; i++) {
+      await sleep(150);
+      const layout = await readOverlayLayout();
+      if (layout && layout.boxes && layout.boxes.length === 3 &&
+          layout.boxes.every((b) => b.text.includes('[译]'))) {
+        const v = validateOverlayLayout(layout);
+        if (v.ok) { overlayLayout0 = { layout, v }; break; }
+        overlayLayout0 = { layout, v };
+      }
+    }
+    const overlayBaseV = validateOverlayLayout(overlayLayout0 && overlayLayout0.layout);
+    check('PDF 悬浮层：初始尺寸下贴下方与覆盖浮层都锚定段落、互不重叠且不越界',
+      !!overlayLayout0 && overlayBaseV.ok === true &&
+        overlayBaseV.modes.includes('below') && overlayBaseV.modes.includes('cover'),
+      JSON.stringify({ validation: overlayBaseV, boxes: overlayLayout0 && overlayLayout0.layout &&
+        overlayLayout0.layout.boxes.map((b) => ({ mode: b.mode, rect: b.rect, rel: b.rel })) }));
+    const baseOverlayScale = overlayLayout0 && overlayLayout0.layout ? overlayLayout0.layout.scale : 1;
+    const overlayModesBase = overlayBaseV.modeByKey || {};
+    const zoomTargets = [
+      Math.round(baseOverlayScale * 1.4 * 1000) / 1000,
+      Math.round(baseOverlayScale * 0.75 * 1000) / 1000,
+    ];
+    let prevOverlayPageW = overlayLayout0 && overlayLayout0.layout ? overlayLayout0.layout.page.width : 0;
+    for (const targetScale of zoomTargets) {
+      await overlayViewer.eval(`(function(){
+        window.PDFViewerApplication.pdfViewer.currentScale = ${targetScale};
+        return String(window.PDFViewerApplication.pdfViewer.currentScale);
+      })()`);
+      let zoomResult = null;
+      for (let i = 0; i < 80; i++) {
+        await sleep(150);
+        const layout = await readOverlayLayout();
+        if (!layout || !layout.boxes || layout.boxes.length !== 3) continue;
+        if (Math.abs(layout.page.width - prevOverlayPageW) < 1) continue;
+        const v = validateOverlayLayout(layout);
+        if (v.ok) {
+          zoomResult = { layout, v };
+          break;
+        }
+        zoomResult = { layout, v };
+      }
+      const zoomLayout = zoomResult && zoomResult.layout;
+      const zoomValidation = validateOverlayLayout(zoomLayout);
+      const modesStable = zoomLayout && zoomLayout.boxes.length === 3 &&
+        zoomLayout.boxes.every((b) => overlayModesBase[b.key] === b.mode);
+      check(`PDF 悬浮层：缩放到 ${targetScale} 后浮层仍锚定原段落、互不重叠且不越界（模式保持）`,
+        !!zoomResult && zoomValidation.ok === true && modesStable === true &&
+          Math.abs(zoomLayout.page.width - prevOverlayPageW) > 1 &&
+          Math.abs(zoomValidation.sumTop - overlayBaseV.sumTop) > 5,
+        JSON.stringify({ validation: zoomValidation, modesStable: modesStable,
+          pageW: zoomLayout && zoomLayout.page.width, basePageW: prevOverlayPageW,
+          boxes: zoomLayout && zoomLayout.boxes.map((b) => ({ mode: b.mode, rect: b.rect, rel: b.rel })) }));
+      if (zoomLayout) prevOverlayPageW = zoomLayout.page.width;
+    }
+    await cdp.send('Target.closeTarget', { targetId: overlayViewer.targetId });
+
+    // (6.2.3) 去水印：高清 OCR 只在水印区域洗白；浅灰正文/表格线保留；重复渲染统计不虚高
+    const wmViewer = await openPdfViewer('/watermarked.pdf', {
+      initScript: 'window.__pdfRemoveWatermark = true;',
+    });
+    check('PDF 去水印：夹具页已加载且脚本已注入',
+      wmViewer.ready === true, JSON.stringify(wmViewer.state));
+    let wmInitial = null;
+    for (let i = 0; i < 80; i++) {
+      await sleep(200);
+      const raw = await wmViewer.eval(`(function(){
+        var stats = typeof window.__watermarkStats === 'function' ? window.__watermarkStats() : null;
+        var page = document.querySelector('#viewerContainer .page[data-page-number="1"]');
+        var canvas = page ? page.querySelector('canvas:not(.ai-wm-overlay)') : null;
+        var overlay = page ? page.querySelector('canvas.ai-wm-overlay') : null;
+        var spans = page ? Array.prototype.slice.call(page.querySelectorAll('.textLayer span')).map(function(sp){
+          var r = sp.getBoundingClientRect();
+          return {
+            text: String(sp.textContent || ''),
+            visibility: getComputedStyle(sp).visibility,
+            w: r.width, h: r.height
+          };
+        }) : [];
+        return JSON.stringify({
+          stats: stats,
+          canvasW: canvas ? canvas.width : 0,
+          canvasH: canvas ? canvas.height : 0,
+          overlayW: overlay ? overlay.width : 0,
+          overlayH: overlay ? overlay.height : 0,
+          pageW: page ? page.getBoundingClientRect().width : 0,
+          spans: spans
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        wmInitial = JSON.parse(raw);
+        if (wmInitial.stats && wmInitial.stats.docHasWatermark === true &&
+            wmInitial.stats.maskedPages >= 1 && wmInitial.stats.maskedPixels > 0 &&
+            wmInitial.overlayW === wmInitial.canvasW && wmInitial.overlayW > 0) break;
+      }
+    }
+    check('PDF 去水印：水印识别生效（学到 CONFIDENTIAL 字符串、唯一页数=1、像素数>0）',
+      !!wmInitial && wmInitial.stats && wmInitial.stats.enabled === true &&
+        wmInitial.stats.docHasWatermark === true &&
+        Array.isArray(wmInitial.stats.watermarkStrings) &&
+        wmInitial.stats.watermarkStrings.some((s) => String(s).toUpperCase() === WATERMARK_TEXT) &&
+        wmInitial.stats.maskedPages === 1 &&
+        wmInitial.stats.maskedPixels > 0 &&
+        Array.isArray(wmInitial.stats.errors) && wmInitial.stats.errors.length === 0,
+      JSON.stringify(wmInitial && { stats: wmInitial.stats, spans: wmInitial.spans && wmInitial.spans.slice(0, 8) }));
+    const wmSpans = (wmInitial && wmInitial.spans) || [];
+    check('PDF 去水印：文本层水印 span 仍可用于计算遮罩区域（可隐藏但保留几何）',
+      wmSpans.some((sp) => String(sp.text).includes(WATERMARK_TEXT) && sp.w > 0 && sp.h > 0),
+      JSON.stringify(wmSpans.slice(0, 12)));
+
+    const wmHiResRaw = await wmViewer.eval(`(async function(){
+      var pageEl = document.querySelector('#viewerContainer .page[data-page-number="1"]');
+      if (!pageEl) return JSON.stringify({ ok: false, reason: 'NO_PAGE' });
+      var pageRect = pageEl.getBoundingClientRect();
+      var stats = window.__watermarkStats();
+      var keys = (stats.watermarkStrings || []).map(function(k){
+        return WatermarkKit.normalizeString(k);
+      }).filter(Boolean);
+      var spans = Array.prototype.slice.call(pageEl.querySelectorAll('.textLayer span'));
+      var cssRegions = [];
+      spans.forEach(function(sp){
+        var t = WatermarkKit.normalizeString(sp.textContent || '');
+        if (!t) return;
+        var hit = keys.some(function(k){ return t === k || t.indexOf(k) !== -1; });
+        if (!hit) return;
+        var r = sp.getBoundingClientRect();
+        if (!r.width || !r.height) return;
+        var x0 = Math.max(0, r.left - pageRect.left);
+        var y0 = Math.max(0, r.top - pageRect.top);
+        var x1 = Math.min(pageRect.width, r.right - pageRect.left);
+        var y1 = Math.min(pageRect.height, r.bottom - pageRect.top);
+        if (x1 <= x0 || y1 <= y0) return;
+        cssRegions.push({ x0: x0, y0: y0, x1: x1, y1: y1 });
+      });
+      function requestHiRes(rect, factor){
+        return new Promise(function(resolve, reject){
+          var root = document.documentElement;
+          root.removeAttribute('data-ai-pdf-hires-out');
+          function onResult(){
+            document.removeEventListener('ai-translator:pdf-hires-result', onResult);
+            try {
+              var payload = JSON.parse(root.getAttribute('data-ai-pdf-hires-out') || '{}');
+              if (!payload.ok) reject(new Error(payload.error || 'hi-res failed'));
+              else resolve(payload);
+            } catch (e) { reject(e); }
+          }
+          document.addEventListener('ai-translator:pdf-hires-result', onResult);
+          root.setAttribute('data-ai-pdf-hires-req', JSON.stringify({
+            pageNumber: 1, rect: rect, factor: factor
+          }));
+          document.dispatchEvent(new Event('ai-translator:pdf-hires-request'));
+        });
+      }
+      function loadImageData(dataUrl){
+        return new Promise(function(resolve, reject){
+          var img = new Image();
+          img.onload = function(){
+            var c = document.createElement('canvas');
+            c.width = img.naturalWidth;
+            c.height = img.naturalHeight;
+            var ctx = c.getContext('2d');
+            ctx.drawImage(img, 0, 0);
+            resolve({
+              width: c.width, height: c.height,
+              data: ctx.getImageData(0, 0, c.width, c.height).data
+            });
+          };
+          img.onerror = function(){ reject(new Error('image decode failed')); };
+          img.src = dataUrl;
+        });
+      }
+      var borderLeft = pageEl.clientLeft || 0;
+      var borderTop = pageEl.clientTop || 0;
+      var contentW = pageEl.clientWidth || Math.max(0, pageRect.width - borderLeft * 2);
+      var contentH = pageEl.clientHeight || Math.max(0, pageRect.height - borderTop * 2);
+      var fullRect = { left: borderLeft, top: borderTop, width: contentW, height: contentH };
+      var factor = 2;
+      window.__pdfRemoveWatermark = false;
+      var basePayload = await requestHiRes(fullRect, factor);
+      window.__pdfRemoveWatermark = true;
+      var enabledPayload = await requestHiRes(fullRect, factor);
+      var baseImg = await loadImageData(basePayload.dataUrl);
+      var enabledImg = await loadImageData(enabledPayload.dataUrl);
+      var w = baseImg.width, h = baseImg.height;
+      if (enabledImg.width !== w || enabledImg.height !== h) {
+        return JSON.stringify({
+          ok: false, reason: 'dimension-mismatch',
+          base: [w, h], enabled: [enabledImg.width, enabledImg.height]
+        });
+      }
+      var f = enabledPayload.factor || factor;
+      var regions = WatermarkKit.mapRegionsToCanvas(cssRegions, {
+        selectionLeft: borderLeft, selectionTop: borderTop, scaleX: f, scaleY: f,
+        canvasWidth: w, canvasHeight: h
+      });
+      function inAnyRegion(x, y, pad){
+        for (var i = 0; i < regions.length; i++){
+          var r = regions[i];
+          if (x >= r.x0 - pad && x < r.x1 + pad && y >= r.y0 - pad && y < r.y1 + pad) return true;
+        }
+        return false;
+      }
+      var bd = baseImg.data, ed = enabledImg.data;
+      var changedCount = 0, changedInside = 0, changedOutside = 0, changedOutsidePad = 0;
+      for (var y = 0; y < h; y++){
+        for (var x = 0; x < w; x++){
+          var i = (y * w + x) * 4;
+          var diff = Math.max(
+            Math.abs(bd[i] - ed[i]), Math.abs(bd[i + 1] - ed[i + 1]), Math.abs(bd[i + 2] - ed[i + 2]));
+          if (diff <= 8) continue;
+          changedCount++;
+          if (inAnyRegion(x, y, 0)) changedInside++; else changedOutside++;
+          if (!inAnyRegion(x, y, 12)) changedOutsidePad++;
+        }
+      }
+      var kx = contentW / ${WATERMARK_PDF.width};
+      var ky = contentH / ${WATERMARK_PDF.height};
+      var gr = ${JSON.stringify(WATERMARK_PDF.grayRect)};
+      var grayCss = {
+        left: gr.x * kx,
+        top: (${WATERMARK_PDF.height} - (gr.y + gr.h)) * ky,
+        width: gr.w * kx,
+        height: gr.h * ky
+      };
+      var grayCanvas = {
+        x0: Math.max(0, Math.floor(grayCss.left * f)),
+        y0: Math.max(0, Math.floor(grayCss.top * f)),
+        x1: Math.min(w, Math.ceil((grayCss.left + grayCss.width) * f)),
+        y1: Math.min(h, Math.ceil((grayCss.top + grayCss.height) * f))
+      };
+      function regionStats(rect){
+        var baseGray = 0, enabledGray = 0, changed = 0, maxDiff = 0, same = 0;
+        for (var yy = rect.y0; yy < rect.y1; yy++){
+          for (var xx = rect.x0; xx < rect.x1; xx++){
+            var idx = (yy * w + xx) * 4;
+            var r0 = bd[idx], g0 = bd[idx + 1], b0 = bd[idx + 2];
+            var r1 = ed[idx], g1 = ed[idx + 1], b1 = ed[idx + 2];
+            var d = Math.max(Math.abs(r0 - r1), Math.abs(g0 - g1), Math.abs(b0 - b1));
+            if (d > 10) changed++;
+            if (d > maxDiff) maxDiff = d;
+            var mx0 = Math.max(r0, g0, b0), mn0 = Math.min(r0, g0, b0);
+            if (mx0 >= 140 && mx0 <= 235 && mx0 - mn0 <= 12) baseGray++;
+            var mx1 = Math.max(r1, g1, b1), mn1 = Math.min(r1, g1, b1);
+            if (mx1 >= 140 && mx1 <= 235 && mx1 - mn1 <= 12) enabledGray++;
+            if (r0 === r1 && g0 === g1 && b0 === b1) same++;
+          }
+        }
+        return {
+          baseGray: baseGray, enabledGray: enabledGray, changed: changed,
+          maxDiff: maxDiff, same: same,
+          area: (rect.x1 - rect.x0) * (rect.y1 - rect.y0),
+          rect: rect
+        };
+      }
+      var grayStats = regionStats(grayCanvas);
+      var labelSpans = spans.filter(function(sp){
+        return /Light gray table label/.test(sp.textContent || '');
+      });
+      var labelRects = labelSpans.map(function(sp){
+        var r = sp.getBoundingClientRect();
+        return {
+          x0: Math.max(0, Math.floor((r.left - pageRect.left - borderLeft) * f)),
+          y0: Math.max(0, Math.floor((r.top - pageRect.top - borderTop) * f)),
+          x1: Math.min(w, Math.ceil((r.right - pageRect.left - borderLeft) * f)),
+          y1: Math.min(h, Math.ceil((r.bottom - pageRect.top - borderTop) * f))
+        };
+      });
+      var labelAgg = { baseGray: 0, enabledGray: 0, changed: 0, maxDiff: 0, same: 0, area: 0 };
+      labelRects.forEach(function(r){
+        var s = regionStats(r);
+        labelAgg.baseGray += s.baseGray;
+        labelAgg.enabledGray += s.enabledGray;
+        labelAgg.changed += s.changed;
+        labelAgg.maxDiff = Math.max(labelAgg.maxDiff, s.maxDiff);
+        labelAgg.same += s.same;
+        labelAgg.area += s.area;
+      });
+      return JSON.stringify({
+        ok: true,
+        width: w, height: h, factor: f,
+        pageCss: { width: contentW, height: contentH, borderLeft: borderLeft, borderTop: borderTop },
+        cssRegionCount: cssRegions.length,
+        regions: regions,
+        changedCount: changedCount,
+        changedInside: changedInside,
+        changedOutside: changedOutside,
+        changedOutsidePad: changedOutsidePad,
+        gray: grayStats,
+        label: labelAgg,
+        labelSpanCount: labelSpans.length
+      });
+    })()`);
+    const wmHiRes = typeof wmHiResRaw === 'string' && wmHiResRaw.startsWith('{')
+      ? JSON.parse(wmHiResRaw) : null;
+    check('PDF 去水印 · 高清 OCR：水印区域内浅色中性像素被洗白（区域映射非空且确有改动）',
+      !!wmHiRes && wmHiRes.ok === true &&
+        wmHiRes.cssRegionCount > 0 && wmHiRes.regions.length > 0 &&
+        wmHiRes.changedCount > 0 && wmHiRes.changedInside > 0,
+      JSON.stringify(wmHiRes && { ...wmHiRes, regions: wmHiRes.regions.slice(0, 4) }));
+    check('PDF 去水印 · 高清 OCR：洗白严格限制在水印区域内（选区内的浅灰表格线与正文保持原样）',
+      !!wmHiRes && wmHiRes.ok === true &&
+        wmHiRes.changedOutsidePad === 0 &&
+        wmHiRes.gray.area > 0 && wmHiRes.gray.baseGray > 200 &&
+        wmHiRes.gray.changed === 0 &&
+        wmHiRes.gray.enabledGray >= wmHiRes.gray.baseGray * 0.95 &&
+        wmHiRes.labelSpanCount > 0 && wmHiRes.label.baseGray > 20 &&
+        wmHiRes.label.changed === 0,
+      JSON.stringify(wmHiRes && {
+        changedCount: wmHiRes.changedCount, changedInside: wmHiRes.changedInside,
+        changedOutside: wmHiRes.changedOutside, changedOutsidePad: wmHiRes.changedOutsidePad,
+        gray: wmHiRes.gray, label: wmHiRes.label, labelSpanCount: wmHiRes.labelSpanCount,
+        regions: wmHiRes.regions.slice(0, 4), pageCss: wmHiRes.pageCss,
+        width: wmHiRes.width, height: wmHiRes.height
+      }));
+
+    const readWmRenderState = async () => {
+      const raw = await wmViewer.eval(`(function(){
+        var page = document.querySelector('#viewerContainer .page[data-page-number="1"]');
+        var canvas = page ? page.querySelector('canvas:not(.ai-wm-overlay)') : null;
+        var overlay = page ? page.querySelector('canvas.ai-wm-overlay') : null;
+        var overlayOpaque = 0;
+        if (overlay && overlay.width && overlay.height) {
+          try {
+            var ctx = overlay.getContext('2d', { willReadFrequently: true });
+            var img = ctx.getImageData(0, 0, overlay.width, overlay.height);
+            for (var i = 3; i < img.data.length; i += 4) {
+              if (img.data[i] > 0) overlayOpaque++;
+            }
+          } catch (e) {}
+        }
+        return JSON.stringify({
+          scale: window.PDFViewerApplication ? window.PDFViewerApplication.pdfViewer.currentScale : 0,
+          canvasW: canvas ? canvas.width : 0,
+          canvasH: canvas ? canvas.height : 0,
+          overlayW: overlay ? overlay.width : 0,
+          overlayH: overlay ? overlay.height : 0,
+          overlayOpaque: overlayOpaque,
+          pageW: page ? page.getBoundingClientRect().width : 0,
+          stats: typeof window.__watermarkStats === 'function' ? window.__watermarkStats() : null
+        });
+      })()`);
+      if (typeof raw !== 'string' || !raw.startsWith('{')) return null;
+      return JSON.parse(raw);
+    };
+    const wmBaseScale = wmInitial ? await wmViewer.eval(
+      `String(window.PDFViewerApplication.pdfViewer.currentScale)`) : '1';
+    const wmBaseScaleNum = Number(wmBaseScale);
+    let wmRenderState = await readWmRenderState();
+    const wmInitialPixels = wmRenderState && wmRenderState.stats ? wmRenderState.stats.maskedPixels : 0;
+    const wmZoomScale = Math.round(wmBaseScaleNum * 1.35 * 1000) / 1000;
+    const transitionWmScale = async (targetScale, oldCanvasW) => {
+      await wmViewer.eval(`(function(){
+        window.PDFViewerApplication.pdfViewer.currentScale = ${targetScale};
+        return String(window.PDFViewerApplication.pdfViewer.currentScale);
+      })()`);
+      let state = null;
+      for (let i = 0; i < 80; i++) {
+        await sleep(150);
+        state = await readWmRenderState();
+        if (!state) continue;
+        if (state.canvasW > 0 && state.canvasW !== oldCanvasW &&
+            state.overlayW === state.canvasW && state.overlayH === state.canvasH &&
+            state.overlayOpaque > 0 &&
+            state.stats && state.stats.maskedPixels > 0) {
+          break;
+        }
+      }
+      await sleep(300);
+      const settled = await readWmRenderState();
+      return settled || state;
+    };
+    let wmRepeatOk = true;
+    let wmRepeatDetail = [];
+    let lastWmCanvasW = wmRenderState ? wmRenderState.canvasW : 0;
+    let wmZoomPixels = 0;
+    for (let round = 0; round < 2; round++) {
+      const zoomState = await transitionWmScale(wmZoomScale, lastWmCanvasW);
+      const zoomPages = zoomState && zoomState.stats ? zoomState.stats.maskedPages : -1;
+      const zoomPixels = zoomState && zoomState.stats ? zoomState.stats.maskedPixels : -1;
+      if (!zoomState || zoomState.overlayOpaque <= 0 || zoomPages !== 1 || zoomPixels <= 0) wmRepeatOk = false;
+      if (round === 0) wmZoomPixels = zoomPixels;
+      else if (Math.abs(zoomPixels - wmZoomPixels) > Math.max(4, wmZoomPixels * 0.01)) wmRepeatOk = false;
+      wmRepeatDetail.push({ phase: 'zoom-' + round, pages: zoomPages, pixels: zoomPixels,
+        canvasW: zoomState && zoomState.canvasW, overlayOpaque: zoomState && zoomState.overlayOpaque });
+      lastWmCanvasW = zoomState ? zoomState.canvasW : lastWmCanvasW;
+
+      const baseState = await transitionWmScale(wmBaseScaleNum, lastWmCanvasW);
+      const basePages = baseState && baseState.stats ? baseState.stats.maskedPages : -1;
+      const basePixels = baseState && baseState.stats ? baseState.stats.maskedPixels : -1;
+      if (!baseState || baseState.overlayOpaque <= 0 || basePages !== 1 ||
+          Math.abs(basePixels - wmInitialPixels) > Math.max(4, wmInitialPixels * 0.01)) {
+        wmRepeatOk = false;
+      }
+      wmRepeatDetail.push({ phase: 'base-' + round, pages: basePages, pixels: basePixels,
+        expectedBasePixels: wmInitialPixels, canvasW: baseState && baseState.canvasW,
+        overlayOpaque: baseState && baseState.overlayOpaque });
+      lastWmCanvasW = baseState ? baseState.canvasW : lastWmCanvasW;
+    }
+    check('PDF 去水印：同一页多次缩放/重渲染后唯一页数仍为 1，像素数按页替换不累加且遮罩仍生效',
+      wmRepeatOk === true,
+      JSON.stringify({ initialPixels: wmInitialPixels, rounds: wmRepeatDetail }));
+    await cdp.send('Target.closeTarget', { targetId: wmViewer.targetId });
 
   } finally {
     try {

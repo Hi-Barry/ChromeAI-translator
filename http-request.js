@@ -21,6 +21,10 @@
  *         · 抛 type 'aborted' 的错误（与 timeout 区分，上层静默处理，不提示用户）
  *         · 携带已累积的部分内容（err.partial）
  *         · 不重试（重试会重复推送增量）
+ *     - logger：可选日志函数（默认静默）。只输出安全摘要（重试次数/等待毫秒），
+ *       不包含 URL、请求头、密钥、请求体或用户文本；调用方通常传 debugLog。
+ *     - timers：可选调度器 { setTimeout, clearTimeout }（默认全局定时器），
+ *       用于超时与重试等待；测试可注入可控时钟避免真实定时器竞态。
  *     - fetch：可注入的 fetch 实现（默认 globalThis.fetch）— request seam 的测试适配器
  *   - 返回：
  *     - 非流式：{ content }，content 为解析后的 JSON 响应体
@@ -176,6 +180,14 @@ async function readStream(response, opts, state) {
     var rateLimitRetries = opts.rateLimitRetries !== undefined ? opts.rateLimitRetries : 2;
     var fetchImpl = opts.fetch || defaultFetch();
     var externalSignal = opts.signal || null;
+    var logger = opts.logger && typeof opts.logger === 'function' ? opts.logger : null;
+    var timerApi = opts.timers && typeof opts.timers.setTimeout === 'function' ? opts.timers : null;
+    var scheduleTimeout = timerApi
+      ? function (fn, ms) { return timerApi.setTimeout(fn, ms); }
+      : function (fn, ms) { return setTimeout(fn, ms); };
+    var cancelTimeout = timerApi && typeof timerApi.clearTimeout === 'function'
+      ? function (id) { timerApi.clearTimeout(id); }
+      : function (id) { clearTimeout(id); };
 
     if (!fetchImpl) {
       throw RequestError('当前环境不支持 fetch', { type: 'network' });
@@ -197,8 +209,8 @@ async function readStream(response, opts, state) {
           ? (rateDelayMs > 0 ? rateDelayMs : rateUsed * retryDelay)
           : attempt * retryDelay;
         var delay = jitter(baseDelay);
-        console.log('[AI Translator] Retry attempt ' + attempt + ', waiting ' + delay + 'ms...');
-        await new Promise(function (resolve) { setTimeout(resolve, delay); });
+        if (logger) logger('[AI Translator] Retry', { attempt: attempt, delayMs: delay });
+        await new Promise(function (resolve) { scheduleTimeout(resolve, delay); });
         // 退避等待期间也可能收到外部中止（用户关掉弹窗）：不再发下一次请求
         if (externalSignal && externalSignal.aborted) {
           throw RequestError('请求已中止', { type: 'aborted', partial: '' });
@@ -207,7 +219,7 @@ async function readStream(response, opts, state) {
 
       // 每次尝试新建 AbortController：重试后仍需超时保护
       var controller = new AbortController();
-      var timeoutId = setTimeout(function () { controller.abort(); }, timeout);
+      var timeoutId = scheduleTimeout(function () { controller.abort(); }, timeout);
       // 外部中止信号（长连接断开/弹窗关闭/预取被取代）联动到内部控制器：
       // 超时与外部中止都走 AbortController，但事后按 signal.aborted 区分类型
       var externalAbortHandler = null;
@@ -217,7 +229,7 @@ async function readStream(response, opts, state) {
       }
       var streamState = { parser: null };
       var cleanup = function () {
-        clearTimeout(timeoutId);
+        cancelTimeout(timeoutId);
         if (externalAbortHandler && externalSignal) {
           externalSignal.removeEventListener('abort', externalAbortHandler);
         }

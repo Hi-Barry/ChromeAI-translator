@@ -79,6 +79,53 @@ test('tabs.getCurrent 不可用时放行（fallback 直投）', () => {
   assert.deepStrictEqual(calls, [{ success: true }]);
 });
 
+test('sendSafely：Promise 拒绝被吞掉，不触发 unhandledRejection 且消息协议不变', async () => {
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  let received;
+  try {
+    const runtime = {
+      lastError: null,
+      sendMessage(message) {
+        received = message;
+        return Promise.reject(new Error('Could not establish connection. Receiving end does not exist.'));
+      }
+    };
+    assert.doesNotThrow(() => MessageUtils.sendSafely({ action: 'toggle-watermark', _targetTabId: 1 }, runtime));
+    await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+  assert.deepEqual(unhandled, [], '发送失败不得留下未捕获 rejection');
+  assert.deepEqual(received, { action: 'toggle-watermark', _targetTabId: 1 }, '消息协议不得改变');
+});
+
+test('sendSafely：回调式 chrome.runtime.lastError 被读取清除', () => {
+  let reads = 0;
+  let callbackCalled = false;
+  const runtime = {
+    get lastError() { reads++; return { message: 'Receiving end does not exist' }; },
+    sendMessage(message, callback) {
+      assert.equal(typeof callback, 'function', '必须提供回调以消费 lastError');
+      callbackCalled = true;
+      callback(undefined);
+      return undefined;
+    }
+  };
+  assert.doesNotThrow(() => MessageUtils.sendSafely({ action: 'update-watermark-menu' }, runtime));
+  assert.equal(callbackCalled, true);
+  assert.equal(reads, 1, '必须在回调中读取 chrome.runtime.lastError 避免未检查错误');
+});
+
+test('sendSafely：同步抛错也不影响页面其余行为', () => {
+  const runtime = {
+    lastError: null,
+    sendMessage() { throw new Error('Extension context invalidated'); }
+  };
+  assert.doesNotThrow(() => MessageUtils.sendSafely({ action: 'x' }, runtime));
+});
+
 test('isExtensionPage 判定', () => {
   assert.strictEqual(MessageUtils.isExtensionPage({ url: 'chrome-extension://abc/pdf-viewer.html' }), true);
   assert.strictEqual(MessageUtils.isExtensionPage({ url: 'https://example.com' }), false);

@@ -21,13 +21,29 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ==================== 轻量 DOM 桩 ====================
 
-function makeElement(id) {
+const SIDEPANEL_HTML = read('sidepanel.html');
+
+/** 从 sidepanel.html 提取真实存在的 id 与初始 hidden 状态 */
+function extractHtmlIds(html) {
+  const ids = new Map();
+  const tagRe = /<[^>]*\bid="([^"]+)"[^>]*>/g;
+  let match;
+  while ((match = tagRe.exec(html))) {
+    ids.set(match[1], { hidden: /\shidden(?=[\s>])/.test(match[0]) });
+  }
+  return ids;
+}
+
+function makeElement(id, options) {
+  const init = options || {};
   const writes = [];
   let text = '';
+  let itemsCacheHtml = null;
+  let itemsCache = [];
   const el = {
     id,
     writes,
-    hidden: false,
+    hidden: !!init.hidden,
     disabled: false,
     value: '',
     title: '',
@@ -36,6 +52,7 @@ function makeElement(id) {
     attrs: Object.create(null),
     classes: new Set(),
     style: {},
+    innerHTML: '',
     scrollTop: 0,
     scrollHeight: 0,
     clientHeight: 0,
@@ -50,7 +67,26 @@ function makeElement(id) {
     removeAttribute(k) { delete el.attrs[k]; },
     hasAttribute(k) { return k in el.attrs; },
     addEventListener(type, fn) { (el.listeners[type] || (el.listeners[type] = [])).push(fn); },
-    querySelectorAll() { return []; },
+    click() {
+      for (const fn of (el.listeners.click || [])) fn.call(el);
+    },
+    querySelectorAll(sel) {
+      if (sel === '.sp-history-item' && typeof el.innerHTML === 'string') {
+        if (itemsCacheHtml === el.innerHTML) return itemsCache;
+        const items = [];
+        const itemRe = /<div class="sp-history-item" data-idx="(\d+)">/g;
+        let m;
+        while ((m = itemRe.exec(el.innerHTML))) {
+          const item = makeElement('history-item-' + m[1]);
+          item.dataset.idx = m[1];
+          items.push(item);
+        }
+        itemsCacheHtml = el.innerHTML;
+        itemsCache = items;
+        return items;
+      }
+      return [];
+    },
     appendChild(child) { return child; },
     remove() {},
     focus() { el.focused = true; },
@@ -67,15 +103,21 @@ function makeElement(id) {
   return el;
 }
 
-function createDocument() {
+/**
+ * 严格 DOM 桩：只暴露 sidepanel.html 真实存在的 id。
+ * 任何缺 id / id 漂移都必须返回 null 让接线测试变红，不能自动造元素掩盖问题。
+ */
+function createDocument(html) {
   const elements = new Map();
+  for (const [id, meta] of extractHtmlIds(html || SIDEPANEL_HTML)) {
+    elements.set(id, makeElement(id, meta));
+  }
   return {
     readyState: 'loading',
     documentElement: { dataset: {}, setAttribute() {}, removeAttribute() {} },
     body: makeElement('body'),
     getElementById(id) {
-      if (!elements.has(id)) elements.set(id, makeElement(id));
-      return elements.get(id);
+      return elements.has(id) ? elements.get(id) : null;
     },
     addEventListener() {},
     createElement(tag) { return makeElement(tag); },
@@ -95,8 +137,9 @@ function createLocalStorage() {
 // ==================== 加载侧边栏脚本 ====================
 
 function loadSidePanel(options) {
-  const config = (options && options.config) || {};
-  const doc = createDocument();
+  options = options || {};
+  const config = options.config || {};
+  const doc = createDocument(SIDEPANEL_HTML);
   const localStorage = createLocalStorage();
 
   const port = {
@@ -109,10 +152,18 @@ function loadSidePanel(options) {
     emit(msg) { if (port._message) port._message(msg); },
   };
 
+  const getConfig = typeof options.configGet === 'function'
+    ? () => options.configGet()
+    : async (defaults) => Object.assign({}, defaults, config);
+
   const chrome = {
     __sent: [],
     __reply: null,
     __connectThrows: false,
+    __onChangedListeners: [],
+    __emitChanged(changes, area) {
+      for (const fn of chrome.__onChangedListeners) fn(changes, area || 'sync');
+    },
     runtime: {
       lastError: null,
       connect() {
@@ -126,9 +177,9 @@ function loadSidePanel(options) {
       openOptionsPage() {},
     },
     storage: {
-      sync: { get: async (defaults) => Object.assign({}, defaults, config) },
+      sync: { get: (defaults) => getConfig(defaults) },
       local: { get: async () => ({}) },
-      onChanged: { addListener() {} },
+      onChanged: { addListener(fn) { chrome.__onChangedListeners.push(fn); } },
     },
   };
 
@@ -304,6 +355,46 @@ test('首个增量之前失败：保持既有行为（隐藏结果区）', async
   await sleep(20);
   assert.strictEqual(sandbox.dom.error.hidden, false);
   assert.strictEqual(sandbox.dom.resultArea.hidden, true);
+  assert.strictEqual(sandbox.dom.resultText.getAttribute('aria-busy'), null);
+});
+
+test('delta 后立即 error（合并窗口未触发）：缓冲增量仍保留可见并恢复自然高度', async () => {
+  const { sandbox, port } = loadSidePanel();
+  const area = sandbox.dom.resultArea;
+  const textEl = sandbox.dom.resultText;
+  const req = await start(sandbox, port, 'hello');
+
+  // 增量还在 50ms 合并窗口里，错误先到：不得先 cancel 丢掉这段已收到的内容
+  port.emit({ type: 'delta', requestId: req.requestId, delta: '缓冲半截' });
+  port.emit({ type: 'error', requestId: req.requestId, error: '网络中断，请重试' });
+  await sleep(20);
+
+  assert.strictEqual(sandbox.dom.error.hidden, false, '错误条必须可见');
+  assert.strictEqual(sandbox.dom.error.textContent, '网络中断，请重试');
+  assert.strictEqual(area.hidden, false, '缓冲区里的增量必须保留可见');
+  assert.strictEqual(textEl.textContent, '缓冲半截', '合并窗口内的增量必须先取出再取消');
+  assert.strictEqual(sandbox._resultText, '缓冲半截', '_resultText 必须同步更新');
+  assert.strictEqual(area.classList.contains('sp-result-streaming'), false, '出错时恢复自然高度');
+  assert.strictEqual(textEl.getAttribute('aria-busy'), null, '出错时解除 aria-busy');
+  assert.strictEqual(sandbox.dom.loading.hidden, true);
+});
+
+test('error.partial 优先于合并窗口内未落 DOM 的增量', async () => {
+  const { sandbox, port } = loadSidePanel();
+  const req = await start(sandbox, port, 'hello');
+  port.emit({ type: 'delta', requestId: req.requestId, delta: '缓冲半截' });
+  port.emit({
+    type: 'error',
+    requestId: req.requestId,
+    error: '网络中断，请重试',
+    partial: '服务端更完整半截',
+  });
+  await sleep(20);
+
+  assert.strictEqual(sandbox.dom.resultArea.hidden, false);
+  assert.strictEqual(sandbox.dom.resultText.textContent, '服务端更完整半截');
+  assert.strictEqual(sandbox._resultText, '服务端更完整半截');
+  assert.strictEqual(sandbox.dom.resultText.getAttribute('aria-busy'), null);
 });
 
 // ==================== 降级与作废 ====================
@@ -346,6 +437,7 @@ test('错误携带 partial：即使增量还没写进结果区也保留半截', 
   const { sandbox, chrome, port } = loadSidePanel();
   const req = await start(sandbox, port, 'hello');
   // 增量还在 50ms 合并窗口里，错误先到：服务端带回的半截是当前最完整的内容
+  port.emit({ type: 'delta', requestId: req.requestId, delta: '窗口内半截' });
   port.emit({ type: 'error', requestId: req.requestId, error: '网络中断，请重试', partial: '半截译文' });
   await sleep(20);
 
@@ -392,7 +484,167 @@ test('清除会作废在途流式请求：迟到的增量不得写回已清空�
   assert.strictEqual(sandbox.dom.resultArea.classList.contains('sp-result-streaming'), false);
 });
 
+test('历史回填会取消在途流式请求，迟到增量/完成不得改写历史译文', async () => {
+  const { sandbox, port } = loadSidePanel();
+  const area = sandbox.dom.resultArea;
+  const textEl = sandbox.dom.resultText;
+  const req = await start(sandbox, port, 'hello');
+  port.emit({ type: 'delta', requestId: req.requestId, delta: '旧' });
+  await sleep(80);
+  assert.strictEqual(textEl.textContent, '旧');
+  assert.strictEqual(area.classList.contains('sp-result-streaming'), true);
+
+  sandbox.localStorage.setItem('sidepanel_history', JSON.stringify([
+    { source: '旧原文', target: '历史译文', mode: 'local', time: Date.now() },
+  ]));
+  sandbox.renderHistory();
+  const items = sandbox.dom.historyList.querySelectorAll('.sp-history-item');
+  assert.strictEqual(items.length, 1, '历史条目必须可点击');
+  const postedBefore = port.posted.length;
+  items[0].click();
+
+  const cancelMsg = port.posted.slice(postedBefore).filter((m) => m.type === 'cancel').pop();
+  assert.ok(cancelMsg, '历史回填必须像清除一样通知后台取消在途请求');
+  assert.strictEqual(cancelMsg.requestId, req.requestId, 'cancel 必须指向在途请求');
+  assert.strictEqual(sandbox._streamRequest, null, '必须清理本地在途请求句柄');
+  assert.strictEqual(sandbox._stream.active, false, '必须结束流式态');
+  assert.strictEqual(area.classList.contains('sp-result-streaming'), false, '必须恢复自然高度');
+  assert.strictEqual(textEl.getAttribute('aria-busy'), null, '必须解除忙碌态');
+  assert.strictEqual(sandbox.dom.loading.hidden, true, '必须结束加载态');
+  assert.strictEqual(sandbox.dom.btnTranslate.disabled, false);
+  assert.strictEqual(textEl.textContent, '历史译文');
+  assert.strictEqual(sandbox._resultText, '历史译文');
+  assert.strictEqual(sandbox._lastSource, '旧原文');
+  assert.strictEqual(sandbox._resultMode, 'local');
+  assert.strictEqual(area.hidden, false);
+
+  // 迟到的增量/完成即使到达也不得覆盖刚回填的历史译文
+  port.emit({ type: 'delta', requestId: req.requestId, delta: '好' });
+  await sleep(80);
+  port.emit({ type: 'done', requestId: req.requestId, translation: '旧请求完成', mode: 'remote' });
+  await sleep(20);
+  assert.strictEqual(textEl.textContent, '历史译文', '迟到增量/完成不得改写历史译文');
+  assert.strictEqual(sandbox._resultText, '历史译文');
+  assert.strictEqual(area.classList.contains('sp-result-streaming'), false);
+  const history = JSON.parse(sandbox.localStorage.getItem('sidepanel_history') || '[]');
+  assert.strictEqual(history.length, 1, '被取消的旧请求不得写入历史');
+});
+
+// ==================== 历史视图类型守卫 ====================
+
+test('历史渲染：缺字段/数字/对象/null 条目不会拖垮列表，HTML 字段继续转义', () => {
+  const { sandbox } = loadSidePanel();
+  assert.strictEqual(sandbox.esc(undefined), '', '缺失字段应降级为空串');
+  assert.strictEqual(sandbox.esc(null), '', 'null 字段应降级为空串');
+  assert.strictEqual(sandbox.esc(42), '42', '数字字段应安全转成字符串');
+  assert.strictEqual(sandbox.esc({}), '[object Object]', '对象字段应安全转成字符串');
+  assert.strictEqual(sandbox.esc('<a>&'), '&lt;a&gt;&amp;', '仍必须转义 & < >');
+
+  const corruptHistory = [
+    { source: '<img src=x onerror=alert(1)>', target: 'a & b < c', mode: 'remote', time: Date.now() },
+    { source: 123, target: 456, time: Date.now() },
+    { source: { nested: true }, target: ['x'], time: Date.now() },
+    { source: null, target: null, time: null },
+    { mode: 'remote' },
+    null,
+    'not-an-object',
+  ];
+  sandbox.localStorage.setItem('sidepanel_history', JSON.stringify(corruptHistory));
+
+  assert.doesNotThrow(() => sandbox.renderHistory(), '损坏条目不得让历史视图整体渲染失败');
+  const html = sandbox.dom.historyList.innerHTML;
+  assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/, '含 HTML 的字段必须转义');
+  assert.match(html, /a &amp; b &lt; c/, '& 与 < 必须转义');
+  assert.ok(!/<img src=x/.test(html), '不得把历史字段当 HTML 注入');
+  assert.match(html, /sp-history-item/, '有效条目仍应渲染');
+});
+
+// ==================== 引擎指示器（首屏异步配置） ====================
+
+test('引擎指示器：配置 Promise 未落定前保持隐藏不误报「已降级」，加载成功后只渲染一次', async () => {
+  let resolveConfig;
+  const pendingConfig = new Promise((resolve) => { resolveConfig = resolve; });
+  const { sandbox } = loadSidePanel({ configGet: () => pendingConfig });
+  const ind = sandbox.dom.engineIndicator;
+
+  // init 已同步执行完，配置尚未落定
+  assert.strictEqual(ind.hidden, true, '配置未落定前指示器必须保持隐藏');
+  assert.ok(!/已降级/.test(ind.textContent), '配置未落定前不得显示「已降级」');
+  assert.strictEqual(ind.dataset.mode, undefined, '配置未落定前不得写入引擎状态');
+  assert.strictEqual(ind.writes.length, 0, '配置未落定前不得写指示器文本');
+
+  resolveConfig({ translationMode: 'remote', apiKey: 'sk-test', model: 'deepseek-flash' });
+  await sleep(0);
+
+  assert.strictEqual(ind.hidden, false);
+  assert.strictEqual(ind.dataset.mode, 'remote');
+  assert.match(ind.textContent, /远程 · deepseek-flash/);
+  assert.strictEqual(ind.writes.length, 1, '加载成功后只渲染一次正确状态');
+  assert.ok(!ind.writes.some((w) => /已降级/.test(w.value)), '全程不得闪现「已降级」');
+});
+
+test('引擎指示器：配置加载成功后按远程/本地/未配置显示正确状态，设置变更正常刷新', async () => {
+  const remote = loadSidePanel({ config: { translationMode: 'remote', apiKey: 'sk-x', model: 'deepseek-flash' } });
+  await sleep(0);
+  assert.strictEqual(remote.sandbox.dom.engineIndicator.hidden, false);
+  assert.strictEqual(remote.sandbox.dom.engineIndicator.dataset.mode, 'remote');
+  assert.match(remote.sandbox.dom.engineIndicator.textContent, /远程 · deepseek-flash/);
+
+  remote.chrome.__emitChanged({ apiKey: { newValue: '' } }, 'sync');
+  assert.strictEqual(remote.sandbox.dom.engineIndicator.dataset.mode, 'degraded',
+    '设置变更后仍应正常刷新指示器');
+
+  const local = loadSidePanel({ config: { translationMode: 'local' } });
+  await sleep(0);
+  assert.strictEqual(local.sandbox.dom.engineIndicator.hidden, false);
+  assert.strictEqual(local.sandbox.dom.engineIndicator.dataset.mode, 'local');
+  assert.strictEqual(local.sandbox.dom.engineIndicator.textContent, '本地离线');
+
+  const unconfigured = loadSidePanel({ config: { translationMode: 'remote', apiKey: '' } });
+  await sleep(0);
+  assert.strictEqual(unconfigured.sandbox.dom.engineIndicator.hidden, false);
+  assert.strictEqual(unconfigured.sandbox.dom.engineIndicator.dataset.mode, 'degraded');
+  assert.match(unconfigured.sandbox.dom.engineIndicator.textContent, /已降级/);
+});
+
+test('引擎指示器：配置加载失败保持确定状态且不误报降级/不产生未捕获异常', async () => {
+  let rejectConfig;
+  const failingConfig = new Promise((_, reject) => { rejectConfig = reject; });
+  const unhandled = [];
+  const onUnhandled = (reason) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const { sandbox } = loadSidePanel({ configGet: () => failingConfig });
+    rejectConfig(new Error('storage unavailable'));
+    await sleep(20);
+    const ind = sandbox.dom.engineIndicator;
+    assert.strictEqual(ind.hidden, true, '加载失败时保持隐藏（确定状态）');
+    assert.ok(!/已降级/.test(ind.textContent), '加载失败不得误报「已降级」');
+    assert.strictEqual(ind.dataset.mode, undefined);
+    assert.strictEqual(unhandled.length, 0, '加载失败不得产生未捕获拒绝');
+  } finally {
+    process.removeListener('unhandledRejection', onUnhandled);
+  }
+});
+
 // ==================== 源码级契约（HTML/CSS 接线） ====================
+
+test('DOM 桩只暴露 sidepanel.html 真实存在的 id，sidepanel.js 的 dom 引用不得漂移', () => {
+  const html = read('sidepanel.html');
+  const js = read('sidepanel.js');
+  const htmlIds = extractHtmlIds(html);
+  const referenced = [...js.matchAll(/getElementById\(['"]([^'"]+)['"]\)/g)].map((m) => m[1]);
+  assert.ok(referenced.length > 0, 'sidepanel.js 必须引用页面元素');
+  for (const id of referenced) {
+    assert.ok(htmlIds.has(id), `sidepanel.js 引用的 id="${id}" 在 sidepanel.html 中不存在`);
+  }
+  const doc = createDocument(html);
+  for (const id of referenced) {
+    assert.ok(doc.getElementById(id), `严格 DOM 桩必须能按真实 id 找到 ${id}`);
+  }
+  assert.strictEqual(doc.getElementById('definitely-not-in-sidepanel-html'), null,
+    '严格 DOM 桩不得为任意 id 自动造元素');
+});
 
 test('sidepanel.html：共享模块先加载，结果区是礼貌 live region', () => {
   const html = read('sidepanel.html');

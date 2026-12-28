@@ -86,9 +86,28 @@ test('PDF：高分辨率截图走主世界桥（不再受当前画布分辨率�
 
   const viewer = read('pdf-viewer-init.js');
   assert.match(viewer, /function renderHiResRegion/, '主世界必须有重渲染实现');
-  assert.match(viewer, /getViewport\(\{ scale: baseScale \* factor \}\)/, '必须按倍率构造视口');
+  assert.match(viewer, /baseViewport\s*=\s*page\.getViewport\(\{ scale: baseScale \}\)/,
+    '必须先以 currentScale 构造基准视口');
+  assert.match(viewer, /cssUnitsPerPdf/, '必须把 PDF 用户单位换算成页面 CSS 单位（96/72）');
+  assert.match(viewer, /getViewport\(\{ scale: baseScale \* cssUnitsPerPdf \* factor \}\)/,
+    '渲染视口必须同时乘 CSS 单位与 screenshot 倍率（否则内容缩在左上角、水印映射错位）');
+  assert.match(viewer, /borderLeft/, '选区平移必须扣除 .page 边框');
+  assert.match(viewer, /borderTop/, '选区平移必须扣除 .page 边框');
   assert.match(viewer, /transform: \[1, 0, 0, 1,/, '必须用 transform 只渲染选区（内存与矩形成正比）');
   assert.match(viewer, /HIRES_MAX_DIM/, '必须有长边上限，避免巨型图');
+});
+
+test('去水印：流水线晚于 documentloaded 安装时也补处理当前文档', () => {
+  const src = read('pdf-viewer-init.js');
+  const start = src.indexOf('function installWatermarkPipeline');
+  const end = src.indexOf('function wmReport', start);
+  const body = src.slice(start, end);
+  assert.match(body, /async function processDocumentLoaded\(\)/,
+    '文档处理必须收敛为可立即补跑的函数');
+  assert.match(body, /app\.eventBus\.on\('documentloaded',\s*processDocumentLoaded\)/,
+    '正常路径仍监听 documentloaded');
+  assert.match(body, /if \(app\.pdfDocument\)\s*Promise\.resolve\(\)\.then\(processDocumentLoaded\)/,
+    '安装时文档已加载必须立即补跑（否则本地小 PDF 永远不识别水印）');
 });
 
 test('去水印：结构识别 + 遮罩层，不改写页面 canvas', () => {
@@ -102,9 +121,13 @@ test('去水印：结构识别 + 遮罩层，不改写页面 canvas', () => {
   assert.match(src, /canvas\.ai-wm-overlay/, '遮罩层必须是独立 canvas 节点');
   assert.match(src, /pointer-events', 'none'/, '遮罩层不能拦截交互');
   assert.doesNotMatch(src, /operationsFilter\s*[:,=]/, '不得再用算子过滤器（实测会弄丢页眉）');
-  // 水印区域内只能刷浅色中性像素
-  assert.match(src, /if \(mx < 110\) continue/, '深色正文必须保留');
-  assert.match(src, /if \(mx - mn > 40\) continue/, '彩色（商标/图片）必须保留');
+  // 水印区域内只能刷浅色中性像素（洗白纯逻辑在 watermark.js 的 whitenRegions）
+  const wm = read('watermark.js');
+  assert.match(wm, /opts\.lightLuma\s*:\s*110/, '深色阈值默认必须为 110');
+  assert.match(wm, /if \(mx < lightLuma\) continue/, '深色正文必须保留');
+  assert.match(wm, /opts\.chromaMax\s*:\s*40/, '彩色阈值默认必须为 40');
+  assert.match(wm, /if \(mx - mn > chromaLimit\) continue/, '彩色（商标/图片）必须保留');
+  assert.match(src, /WM\.whitenRegions\(/, '遮罩层必须复用共享的区域洗白实现');
   // 文本层也要剔除，否则仍有幽灵选区方块 + 复制带水印字
   assert.match(src, /getTextContent/, '必须过滤文本层');
   assert.match(src, /window\.__pdfRemoveWatermark/, '必须受去水印开关控制');

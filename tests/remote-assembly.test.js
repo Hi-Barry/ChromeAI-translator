@@ -3,8 +3,11 @@
  */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { RemoteAssembly } = require('../remote-assembly.js');
 const { TRANSLATION_MODE, DEFAULT_CONFIG } = require('../config.js');
+const read = (file) => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 
 const baseConfig = {
   apiKey: 'sk-test',
@@ -27,6 +30,63 @@ test('文本请求：URL/headers/body 形状正确，模型直选', () => {
   assert.equal(r.needsStreaming, true);
   assert.equal(r.body.stream, true);
   assert.equal(r.isThinkingModel, false);
+});
+
+test('文本请求：base URL 末尾斜杠归一（单斜杠/多斜杠/带路径/无斜杠）', () => {
+  const cases = [
+    ['https://host', 'https://host/chat/completions'],
+    ['https://host/', 'https://host/chat/completions'],
+    ['https://host/v1', 'https://host/v1/chat/completions'],
+    ['https://host/v1/', 'https://host/v1/chat/completions'],
+    ['https://host/v1///', 'https://host/v1/chat/completions'],
+    ['https://host/proxy/v1/', 'https://host/proxy/v1/chat/completions'],
+    ['https://host/proxy/v1', 'https://host/proxy/v1/chat/completions']
+  ];
+  for (const [apiBaseUrl, expected] of cases) {
+    const r = RemoteAssembly.buildTextRequest(
+      Object.assign({}, baseConfig, { apiBaseUrl }),
+      'x'
+    );
+    assert.equal(r.url, expected, `base URL ${apiBaseUrl} 应只拼出一个分隔斜杠`);
+    assert.ok(!r.url.includes('//chat'), `不得产生双斜杠路径：${r.url}`);
+  }
+});
+
+test('文本请求：带尾斜杠的 base URL 不改变供应商识别', () => {
+  const r = RemoteAssembly.buildTextRequest(
+    Object.assign({}, baseConfig, {
+      model: 'deepseek-flash',
+      apiBaseUrl: 'https://api.deepseek.com/v1/',
+      disableThinking: true
+    }),
+    'x'
+  );
+  assert.equal(r.url, 'https://api.deepseek.com/v1/chat/completions');
+  assert.deepEqual(r.body.thinking, { type: 'disabled' });
+  assert.equal(r.body.enable_thinking, undefined);
+});
+
+test('normalizeBaseUrl / buildConnectionUrl：去掉末尾一个或多个斜杠，保留中间路径', () => {
+  const cases = [
+    ['https://host', 'https://host'],
+    ['https://host/', 'https://host'],
+    ['https://host/v1/', 'https://host/v1'],
+    ['https://host/v1///', 'https://host/v1'],
+    ['https://host/proxy/v1/', 'https://host/proxy/v1']
+  ];
+  for (const [input, normalized] of cases) {
+    assert.equal(RemoteAssembly.normalizeBaseUrl(input), normalized, input);
+    assert.equal(RemoteAssembly.buildConnectionUrl(input), normalized + '/models', input);
+    assert.ok(!RemoteAssembly.buildConnectionUrl(input).includes('//models'));
+  }
+});
+
+test('testConnection 拼 /models 前走归一函数（源码接线守卫）', () => {
+  const bg = read('background.js');
+  assert.match(bg, /RemoteAssembly\.buildConnectionUrl\(apiBaseUrl\)/,
+    'testConnection 必须通过归一函数拼接 /models');
+  assert.doesNotMatch(bg, /`\$\{apiBaseUrl\}\/models`/,
+    '不得直接拼接 ${apiBaseUrl}/models（尾斜杠会产生 //models）');
 });
 
 test('文本请求：custom 模型取 customModel', () => {
@@ -113,6 +173,26 @@ test('图片请求：Vision 格式 body（text + image_url data URL）', () => {
   assert.equal(r.body.messages[1].content[1].image_url.url, 'data:image/jpeg;base64,BASE64DATA');
   assert.equal(r.body.max_tokens, 2000);
   assert.equal(r.body.enable_thinking, false);
+});
+
+test('图片请求：base URL 末尾斜杠归一（单斜杠/多斜杠/带路径/无斜杠）', () => {
+  const cases = [
+    ['https://host', 'https://host/chat/completions'],
+    ['https://host/', 'https://host/chat/completions'],
+    ['https://host/v1', 'https://host/v1/chat/completions'],
+    ['https://host/v1/', 'https://host/v1/chat/completions'],
+    ['https://host/v1///', 'https://host/v1/chat/completions'],
+    ['https://host/proxy/v1/', 'https://host/proxy/v1/chat/completions'],
+    ['https://host/proxy/v1', 'https://host/proxy/v1/chat/completions']
+  ];
+  for (const [imageApiBaseUrl, expected] of cases) {
+    const r = RemoteAssembly.buildImageRequest(
+      Object.assign({}, imageConfig, { imageApiBaseUrl }),
+      'BASE64DATA'
+    );
+    assert.equal(r.url, expected, `base URL ${imageApiBaseUrl} 应只拼出一个分隔斜杠`);
+    assert.ok(!r.url.includes('//chat'), `不得产生双斜杠路径：${r.url}`);
+  }
 });
 
 test('图片请求：custom 模型取 imageCustomModel', () => {
@@ -265,11 +345,30 @@ test('关闭思考：DashScope 仍入 enable_thinking=false（回归保护）', 
 });
 
 test('翻译专用模型（qwen-mt / doubao-seed-translation）不被当作思考模型，但仍流式', () => {
-  assert.equal(thinkingBodyFor('qwen-mt-plus', 'https://dashscope.aliyuncs.com/compatible-mode/v1', false).stream, true);
-  assert.equal(
-    thinkingBodyFor('doubao-seed-translation-250915', 'https://ark.cn-beijing.volces.com/api/v3', false).stream,
-    true
+  const translateOnly = [
+    ['qwen-mt-plus', 'https://dashscope.aliyuncs.com/compatible-mode/v1'],
+    ['qwen-mt-flash', 'https://dashscope.aliyuncs.com/compatible-mode/v1'],
+    ['doubao-seed-translation-250915', 'https://ark.cn-beijing.volces.com/api/v3']
+  ];
+  for (const [model, apiBaseUrl] of translateOnly) {
+    const r = RemoteAssembly.buildTextRequest(
+      Object.assign({}, baseConfig, { model, apiBaseUrl, disableThinking: false }),
+      'Hello'
+    );
+    assert.equal(r.isThinkingModel, false, `${model} 不应被识别为思考模型`);
+    assert.equal(r.body.stream, true, `${model} 仍按流式请求`);
+    assert.equal(r.needsStreaming, true);
+  }
+  // 对照：真正的思考模型必须被识别为 true，删掉分类差异时这里会红
+  const control = RemoteAssembly.buildTextRequest(
+    Object.assign({}, baseConfig, {
+      model: 'deepseek-v4-pro',
+      apiBaseUrl: 'https://api.deepseek.com/v1',
+      disableThinking: false
+    }),
+    'Hello'
   );
+  assert.equal(control.isThinkingModel, true, '思考模型对照组应为 true');
 });
 
 test('文本请求：普通模型同样带 stream: true（远程文本请求一律流式）', () => {
