@@ -269,6 +269,19 @@ var WatermarkKit = (function () {
     return !!m && typeof m.length === 'number' && m.length >= 4;
   }
 
+  /**
+   * 安全比较算子：OPS 里缺失的键（undefined）不得与数字/undefined 算子误匹配。
+   * 不同 pdf.js 版本 OPS 键集合会变（如 6.5 已无 beginSMask/beginMask），
+   * 所以每次比较都要求 OPS[key] 是有效数字。
+   * @param {*} fn
+   * @param {Object} OPS
+   * @param {string} key
+   * @returns {boolean}
+   */
+  function isOp(fn, OPS, key) {
+    return typeof fn === 'number' && !!OPS && typeof OPS[key] === 'number' && fn === OPS[key];
+  }
+
   function mul(m, n) {
     return [
       m[0] * n[0] + m[1] * n[2], m[0] * n[1] + m[1] * n[3],
@@ -344,41 +357,41 @@ var WatermarkKit = (function () {
       var fn = fnArray[i];
       var arg = argsArray[i];
 
-      if (fn === OPS.save) {
+      if (isOp(fn, OPS, 'save')) {
         stack.push([ctm.slice(), tm.slice(), fill, alpha, fontSize]);
-      } else if (fn === OPS.restore) {
+      } else if (isOp(fn, OPS, 'restore')) {
         var s = stack.pop();
         if (s) { ctm = s[0]; tm = s[1]; fill = s[2]; alpha = s[3]; fontSize = s[4]; }
-      } else if (fn === OPS.transform) {
+      } else if (isOp(fn, OPS, 'transform')) {
         if (isMatrix(arg)) ctm = mul(ctm, arg);
-      } else if (fn === OPS.paintFormXObjectBegin || fn === OPS.beginGroup ||
-                 fn === OPS.beginAnnotation || fn === OPS.beginSMask ||
-                 fn === OPS.beginMask) {
+      } else if (isOp(fn, OPS, 'paintFormXObjectBegin') || isOp(fn, OPS, 'beginGroup') ||
+                 isOp(fn, OPS, 'beginAnnotation') || isOp(fn, OPS, 'beginSMask') ||
+                 isOp(fn, OPS, 'beginMask')) {
         // 这些算子在 pdf.js 内部都会隐式 this.save()，内容结束时再 restore。
         // 不算进来会把组内的旋转/alpha 泄漏到后面的内容上（实测会把页眉误判成水印）。
         stack.push([ctm.slice(), tm.slice(), fill, alpha, fontSize]);
-        if (fn === OPS.paintFormXObjectBegin && isMatrix(arg)) ctm = mul(ctm, arg);
-      } else if (fn === OPS.paintFormXObjectEnd || fn === OPS.endGroup ||
-                 fn === OPS.endAnnotation || fn === OPS.endSMask ||
-                 fn === OPS.endMask) {
+        if (isOp(fn, OPS, 'paintFormXObjectBegin') && isMatrix(arg)) ctm = mul(ctm, arg);
+      } else if (isOp(fn, OPS, 'paintFormXObjectEnd') || isOp(fn, OPS, 'endGroup') ||
+                 isOp(fn, OPS, 'endAnnotation') || isOp(fn, OPS, 'endSMask') ||
+                 isOp(fn, OPS, 'endMask')) {
         var f = stack.pop();
         if (f) { ctm = f[0]; tm = f[1]; fill = f[2]; alpha = f[3]; fontSize = f[4]; }
-      } else if (fn === OPS.beginText) {
+      } else if (isOp(fn, OPS, 'beginText')) {
         tm = [1, 0, 0, 1, 0, 0];
-      } else if (fn === OPS.setTextMatrix) {
+      } else if (isOp(fn, OPS, 'setTextMatrix')) {
         if (isMatrix(arg)) tm = [arg[0], arg[1], arg[2], arg[3], arg[4], arg[5]];
-      } else if (fn === OPS.moveText || fn === OPS.setLeadingMoveText) {
+      } else if (isOp(fn, OPS, 'moveText') || isOp(fn, OPS, 'setLeadingMoveText')) {
         if (isMatrix(arg)) tm = mul(tm, [1, 0, 0, 1, arg[0], arg[1]]);
-      } else if (fn === OPS.setFont) {
+      } else if (isOp(fn, OPS, 'setFont')) {
         if (Array.isArray(arg) && typeof arg[1] === 'number') fontSize = arg[1];
-      } else if (fn === OPS.setFillRGBColor) {
+      } else if (isOp(fn, OPS, 'setFillRGBColor')) {
         fill = typeof arg === 'string' ? arg : (Array.isArray(arg) ? arg.slice(0, 3) : fill);
-      } else if (fn === OPS.setFillGray) {
+      } else if (isOp(fn, OPS, 'setFillGray')) {
         fill = typeof arg === 'number' ? [arg * 255, arg * 255, arg * 255] : fill;
-      } else if (fn === OPS.setGState) {
+      } else if (isOp(fn, OPS, 'setGState')) {
         alpha = alphaFromGState(arg, alpha);
-      } else if (fn === OPS.showText || fn === OPS.showSpacedText ||
-                 fn === OPS.nextLineShowText || fn === OPS.nextLineSetSpacingShowText) {
+      } else if (isOp(fn, OPS, 'showText') || isOp(fn, OPS, 'showSpacedText') ||
+                 isOp(fn, OPS, 'nextLineShowText') || isOp(fn, OPS, 'nextLineSetSpacingShowText')) {
         var m = mul(ctm, tm);
         var deg = Math.atan2(m[1], m[0]) * 180 / Math.PI;
         var mScale = Math.sqrt(m[2] * m[2] + m[3] * m[3]);
@@ -430,6 +443,120 @@ var WatermarkKit = (function () {
       indices: matches.map(function (x) { return x.index; }),
       matches: matches,
       medianSize: median
+    };
+  }
+
+  // ==================== 选区区域映射、像素洗白与页级统计 ====================
+
+  function clampNum(v, min, max) {
+    return v < min ? min : (v > max ? max : v);
+  }
+
+  /**
+   * 把页面 CSS 坐标下的矩形区域（相对页面左上角）映射到目标 canvas 像素坐标并裁剪。
+   * 页面遮罩层与高清 OCR 临时 canvas 共用：选区平移后乘倍率，再裁剪到画布边界；
+   * 完全落在选区外（或裁剪后为空）的区域直接丢弃。
+   *
+   * @param {Array<{x0:number,y0:number,x1:number,y1:number}>} regions
+   * @param {Object} opts
+   * @param {number} [opts.selectionLeft=0] 选区左上角在页面 CSS 坐标里的 x
+   * @param {number} [opts.selectionTop=0] 选区左上角在页面 CSS 坐标里的 y
+   * @param {number} [opts.scaleX=1] 横向倍率（canvas 像素 / CSS 像素）
+   * @param {number} [opts.scaleY] 纵向倍率，缺省与 scaleX 相同
+   * @param {number} opts.canvasWidth 目标 canvas 宽度（像素）
+   * @param {number} opts.canvasHeight 目标 canvas 高度（像素）
+   * @returns {Array<{x0:number,y0:number,x1:number,y1:number}>}
+   */
+  function mapRegionsToCanvas(regions, opts) {
+    var o = opts || {};
+    var sl = typeof o.selectionLeft === 'number' && isFinite(o.selectionLeft) ? o.selectionLeft : 0;
+    var st = typeof o.selectionTop === 'number' && isFinite(o.selectionTop) ? o.selectionTop : 0;
+    var sx = typeof o.scaleX === 'number' && isFinite(o.scaleX) ? o.scaleX : 1;
+    var sy = typeof o.scaleY === 'number' && isFinite(o.scaleY) ? o.scaleY : sx;
+    var W = typeof o.canvasWidth === 'number' && isFinite(o.canvasWidth) ? o.canvasWidth : Infinity;
+    var H = typeof o.canvasHeight === 'number' && isFinite(o.canvasHeight) ? o.canvasHeight : Infinity;
+    var out = [];
+    (regions || []).forEach(function (r) {
+      if (!r) return;
+      var x0 = clampNum(Math.round((r.x0 - sl) * sx), 0, W);
+      var y0 = clampNum(Math.round((r.y0 - st) * sy), 0, H);
+      var x1 = clampNum(Math.round((r.x1 - sl) * sx), 0, W);
+      var y1 = clampNum(Math.round((r.y1 - st) * sy), 0, H);
+      if (x1 <= x0 || y1 <= y0) return;
+      out.push({ x0: x0, y0: y0, x1: x1, y1: y1 });
+    });
+    return out;
+  }
+
+  /**
+   * 在给定 canvas 像素区域内把“浅色 + 中性色”像素刷白。
+   * 阈值沿用安全规则：luma(max) < 110 的深色正文/线条保留，通道差 > 40 的彩色保留。
+   * 只遍历传入的 regions，区域外像素一个都不碰。
+   *
+   * @param {Uint8ClampedArray|Array<number>} data RGBA 像素数据
+   * @param {number} width
+   * @param {number} height
+   * @param {Array<{x0:number,y0:number,x1:number,y1:number}>} regions canvas 像素坐标区域
+   * @param {Object} [opts]
+   * @returns {number} 实际被刷白的像素数
+   */
+  function whitenRegions(data, width, height, regions, opts) {
+    if (!data || !width || !height || !regions || !regions.length) return 0;
+    var lightLuma = opts && typeof opts.lightLuma === 'number' ? opts.lightLuma : 110;
+    var chromaLimit = opts && typeof opts.chromaMax === 'number' ? opts.chromaMax : 40;
+    var changed = 0;
+    for (var k = 0; k < regions.length; k++) {
+      var r = regions[k];
+      if (!r) continue;
+      var x0 = clampNum(r.x0 | 0, 0, width);
+      var y0 = clampNum(r.y0 | 0, 0, height);
+      var x1 = clampNum(r.x1 | 0, 0, width);
+      var y1 = clampNum(r.y1 | 0, 0, height);
+      for (var y = y0; y < y1; y++) {
+        for (var x = x0; x < x1; x++) {
+          var i = (y * width + x) * 4;
+          if (i + 2 >= data.length) continue;
+          var mx = Math.max(data[i], data[i + 1], data[i + 2]);
+          var mn = Math.min(data[i], data[i + 1], data[i + 2]);
+          if (mx < lightLuma) continue;
+          if (mx - mn > chromaLimit) continue;
+          if (data[i] === 255 && data[i + 1] === 255 && data[i + 2] === 255) continue;
+          data[i] = 255; data[i + 1] = 255; data[i + 2] = 255;
+          changed++;
+        }
+      }
+    }
+    return changed;
+  }
+
+  /**
+   * 页级遮罩统计器：按页号集合统计唯一被遮罩页数，
+   * 像素按页记录并在同一页重新应用时替换旧值（避免重渲染重复累加）。
+   * @returns {{record: function(number, number): void, pageCount: function(): number, totalPixels: function(): number, pages: function(): number[]}}
+   */
+  function createMaskStats() {
+    var pageSet = new Set();
+    var pixelsByPage = new Map();
+    return {
+      record: function (pageNumber, pixels) {
+        var n = Number(pageNumber);
+        var p = Number(pixels);
+        if (!isFinite(n) || n <= 0) return;
+        if (!isFinite(p) || p <= 0) return;
+        pageSet.add(n);
+        pixelsByPage.set(n, p);
+      },
+      pageCount: function () {
+        return pageSet.size;
+      },
+      totalPixels: function () {
+        var total = 0;
+        pixelsByPage.forEach(function (v) { total += v; });
+        return total;
+      },
+      pages: function () {
+        return Array.from(pageSet).sort(function (a, b) { return a - b; });
+      }
     };
   }
 
@@ -496,6 +623,9 @@ var WatermarkKit = (function () {
     fillLuma: fillLuma,
     alphaFromGState: alphaFromGState,
     opWatermarkIndices: opWatermarkIndices,
+    mapRegionsToCanvas: mapRegionsToCanvas,
+    whitenRegions: whitenRegions,
+    createMaskStats: createMaskStats,
     countContentPixels: countContentPixels,
     isPixelDeltaSafe: isPixelDeltaSafe
   };

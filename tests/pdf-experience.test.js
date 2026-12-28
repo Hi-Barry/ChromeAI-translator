@@ -102,9 +102,13 @@ test('去水印：结构识别 + 遮罩层，不改写页面 canvas', () => {
   assert.match(src, /canvas\.ai-wm-overlay/, '遮罩层必须是独立 canvas 节点');
   assert.match(src, /pointer-events', 'none'/, '遮罩层不能拦截交互');
   assert.doesNotMatch(src, /operationsFilter\s*[:,=]/, '不得再用算子过滤器（实测会弄丢页眉）');
-  // 水印区域内只能刷浅色中性像素
-  assert.match(src, /if \(mx < 110\) continue/, '深色正文必须保留');
-  assert.match(src, /if \(mx - mn > 40\) continue/, '彩色（商标/图片）必须保留');
+  // 水印区域内只能刷浅色中性像素（洗白纯逻辑在 watermark.js 的 whitenRegions）
+  const wm = read('watermark.js');
+  assert.match(wm, /opts\.lightLuma\s*:\s*110/, '深色阈值默认必须为 110');
+  assert.match(wm, /if \(mx < lightLuma\) continue/, '深色正文必须保留');
+  assert.match(wm, /opts\.chromaMax\s*:\s*40/, '彩色阈值默认必须为 40');
+  assert.match(wm, /if \(mx - mn > chromaLimit\) continue/, '彩色（商标/图片）必须保留');
+  assert.match(src, /WM\.whitenRegions\(/, '遮罩层必须复用共享的区域洗白实现');
   // 文本层也要剔除，否则仍有幽灵选区方块 + 复制带水印字
   assert.match(src, /getTextContent/, '必须过滤文本层');
   assert.match(src, /window\.__pdfRemoveWatermark/, '必须受去水印开关控制');
