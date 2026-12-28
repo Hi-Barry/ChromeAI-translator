@@ -649,13 +649,11 @@
 
   }, { once: true });
 
-  // 通知 background 更新右键菜单标题
-  try {
-    chrome.runtime.sendMessage({
-      action: 'update-watermark-menu',
-      watermarkActive: window.__pdfRemoveWatermark === true
-    });
-  } catch (e) {}
+  // 通知 background 更新右键菜单标题（安全发送：Promise 拒绝/回调 lastError 都不留未处理异常）
+  MessageUtils.sendSafely({
+    action: 'update-watermark-menu',
+    watermarkActive: window.__pdfRemoveWatermark === true
+  });
 
   // 监听来自 background.js 的去水印切换消息
   chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
