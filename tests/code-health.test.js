@@ -111,8 +111,16 @@ test('content.js 不再把用户选中文本写进控制台', () => {
 
 test('AGENTS.md 版本号与 manifest.json 一致', () => {
   const version = readManifest().version;
-  assert.ok(read('AGENTS.md').includes(`v${version}`),
-    `AGENTS.md 应标注当前版本 v${version}（以 manifest.json 为准）`);
+  // 只认文档头部（第一个 --- 分隔线之前）的「当前版本 vX.Y.Z」标注，
+  // 正文里其它位置的版本文字不能替代它；捕获完整版本 token 后精确比较，
+  // 避免 v1.11.0 被 v1.11.00 / v1.11.0-beta 之类的前缀或扩展命中。
+  const agents = read('AGENTS.md');
+  const header = agents.split(/\r?\n---\r?\n/)[0];
+  assert.ok(header && header !== agents, 'AGENTS.md 应有头部与 --- 分隔线');
+  const match = header.match(/当前版本\s+v([0-9]+\.[0-9]+\.[0-9]+)(?![0-9A-Za-z.-])/);
+  assert.ok(match, `AGENTS.md 头部应标注当前版本 v${version}（以 manifest.json 为准）`);
+  assert.strictEqual(match[1], version,
+    `AGENTS.md 头部标注的当前版本应与 manifest.json 一致（manifest=${version}, 标注=${match[1]}）`);
 });
 
 test('toast.js 在无 DOM 的 node 环境可加载', () => {

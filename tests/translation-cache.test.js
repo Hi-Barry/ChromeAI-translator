@@ -108,7 +108,16 @@ test('getPersisted 在无 indexedDB 环境降级为 undefined', async () => {
 
 // ==================== 扩展存储后端（chrome.storage.local） ====================
 
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// 持久层写入 500ms 防抖（spec）。测试用 node:test 假时钟推进，不依赖紧贴
+// 防抖窗口的真实等待：慢机调度不影响结果，也能直接断言窗口内不提前写入。
+const WRITE_DEBOUNCE_MS = 500;
+const flushMicrotasks = () => new Promise((resolve) => setImmediate(resolve));
+
+async function advanceDebounce(t, ms) {
+  await flushMicrotasks();
+  t.mock.timers.tick(ms === undefined ? WRITE_DEBOUNCE_MS : ms);
+  await flushMicrotasks();
+}
 
 /**
  * 注入 fake chrome.storage.local（跨「会话」共享同一份 store），并重新加载模块。
@@ -148,10 +157,16 @@ async function withFakeStorage(fn) {
   }
 }
 
-test('chrome.storage.local 可用时，持久层写入扩展存储而不是页面 IndexedDB', async () => {
+test('chrome.storage.local 可用时，持久层写入扩展存储而不是页面 IndexedDB', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   await withFakeStorage(async ({ TranslationCache: cache, freshCache, store, writes }) => {
     cache.set('跨站文本', 'zh-CN', REMOTE, '译文');
-    await wait(700); // 等防抖写回
+    await flushMicrotasks();
+    assert.strictEqual(writes.length, 0, '防抖窗口内不得立即写入');
+    t.mock.timers.tick(WRITE_DEBOUNCE_MS - 1);
+    assert.strictEqual(writes.length, 0, '防抖窗口未到不得写入');
+    t.mock.timers.tick(1);
+    await flushMicrotasks();
     assert.ok(writes.length > 0, '应写回扩展存储');
     const key = Object.keys(store)[0];
     assert.equal(key, 'translation_cache_v1');
@@ -175,13 +190,14 @@ test('旧版本写入的条目升级后不再命中，且没有迁移逻辑被�
   });
 });
 
-test('外部删除存储键后，内存镜像与 LRU 一起失效', async () => {
+test('外部删除存储键后，内存镜像与 LRU 一起失效', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   await withFakeStorage(async ({ TranslationCache: cache, store }) => {
     // withFakeStorage 的 onChanged 是空实现，这里单独注入能拿到监听器的版本
     let listener = null;
     global.chrome.storage.onChanged = { addListener: function (fn) { listener = fn; } };
     cache.set('待清除', 'zh-CN', REMOTE, '值');
-    await wait(700);
+    await advanceDebounce(t);
     assert.equal(cache.get('待清除', 'zh-CN', REMOTE), '值');
     // 设置页删除键 → onChanged 广播
     delete store.translation_cache_v1;
@@ -229,7 +245,8 @@ async function withStorageStub(getImpl, fn) {
   }
 }
 
-test('读盘失败：不回写空镜像，持久层既有条目不被冲掉', async () => {
+test('读盘失败：不回写空镜像，持久层既有条目不被冲掉', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   await withStorageStub(async function () {
     throw new Error('storage read failed');
   }, async ({ TranslationCache: cache, store, writes }) => {
@@ -240,14 +257,15 @@ test('读盘失败：不回写空镜像，持久层既有条目不被冲掉', as
     assert.strictEqual(await cache.getPersisted('旧文本', 'zh-CN', REMOTE), undefined,
       '读不到持久层时按未命中处理');
     cache.set('新文本', 'zh-CN', REMOTE, '新译文');
-    await wait(700); // 留足防抖窗口：任何整份回写都会在这里发生
+    await advanceDebounce(t); // 防抖窗口结束：任何整份回写都会在这里发生
     assert.strictEqual(writes.length, 0, '读盘失败后不得发起整份回写');
     assert.deepStrictEqual(store.translation_cache_v1, stored, '持久层已存的条目不得被空镜像冲掉');
     assert.strictEqual(cache.get('新文本', 'zh-CN', REMOTE), '新译文', '本页内存层照常工作');
   });
 });
 
-test('clear() 之后迟到的读盘快照不得复活条目', async () => {
+test('clear() 之后迟到的读盘快照不得复活条目', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const pending = [];
   await withStorageStub(() => new Promise(function (resolve) { pending.push(resolve); }),
     async ({ TranslationCache: cache, store }) => {
@@ -265,7 +283,7 @@ test('clear() 之后迟到的读盘快照不得复活条目', async () => {
         '清掉的条目不得被迟到快照复活');
       // 之后任意写入：只落新条目，清掉的旧条目不得被一起带上
       cache.set('新文本', 'zh-CN', REMOTE, '新译文');
-      await wait(700);
+      await advanceDebounce(t);
       assert.deepStrictEqual(Object.keys(store.translation_cache_v1),
         [cache.cacheKey('新文本', 'zh-CN', REMOTE)], '回写内容只含清缓存之后写入的条目');
     });
@@ -289,10 +307,11 @@ test('外部删键之后迟到的读盘快照不得覆盖新状态', async () =>
 
 // ==================== 预取语义：只进内存，命中后提升落盘 ====================
 
-test('预取产物只进内存：不写持久层，新上下文仍会重新请求', async () => {
+test('预取产物只进内存：不写持久层，新上下文仍会重新请求', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   await withFakeStorage(async ({ TranslationCache: cache, freshCache, store }) => {
     cache.set('预取文本', 'zh-CN', REMOTE, '预取译文', { memoryOnly: true });
-    await wait(700); // 留足防抖时间：若有任何写盘动作，这里能看见
+    await advanceDebounce(t); // 防抖窗口结束：若有任何写盘动作，这里能看见
     assert.deepStrictEqual(store.translation_cache_v1 || {}, {}, '预取条目不应落盘');
     assert.strictEqual(cache.get('预取文本', 'zh-CN', REMOTE), '预取译文', '同一上下文里内存命中');
 
@@ -303,15 +322,16 @@ test('预取产物只进内存：不写持久层，新上下文仍会重新请�
   });
 });
 
-test('预取条目被真实命中时提升为正式条目落盘，新上下文直接命中', async () => {
+test('预取条目被真实命中时提升为正式条目落盘，新上下文直接命中', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   await withFakeStorage(async ({ TranslationCache: cache, freshCache, store }) => {
     cache.set('预取文本', 'zh-CN', REMOTE, '预取译文', { memoryOnly: true });
-    await wait(700);
+    await advanceDebounce(t);
     assert.deepStrictEqual(store.translation_cache_v1 || {}, {}, '预取阶段不应落盘');
 
     // 用户点击 → get 命中（唯一命中口）→ 提升为正式条目
     assert.strictEqual(cache.get('预取文本', 'zh-CN', REMOTE), '预取译文');
-    await wait(700);
+    await advanceDebounce(t);
     const persisted = (store.translation_cache_v1 || {})[cache.cacheKey('预取文本', 'zh-CN', REMOTE)];
     assert.strictEqual(persisted, '预取译文', '命中后应提升为正式条目落盘');
 
@@ -321,12 +341,13 @@ test('预取条目被真实命中时提升为正式条目落盘，新上下文�
   });
 });
 
-test('持久层容量上限：超过上限时淘汰最旧条目', async () => {
+test('持久层容量上限：超过上限时淘汰最旧条目', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   await withFakeStorage(async ({ TranslationCache: cache, store }) => {
     for (let i = 0; i < 810; i++) {
       cache.set('text-' + i, 'zh-CN', REMOTE, 'v' + i);
     }
-    await wait(800);
+    await advanceDebounce(t, WRITE_DEBOUNCE_MS + 100);
     const stored = store.translation_cache_v1 || {};
     const count = Object.keys(stored).length;
     assert.ok(count <= 800, '持久层条目数应不超过上限，实际 ' + count);
