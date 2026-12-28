@@ -316,7 +316,10 @@
       }
     }
 
-    app.eventBus.on('documentloaded', async function () {
+    let processedDoc = null;
+    async function processDocumentLoaded() {
+      if (!app.pdfDocument || app.pdfDocument === processedDoc) return;
+      processedDoc = app.pdfDocument;
       if (wmDebug().indexOf('nohandler') !== -1) return;
       wmState.enabled = wmEnabled();
       if (!wmEnabled()) return;
@@ -331,7 +334,12 @@
         wmApplyOverlay(n);
       });
       wmReport();
-    });
+    }
+
+    app.eventBus.on('documentloaded', processDocumentLoaded);
+    // 本地小 PDF 可能在我们轮询装上流水线之前就跑完了 documentloaded 事件：
+    // 此时 pdfDocument 已存在，立即补跑一次（按文档对象去重，事件晚到也不会重复处理）。
+    if (app.pdfDocument) Promise.resolve().then(processDocumentLoaded);
 
     app.eventBus.on('pagerendered', function (evt) {
       if (!wmEnabled()) return;
@@ -412,7 +420,22 @@
     factor = Math.min(6, Math.max(1, factor));
 
     const page = await app.pdfDocument.getPage(pageNumber);
-    const viewport = page.getViewport({ scale: baseScale * factor });
+    const pageEl = document.querySelector('.page[data-page-number="' + pageNumber + '"]');
+    // PDF.js 页面按 CSS 单位显示（96/72）：currentScale 是 PDF 用户单位倍率，
+    // 选区 rect 却是页面 CSS 像素。先把 PDF 单位换算成 CSS 单位再乘 factor，
+    // 否则 viewport 与画布尺寸差 4/3 倍，内容缩在左上角、水印区域映射整体错位。
+    const baseViewport = page.getViewport({ scale: baseScale });
+    const pageContentWidth = pageEl
+      ? (pageEl.clientWidth || Math.max(0, pageEl.getBoundingClientRect().width - (pageEl.clientLeft || 0) * 2))
+      : 0;
+    const cssUnitsPerPdf = pageContentWidth > 0 && baseViewport.width > 0
+      ? pageContentWidth / baseViewport.width
+      : (96 / 72);
+    const viewport = page.getViewport({ scale: baseScale * cssUnitsPerPdf * factor });
+    // 绝对子元素相对 .page 的 padding box（边框内）定位，选区坐标是相对边框盒的 CSS 像素；
+    // 平移量要减去边框宽度，否则高分辨率截图会带上边框偏移、水印区域映射错位。
+    const borderLeft = pageEl ? (pageEl.clientLeft || 0) : 0;
+    const borderTop = pageEl ? (pageEl.clientTop || 0) : 0;
     const width = Math.max(1, Math.round((rect.width || 0) * factor));
     const height = Math.max(1, Math.round((rect.height || 0) * factor));
     if (width < 2 || height < 2) throw new Error('empty rect');
@@ -428,7 +451,9 @@
     await page.render({
       canvasContext: ctx,
       viewport: viewport,
-      transform: [1, 0, 0, 1, -(rect.left || 0) * factor, -(rect.top || 0) * factor],
+      transform: [1, 0, 0, 1,
+        -((rect.left || 0) - borderLeft) * factor,
+        -((rect.top || 0) - borderTop) * factor],
       background: 'rgb(255,255,255)'
     }).promise;
 
@@ -437,7 +462,6 @@
     // 复用文本层水印区域（页面 CSS 坐标），按「选区相对页面偏移 × 重渲染倍率」换算到本 canvas。
     if (wmEnabled() && wmState.docHasWatermark) {
       try {
-        const pageEl = document.querySelector('.page[data-page-number="' + pageNumber + '"]');
         const cssRegions = pageEl ? wmWatermarkRegionsCss(pageEl) : [];
         const regions = WM.mapRegionsToCanvas(cssRegions, {
           selectionLeft: rect.left || 0,

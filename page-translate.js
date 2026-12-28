@@ -1064,7 +1064,7 @@ var fabMenuHideTimer = null;
       currentPdfPara = para ? { pageEl: pdfPage, para: para } : null;
       currentPick = null;
       if (currentPdfPara) {
-        var pr = pdfPage.getBoundingClientRect();
+        var pr = pdfPageBox(pdfPage);
         positionOverlay({
           left: pr.left + para.left,
           top: pr.top + para.top,
@@ -1139,12 +1139,41 @@ var fabMenuHideTimer = null;
     return ((bestStart + bestLen / 2) / BINS) * pageWidth;
   }
 
+  /**
+   * 页面内坐标基准：PDF.js 的 .page 在普通模式下有 9px 透明边框（--page-border），
+   * 绝对定位浮层相对 padding box 定位，而 getBoundingClientRect() 含边框。
+   * 统一扣除边框，否则段落百分比坐标会叠加上边框偏移（实测 9px，覆盖模式盖不住原文）。
+   */
+  function pdfPageBox(pageEl) {
+    var rect = pageEl.getBoundingClientRect();
+    var borderLeft = 0, borderTop = 0, borderRight = 0, borderBottom = 0;
+    try {
+      if (typeof getComputedStyle === 'function') {
+        var cs = getComputedStyle(pageEl);
+        borderLeft = parseFloat(cs.borderLeftWidth) || 0;
+        borderTop = parseFloat(cs.borderTopWidth) || 0;
+        borderRight = parseFloat(cs.borderRightWidth) || 0;
+        borderBottom = parseFloat(cs.borderBottomWidth) || 0;
+      }
+    } catch (e) {}
+    if (!borderLeft && typeof pageEl.clientLeft === 'number') borderLeft = pageEl.clientLeft || 0;
+    if (!borderTop && typeof pageEl.clientTop === 'number') borderTop = pageEl.clientTop || 0;
+    if (!borderRight) borderRight = borderLeft;
+    if (!borderBottom) borderBottom = borderTop;
+    return {
+      left: rect.left + borderLeft,
+      top: rect.top + borderTop,
+      width: Math.max(0, rect.width - borderLeft - borderRight),
+      height: Math.max(0, rect.height - borderTop - borderBottom)
+    };
+  }
+
   function collectPdfParagraphs(pageEl) {
     if (!pageEl) return [];
     var layer = pageEl.querySelector('.textLayer');
     if (!layer) return [];
     // 悬停时会反复调用：按实际渲染尺寸缓存，缩放/重渲染后自动失效
-    var pageRect = pageEl.getBoundingClientRect();
+    var pageRect = pdfPageBox(pageEl);
     if (!pageRect.width || !pageRect.height) return [];
     var cacheKey = Math.round(pageRect.width) + 'x' + Math.round(pageRect.height);
     if (pageEl.__aiPdfParaCache && pageEl.__aiPdfParaCache.key === cacheKey) {
@@ -1287,7 +1316,7 @@ var fabMenuHideTimer = null;
   function pdfParagraphAt(pageEl, clientX, clientY) {
     var paras = collectPdfParagraphs(pageEl);
     if (!paras.length) return null;
-    var pageRect = pageEl.getBoundingClientRect();
+    var pageRect = pdfPageBox(pageEl);
     var x = clientX - pageRect.left;
     var y = clientY - pageRect.top;
     for (var i = 0; i < paras.length; i++) {
@@ -1495,16 +1524,38 @@ var fabMenuHideTimer = null;
    */
   function relayoutPdfPage(pageEl) {
     if (!pageEl) return;
-    var rect = pageEl.getBoundingClientRect();
+    var rect = pdfPageBox(pageEl);
     if (!rect || !rect.width || !rect.height) return;
-    var boxes = [].slice.call(pageEl.querySelectorAll('.' + PDF_TRANSLATION_CLASS));
-    if (!boxes.length) return;
     var blocks = collectPdfParagraphs(pageEl);
-    var entries = boxes.filter(function (box) {
-      return !!box.__aiPdfRel;
-    }).map(function (box) {
-      return { box: box, rel: box.__aiPdfRel, text: box.__aiPdfText || '' };
-    });
+    var entries = [];
+    var records = pageEl.__aiPdfOverlayRecords;
+    if (records && typeof records.forEach === 'function' && records.size) {
+      // PDF.js 的 pageView.reset() 在缩放/重渲染时会清掉 .page 下除官方图层外的子节点
+      // （包括已经插入的浮层）。浮层的相对度量和译文保存在 __aiPdfOverlayRecords 里，
+      // 这里发现 DOM 节点缺失时重建，保证缩放后浮层仍在而不是永久消失。
+      records.forEach(function (rec, key) {
+        var box = pageEl.querySelector('.' + PDF_TRANSLATION_CLASS + '[data-key="' + key + '"]');
+        if (!box) {
+          box = createPdfBoxElement(pageEl, rec);
+          if (pageEl.style && typeof window !== 'undefined' &&
+              window.getComputedStyle(pageEl).position === 'static') {
+            pageEl.style.setProperty('position', 'relative');
+          }
+          pageEl.appendChild(box);
+        }
+        rec.box = box;
+        entries.push({ box: box, rel: rec.rel, text: rec.text || '' });
+      });
+    } else {
+      var boxes = [].slice.call(pageEl.querySelectorAll('.' + PDF_TRANSLATION_CLASS));
+      if (!boxes.length) return;
+      entries = boxes.filter(function (box) {
+        return !!box.__aiPdfRel;
+      }).map(function (box) {
+        return { box: box, rel: box.__aiPdfRel, text: box.__aiPdfText || '' };
+      });
+    }
+    if (!entries.length) return;
     entries.sort(function (a, b) {
       return (a.rel.topPct - b.rel.topPct) || (a.rel.leftPct - b.rel.leftPct);
     });
@@ -1602,58 +1653,32 @@ var fabMenuHideTimer = null;
 
   // ==================== PDF 浮层插入与键冲突处理 ====================
 
-  /** 已存在浮层查找：单段同时要识别被合并组覆盖的情况 */
-  function findExistingPdfBox(pageEl, para) {
-    var isGroup = !!para.group;
-    var key = pdfTranslationKey(para, isGroup ? 'group' : 'single');
-    var existing = pageEl.querySelector('.' + PDF_TRANSLATION_CLASS + '[data-key="' + key + '"]');
-    if (existing) return existing;
-    if (!isGroup) {
-      var boxes = pageEl.querySelectorAll('.' + PDF_TRANSLATION_CLASS);
-      for (var i = 0; i < boxes.length; i++) {
-        var keys = boxes[i].__aiPdfMemberKeys;
-        if (keys && keys.indexOf(key) !== -1) return boxes[i];
-      }
-    }
-    return null;
+  /** 每页浮层的持久记录（页面重渲染清空 DOM 后据此重建） */
+  function pdfOverlayRecords(pageEl) {
+    if (!pageEl.__aiPdfOverlayRecords) pageEl.__aiPdfOverlayRecords = new Map();
+    return pageEl.__aiPdfOverlayRecords;
   }
 
-  /** 整组翻译时移除组内成员的单段浮层，避免留下重复/重叠浮层 */
-  function removeExistingSingleBoxesForGroup(pageEl, para) {
-    if (!para.group) return;
-    var keys = para.memberKeys || [pdfTranslationKey(para, 'single')];
-    for (var i = 0; i < keys.length; i++) {
-      var el = pageEl.querySelector('.' + PDF_TRANSLATION_CLASS + '[data-key="' + keys[i] + '"]');
-      if (el) el.remove();
+  /** 移除浮层 DOM 并同步删记录（取消按钮/碰撞放弃/整组替换都必须走这里） */
+  function removePdfTranslationBox(pageEl, box) {
+    var key = box && box.getAttribute ? box.getAttribute('data-key') : '';
+    if (pageEl && key && pageEl.__aiPdfOverlayRecords) {
+      pageEl.__aiPdfOverlayRecords.delete(key);
     }
+    if (box && typeof box.remove === 'function') box.remove();
   }
 
-  function insertPdfTranslationBox(pageEl, para, translation, blocks) {
-    var isGroup = !!para.group;
-    var key = pdfTranslationKey(para, isGroup ? 'group' : 'single');
-    var existing = findExistingPdfBox(pageEl, para);
-    if (existing) return existing;
-    if (isGroup) removeExistingSingleBoxesForGroup(pageEl, para);
-
-    var pageRect = pageEl.getBoundingClientRect();
-    if (!pageRect.width || !pageRect.height) return null;
-    var rel = pdfParagraphRelative(para, pageRect.width, pageRect.height);
-    var bands = usedBands(pageEl, pageRect);
-    var paras = (blocks && blocks.length) ? blocks : collectPdfParagraphs(pageEl);
-    var layout = computePdfBoxLayout(pageRect.width, pageRect.height, rel, translation, bands, paras);
-    if (!layout) return null;
-
+  function createPdfBoxElement(pageEl, rec) {
     var box = document.createElement('div');
     box.className = PDF_TRANSLATION_CLASS;
     themeAttr(box);
     box.setAttribute('data-ai-is-translation', 'true');
-    box.setAttribute('data-key', key);
-    box.__aiPara = para;
-    box.__aiPdfRel = rel;
-    box.__aiPdfText = translation;
-    if (para.memberKeys) box.__aiPdfMemberKeys = para.memberKeys.slice();
-    box.textContent = translation;
-    applyPdfBoxLayout(box, layout);
+    box.setAttribute('data-key', rec.key);
+    box.__aiPara = rec.para;
+    box.__aiPdfRel = rec.rel;
+    box.__aiPdfText = rec.text;
+    if (rec.memberKeys) box.__aiPdfMemberKeys = rec.memberKeys.slice();
+    box.textContent = rec.text;
 
     // 点击浮层本体：临时隐藏（看到原文），再点恢复
     box.addEventListener('click', function (e) {
@@ -1667,9 +1692,77 @@ var fabMenuHideTimer = null;
     cancel.setAttribute('title', '取消此段译文');
     cancel.addEventListener('click', function (e) {
       e.stopPropagation();
-      box.remove();
+      removePdfTranslationBox(pageEl, box);
     });
     box.appendChild(cancel);
+    return box;
+  }
+
+  /** 已存在浮层查找：单段同时要识别被合并组覆盖的情况 */
+  function findExistingPdfBox(pageEl, para) {
+    var isGroup = !!para.group;
+    var key = pdfTranslationKey(para, isGroup ? 'group' : 'single');
+    var existing = pageEl.querySelector('.' + PDF_TRANSLATION_CLASS + '[data-key="' + key + '"]');
+    if (existing) return existing;
+    if (!isGroup) {
+      var boxes = pageEl.querySelectorAll('.' + PDF_TRANSLATION_CLASS);
+      for (var i = 0; i < boxes.length; i++) {
+        var keys = boxes[i].__aiPdfMemberKeys;
+        if (keys && keys.indexOf(key) !== -1) return boxes[i];
+      }
+    }
+    var records = pageEl.__aiPdfOverlayRecords;
+    if (records && typeof records.get === 'function') {
+      var rec = records.get(key);
+      if (rec) return rec.box || rec;
+      if (!isGroup) {
+        var hit = null;
+        records.forEach(function (r) {
+          if (!hit && r.memberKeys && r.memberKeys.indexOf(key) !== -1) hit = r;
+        });
+        if (hit) return hit.box || hit;
+      }
+    }
+    return null;
+  }
+
+  /** 整组翻译时移除组内成员的单段浮层，避免留下重复/重叠浮层 */
+  function removeExistingSingleBoxesForGroup(pageEl, para) {
+    if (!para.group) return;
+    var keys = para.memberKeys || [pdfTranslationKey(para, 'single')];
+    var records = pageEl.__aiPdfOverlayRecords;
+    for (var i = 0; i < keys.length; i++) {
+      var el = pageEl.querySelector('.' + PDF_TRANSLATION_CLASS + '[data-key="' + keys[i] + '"]');
+      if (el) removePdfTranslationBox(pageEl, el);
+      else if (records && typeof records.delete === 'function') records.delete(keys[i]);
+    }
+  }
+
+  function insertPdfTranslationBox(pageEl, para, translation, blocks) {
+    var isGroup = !!para.group;
+    var key = pdfTranslationKey(para, isGroup ? 'group' : 'single');
+    var existing = findExistingPdfBox(pageEl, para);
+    if (existing) return existing;
+    if (isGroup) removeExistingSingleBoxesForGroup(pageEl, para);
+
+    var pageRect = pdfPageBox(pageEl);
+    if (!pageRect.width || !pageRect.height) return null;
+    var rel = pdfParagraphRelative(para, pageRect.width, pageRect.height);
+    var bands = usedBands(pageEl, pageRect);
+    var paras = (blocks && blocks.length) ? blocks : collectPdfParagraphs(pageEl);
+    var layout = computePdfBoxLayout(pageRect.width, pageRect.height, rel, translation, bands, paras);
+    if (!layout) return null;
+
+    var records = pdfOverlayRecords(pageEl);
+    var rec = {
+      key: key, rel: rel, text: translation, para: para,
+      memberKeys: para.memberKeys ? para.memberKeys.slice() : null, box: null
+    };
+    records.set(key, rec);
+    var box = createPdfBoxElement(pageEl, rec);
+    box.__aiPdfRel = rel;
+    rec.box = box;
+    applyPdfBoxLayout(box, layout);
 
     if (window.getComputedStyle(pageEl).position === 'static') {
       pageEl.style.setProperty('position', 'relative');
@@ -1708,7 +1801,7 @@ var fabMenuHideTimer = null;
   function resolvePdfBoxCollision(pageEl, box) {
     var r = box.getBoundingClientRect();
     if (!r.height) return box;
-    var pageRect = pageEl.getBoundingClientRect();
+    var pageRect = pdfPageBox(pageEl);
     var others = [].slice.call(pageEl.querySelectorAll('.' + PDF_TRANSLATION_CLASS)).filter(function (b) {
       return b !== box;
     });
@@ -1724,7 +1817,7 @@ var fabMenuHideTimer = null;
 
     var h = Math.round(bottomLimit - r.top);
     if (h < 14) {
-      box.remove();
+      removePdfTranslationBox(pageEl, box);
       return null;
     }
     box.style.setProperty('top', Math.round(r.top - pageRect.top) + 'px', 'important');
@@ -1775,7 +1868,7 @@ var fabMenuHideTimer = null;
   function groupPdfParagraphs(pageEl) {
     var paras = collectPdfParagraphs(pageEl);
     if (!paras.length) return [];
-    var pageRect = pageEl.getBoundingClientRect();
+    var pageRect = pdfPageBox(pageEl);
     var W = pageRect.width, H = pageRect.height;
     var isBullet = function (t) { return /^[•●▪◦‣·]/.test(t); };
     var out = [];
@@ -1874,6 +1967,10 @@ var fabMenuHideTimer = null;
   }
 
   function revertPdfTranslations() {
+    var pages = document.querySelectorAll('#viewerContainer .page, .pdfViewer .page');
+    for (var p = 0; p < pages.length; p++) {
+      if (pages[p].__aiPdfOverlayRecords) pages[p].__aiPdfOverlayRecords.clear();
+    }
     var boxes = document.querySelectorAll('.' + PDF_TRANSLATION_CLASS);
     for (var i = 0; i < boxes.length; i++) boxes[i].remove();
   }
