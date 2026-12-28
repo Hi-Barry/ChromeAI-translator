@@ -460,6 +460,11 @@
   opacity: 0.12 !important;
 }
 
+/* 重排后确实挤不出空间时先折叠（不用内联 display，保持样式表唯一控制布局） */
+.ai-pdf-translation[data-pdf-collapsed="true"] {
+  display: none !important;
+}
+
 /* ==================== 玻璃悬浮主题（data-theme="glass"） ==================== */
 /* 方案 A 换肤：靛紫青渐变 + 磨砂玻璃。布局契约（FAB 定位/托盘结构/译文块行为）不变。 */
 
