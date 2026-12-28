@@ -10,6 +10,7 @@
 importScripts(
   chrome.runtime.getURL('config.js'),
   chrome.runtime.getURL('injectable-tabs.js'),
+  chrome.runtime.getURL('builtin-ai-errors.js'),
   chrome.runtime.getURL('remote-assembly.js'),
   chrome.runtime.getURL('sse-parser.js'),
   chrome.runtime.getURL('http-request.js'),
@@ -288,7 +289,7 @@ async function testConnection(config) {
     throw new Error('API Base URL 格式无效');
   }
   
-  const url = `${apiBaseUrl}/models`;
+  const url = RemoteAssembly.buildConnectionUrl(apiBaseUrl);
   
   try {
     await request(url, { 'Authorization': `Bearer ${apiKey}` }, undefined, {
@@ -445,26 +446,27 @@ async function handleTranslation(text, tabId, handlers) {
         : '\u6CA1\u6709\u53EF\u7528\u7684\u666E\u901A\u7F51\u9875\u6765\u6267\u884C\u79BB\u7EBFAI\u7FFB\u8BD1\uFF0C\u8BF7\u6253\u5F00\u4E00\u4E2A\u7F51\u9875\u540E\u91CD\u8BD5\uFF0C\u6216\u5207\u6362\u5230\u8FDC\u7A0B\u7FFB\u8BD1\u6A21\u5F0F');
     }
 
-    // 逐一尝试候选标签页，直到成功或全部失败
-    var lastError = null;
-    for (var i = 0; i < candidates.length; i++) {
-      var candidate = (i === 0) ? tabId : candidates[i];
-      try {
-        const translation = await translateWithBuiltInAI(text, config.targetLanguage, candidate);
-        return { translation, mode: effectiveMode };
-      } catch (err) {
-        lastError = err;
-        // 预期的注入失败：扩展页面 / 错误页，继续尝试下一个
-        if (err.message && (
-          err.message.indexOf('Cannot access contents') !== -1 ||
-          err.message.indexOf('Frame with ID 0') !== -1
-        )) {
-          debugLog('[AI Translator] 标签页', candidate, '不可注入:', err.message.substring(0, 60));
-          continue;
+    // 逐一尝试候选标签页，直到成功、全局致命错误或全部候选失败。
+    // 候选级失败（标签页关闭/无帧/拒绝注入/空结果等）继续下一个候选；
+    // 内置 AI 不可用、语言对不支持等致命错误立即中止且不降级。
+    const outcome = await BuiltInAIErrors.runCandidates(
+      candidates,
+      function (candidate) {
+        return translateWithBuiltInAI(text, config.targetLanguage, candidate);
+      },
+      {
+        onCandidateError: function (err, candidate) {
+          var msg = err && err.message ? err.message : String(err || '');
+          debugLog('[AI Translator] 标签页', candidate, '不可注入:', msg.substring(0, 60));
         }
-        // 非预期错误（API 不可用等），不再重试
-        throw err;
       }
+    );
+
+    if (outcome.status === 'ok') {
+      return { translation: outcome.value, mode: effectiveMode };
+    }
+    if (outcome.status === 'fatal') {
+      throw outcome.error;
     }
 
     // 全部候选都失败，有 Key 则降级
@@ -473,7 +475,7 @@ async function handleTranslation(text, tabId, handlers) {
       const translation = await translateWithAPI(text, config, handlers);
       return { translation, mode: TRANSLATION_MODE.REMOTE };
     }
-    throw lastError || new Error('\u6CA1\u6709\u53EF\u7528\u7684\u666E\u901A\u7F51\u9875\u6765\u6267\u884C\u79BB\u7EBFAI\u7FFB\u8BD1');
+    throw outcome.error || new Error('\u6CA1\u6709\u53EF\u7528\u7684\u666E\u901A\u7F51\u9875\u6765\u6267\u884C\u79BB\u7EBFAI\u7FFB\u8BD1');
   }
   const translation = await translateWithAPI(text, config, handlers);
   return { translation, mode: effectiveMode };
