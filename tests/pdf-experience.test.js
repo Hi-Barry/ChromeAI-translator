@@ -86,9 +86,28 @@ test('PDF：高分辨率截图走主世界桥（不再受当前画布分辨率�
 
   const viewer = read('pdf-viewer-init.js');
   assert.match(viewer, /function renderHiResRegion/, '主世界必须有重渲染实现');
-  assert.match(viewer, /getViewport\(\{ scale: baseScale \* factor \}\)/, '必须按倍率构造视口');
+  assert.match(viewer, /baseViewport\s*=\s*page\.getViewport\(\{ scale: baseScale \}\)/,
+    '必须先以 currentScale 构造基准视口');
+  assert.match(viewer, /cssUnitsPerPdf/, '必须把 PDF 用户单位换算成页面 CSS 单位（96/72）');
+  assert.match(viewer, /getViewport\(\{ scale: baseScale \* cssUnitsPerPdf \* factor \}\)/,
+    '渲染视口必须同时乘 CSS 单位与 screenshot 倍率（否则内容缩在左上角、水印映射错位）');
+  assert.match(viewer, /borderLeft/, '选区平移必须扣除 .page 边框');
+  assert.match(viewer, /borderTop/, '选区平移必须扣除 .page 边框');
   assert.match(viewer, /transform: \[1, 0, 0, 1,/, '必须用 transform 只渲染选区（内存与矩形成正比）');
   assert.match(viewer, /HIRES_MAX_DIM/, '必须有长边上限，避免巨型图');
+});
+
+test('去水印：流水线晚于 documentloaded 安装时也补处理当前文档', () => {
+  const src = read('pdf-viewer-init.js');
+  const start = src.indexOf('function installWatermarkPipeline');
+  const end = src.indexOf('function wmReport', start);
+  const body = src.slice(start, end);
+  assert.match(body, /async function processDocumentLoaded\(\)/,
+    '文档处理必须收敛为可立即补跑的函数');
+  assert.match(body, /app\.eventBus\.on\('documentloaded',\s*processDocumentLoaded\)/,
+    '正常路径仍监听 documentloaded');
+  assert.match(body, /if \(app\.pdfDocument\)\s*Promise\.resolve\(\)\.then\(processDocumentLoaded\)/,
+    '安装时文档已加载必须立即补跑（否则本地小 PDF 永远不识别水印）');
 });
 
 test('去水印：结构识别 + 遮罩层，不改写页面 canvas', () => {

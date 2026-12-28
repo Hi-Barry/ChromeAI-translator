@@ -34,16 +34,20 @@ function extractFunction(name) {
 }
 
 const HELPER_NAMES = [
+  'pdfPageBox', 'themeAttr', 'pdfOverlayRecords', 'removePdfTranslationBox', 'createPdfBoxElement',
   'pdfTranslationKey', 'pdfParagraphRelative', 'pdfRelativeToParagraph',
   'computePdfBoxLayout', 'pdfLayoutBand', 'applyPdfBoxLayout', 'relayoutPdfPage',
   'findExistingPdfBox', 'removeExistingSingleBoxesForGroup', 'groupPdfParagraphs'
 ];
 
-function buildPdfGeometry(collectPdfParagraphs) {
+function buildPdfGeometry(collectPdfParagraphs, extraGlobals) {
   const collect = collectPdfParagraphs || function () { return []; };
   const body = HELPER_NAMES.map(extractFunction).join('\n');
-  return new Function('PDF_TRANSLATION_CLASS', 'collectPdfParagraphs',
-    body + '\nreturn { ' + HELPER_NAMES.join(', ') + ' };')('ai-pdf-translation', collect);
+  const extras = extraGlobals || {};
+  const extraNames = Object.keys(extras);
+  return new Function('PDF_TRANSLATION_CLASS', 'collectPdfParagraphs', ...extraNames,
+    body + '\nreturn { ' + HELPER_NAMES.join(', ') + ' };')(
+    'ai-pdf-translation', collect, ...extraNames.map((name) => extras[name]));
 }
 
 function rel(overrides) {
@@ -364,6 +368,95 @@ test('PDF 合并组：记录全部成员的单段键，首条单段已存在时�
   assert.ok(helper.findExistingPdfBox(page, grouped[0]) !== null, '整组写入后应能查到组浮层');
   assert.ok(helper.findExistingPdfBox(page, bulletParas[0]) !== null,
     '单段查询应能识别已被合并组覆盖，避免再叠一层');
+});
+
+test('PDF 几何基准：扣除 .page 的透明边框（9px），避免浮层坐标叠加边框偏移', () => {
+  const helper = buildPdfGeometry();
+  const pageEl = {
+    getBoundingClientRect() { return { left: 100, top: 50, width: 668, height: 818 }; },
+    clientLeft: 9,
+    clientTop: 9
+  };
+  const box = helper.pdfPageBox(pageEl);
+  assert.strictEqual(box.left, 109, '内容盒左边界应加边框宽度');
+  assert.strictEqual(box.top, 59, '内容盒上边界应加边框宽度');
+  assert.strictEqual(box.width, 650, '内容盒宽度必须扣除左右边框');
+  assert.strictEqual(box.height, 800, '内容盒高度必须扣除上下边框');
+});
+
+test('PDF 浮层：缩放/重渲染清空 .page 子节点后，按页记录重建浮层并保持锚定', () => {
+  function fakeElement() {
+    const attrs = {};
+    const styles = {};
+    const classes = new Set();
+    const el = {
+      className: '',
+      textContent: '',
+      attrs,
+      styles,
+      children: [],
+      parentNode: null,
+      style: {
+        setProperty(name, value) { styles[name] = value; },
+        removeProperty(name) { delete styles[name]; }
+      },
+      setAttribute(name, value) { attrs[name] = String(value); },
+      getAttribute(name) { return name in attrs ? attrs[name] : null; },
+      removeAttribute(name) { delete attrs[name]; },
+      addEventListener() {},
+      appendChild(child) {
+        child.parentNode = el;
+        el.children.push(child);
+        return child;
+      },
+      remove() {
+        if (!el.parentNode) return;
+        const i = el.parentNode.children.indexOf(el);
+        if (i >= 0) el.parentNode.children.splice(i, 1);
+        el.parentNode = null;
+      },
+      classList: {
+        toggle(name) { if (classes.has(name)) classes.delete(name); else classes.add(name); },
+        contains(name) { return classes.has(name); }
+      }
+    };
+    return el;
+  }
+  const fakeDocument = { createElement() { return fakeElement(); } };
+  const helper = buildPdfGeometry(function () { return []; }, {
+    document: fakeDocument,
+    uiTheme: 'candy'
+  });
+  const pageEl = {
+    set: new Map(),
+    children: [],
+    getBoundingClientRect() { return { left: 0, top: 0, width: 600, height: 800 }; },
+    querySelector() { return null; },
+    querySelectorAll() { return this.children; },
+    appendChild(el) { this.children.push(el); return el; }
+  };
+  const relInfo = rel({ topPct: 10, bottomPct: 14, leftPct: 8, widthPct: 80 });
+  const record = {
+    key: 'single:10.00:8.00',
+    rel: relInfo,
+    text: '重建的译文',
+    para: {},
+    memberKeys: ['single:10.00:8.00'],
+    box: null
+  };
+  pageEl.__aiPdfOverlayRecords = new Map([[record.key, record]]);
+  // 模拟 PDF.js pageView.reset() 把 .page 下我们的浮层节点全部移除（DOM 为空，只剩内存记录）
+  assert.strictEqual(pageEl.querySelectorAll('.ai-pdf-translation').length, 0);
+
+  helper.relayoutPdfPage(pageEl);
+
+  assert.strictEqual(pageEl.children.length, 1, 'DOM 清空后重排必须重建缺失浮层');
+  const box = pageEl.children[0];
+  assert.strictEqual(box.getAttribute('data-key'), record.key);
+  assert.strictEqual(box.getAttribute('data-mode'), 'below');
+  assert.strictEqual(box.styles.top, '115px', '重建后按当前页面尺寸重新锚定段落底边 +3px');
+  assert.strictEqual(box.textContent, '重建的译文');
+  assert.strictEqual(record.box, box, '记录应指向重建后的节点');
 });
 
 test('PDF 插入：按组/单段使用区分键并清理冲突单段浮层', () => {
