@@ -64,9 +64,6 @@
           // 2. 检测源语言（用 LanguageDetector，失败回退 'en'）
           var detectResult = await BuiltInAICore.detectSourceLanguage(text, getDetectorAPI());
           var sourceLang = detectResult.sourceLang;
-          console.log('[Built-in AI] Source language: ' + sourceLang +
-            (detectResult.detected ? ' (detected)' : ' (fallback)') +
-            (detectResult.error ? ' [detection error: ' + detectResult.error + ']' : ''));
 
           // 3. 构建 create() 参数
           var createOptions = {
@@ -78,7 +75,6 @@
           var translator;
           var createErr = null;
           try {
-            console.log('[Built-in AI] Calling Translator.create({ sourceLanguage: "' + sourceLang + '", targetLanguage: "' + targetLang + '" })');
             translator = await BuiltInAICore.withTimeout(
               TranslatorAPI.create(createOptions),
               TIMEOUTS.TRANSLATOR_CREATE,
@@ -86,14 +82,12 @@
             );
           } catch (err) {
             createErr = err;
-            console.error('[Built-in AI] Translator.create() failed:', err.name, err.message);
           }
 
           // 5. 如果 create() 成功，直接翻译
           // 内置翻译 API 会吞掉输入中的所有换行，无法保留原文段落结构。
           // 改为逐行翻译：按 \n 切分，非空行逐行 translate()，空行原样保留，最后拼回。
           if (translator) {
-            console.log('[Built-in AI] Translator created, translating line by line...');
             var lines = text.split('\n');
             var translatedLines = [];
             for (var i = 0; i < lines.length; i++) {
@@ -136,7 +130,6 @@
               );
             } catch (e) {
               diagnosis = 'check_failed';
-              console.error('[Built-in AI] availability check failed:', e.message);
             }
           }
 
@@ -158,7 +151,6 @@
             error: BuiltInAICore.formatDiagnosticError(createErr, diagnosis, sourceLang, targetLang)
           };
         } catch (error) {
-          console.error('[Built-in AI] Translation error:', error);
           return { error: '翻译失败：' + (error.message || '未知错误') };
         }
       })();

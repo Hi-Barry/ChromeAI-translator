@@ -59,7 +59,7 @@ var BuiltInAICore = (function () {
       }
       return { sourceLang: 'en', detected: false };
     } catch (e) {
-      console.warn('[Built-in AI] Language detection failed, fallback to en:', e.message);
+      // MAIN world 注入脚本：不向宿主页面控制台输出（错误信息随返回值带回扩展侧）
       return { sourceLang: 'en', detected: false, error: e.message };
     }
   }
