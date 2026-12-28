@@ -113,7 +113,11 @@ function renderHistory() {
   var lastHeader = null;
   for (var i = h.length - 1; i >= 0; i--) {
     var item = h[i];
-    var d = new Date(item.time);
+    // 损坏条目（非对象）直接跳过，不拖垮整个历史列表
+    if (!item || typeof item !== 'object') continue;
+    var rawTime = item.time;
+    var d = (typeof rawTime === 'number' || typeof rawTime === 'string') ? new Date(rawTime) : new Date();
+    if (isNaN(d.getTime())) d = new Date();
     var header = formatDateHeader(d);
     if (header !== lastHeader) {
       html += '<div class="sp-history-date">' + header + '</div>';
@@ -134,16 +138,21 @@ function renderHistory() {
     items[j].addEventListener('click', function () {
       var idx = parseInt(this.dataset.idx, 10);
       var list = getHistory();
-      if (list[idx]) {
-        // 回填历史时作废在途请求：迟到的流式增量不得盖掉用户刚打开的历史译文
+      var entry = list[idx];
+      if (entry && typeof entry === 'object') {
+        // 回填历史时作废在途请求并通知后台真正中止 fetch：
+        // 迟到的流式增量不得盖掉用户刚打开的历史译文，也不该继续白烧配额
         panelGeneration.invalidate();
+        cancelStreamRequest();
+        endStreamView();
         setLoading(false);
-        if (_stream.active) endStreamView();
-        setResultText(list[idx].target);
-        _resultText = list[idx].target;
-        _resultMode = list[idx].mode || '';
+        var target = entry.target == null ? '' : String(entry.target);
+        var source = entry.source == null ? '' : String(entry.source);
+        setResultText(target);
+        _resultText = target;
+        _resultMode = typeof entry.mode === 'string' ? entry.mode : '';
         // 历史条目回填后，「重新翻译」对这条历史的原文生效
-        _lastSource = list[idx].source;
+        _lastSource = source;
         dom.btnRetranslate.disabled = false;
         dom.resultArea.hidden = false;
         updateMeta();
@@ -154,7 +163,8 @@ function renderHistory() {
 }
 
 function esc(str) {
-  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  if (str === null || typeof str === 'undefined') return '';
+  return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 // ==================== UI ====================
@@ -361,17 +371,22 @@ function runTranslation(text) {
     settled();
     if (!panelGeneration.isCurrent(token)) return;
     setLoading(false);
+    // 先取出 50ms 合并窗口内尚未落 DOM 的增量，再取消缓冲（cancel 会丢弃待触发渲染）
+    var buffered = writer.text();
     writer.cancel();
     var message = error && error.message ? error.message : '翻译失败';
-    // 半截保留：已经渲染过的增量，或后台随错误带回的 partial（可能比已渲染的更完整）
+    // 半截保留优先级：error.partial（可能比已渲染的更完整）> 缓冲区增量 > 已渲染增量
     var partial = error && typeof error.partial === 'string' ? error.partial.trim() : '';
-    var keepPartial = _stream.active || partial !== '';
+    var bufferedText = typeof buffered === 'string' ? buffered : '';
+    var localText = partial || bufferedText;
+    var hasLocalText = localText.trim() !== '';
+    var keepPartial = _stream.active || hasLocalText;
     if (keepPartial) {
       endStreamView();
       dom.resultArea.hidden = false;
-      if (partial) {
-        dom.resultText.textContent = partial;
-        _resultText = partial;
+      if (hasLocalText) {
+        setResultText(localText);
+        _resultText = localText;
       }
     }
     showError(message, keepPartial);
@@ -554,18 +569,32 @@ function loadPanelConfig() {
   } catch (e) {
     console.warn('[SidePanel]', e);
   }
-  if (!promise) return;
-  Promise.resolve(promise).then(function (config) {
+  if (!promise) {
+    // 无配置来源：保持隐藏，不凭默认空配置误报「已降级」
+    if (dom.engineIndicator) dom.engineIndicator.hidden = true;
+    return Promise.resolve();
+  }
+  return Promise.resolve(promise).then(function (config) {
+    if (!config || typeof config !== 'object') {
+      if (dom.engineIndicator) dom.engineIndicator.hidden = true;
+      return;
+    }
     _historyLimit = (config && config.historyLimit) || 300;
     _streamOutput = config && config.streamOutput !== false;
     // UI 主题：挂在 <html> 上，sidepanel.css 按 [data-theme="glass"] 换肤
     document.documentElement.dataset.theme = config && config.uiTheme === 'glass' ? 'glass' : 'candy';
     applyEngineConfig(config);
-  }).catch(function () {});
+  }).catch(function (e) {
+    // 配置读取失败：保持隐藏（确定状态），不得凭默认空配置误报「已降级」
+    if (dom.engineIndicator) dom.engineIndicator.hidden = true;
+    console.warn('[SidePanel] 配置加载失败:', e && e.message ? e.message : e);
+  });
 }
 
 // ==================== 初始化 ====================
 function init() {
+  // 配置异步加载完成前不得渲染引擎指示器：远程有 Key 的用户首屏会先闪「已降级」
+  if (dom.engineIndicator) dom.engineIndicator.hidden = true;
   // 读取配置：历史上限 + 引擎指示器
   loadPanelConfig();
 
@@ -595,7 +624,6 @@ function init() {
     }
   });
 
-  renderEngineIndicator();
   bindEngineIndicator();
 
   showView('main');
