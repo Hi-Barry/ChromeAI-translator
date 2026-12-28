@@ -81,6 +81,8 @@ if (window.translatorContentScriptLoaded) {
       loadingWatchdogTimer = null;
       if (!translationInFlight) return;
       translationInFlight = false;
+      // 看门狗终止的可能是图片翻译：同步复位进行中标志，否则弹窗永远点空白关不掉
+      isImageTranslating = false;
       showTranslationError(new Error('翻译超时，请重试'));
     }, LOADING_WATCHDOG_MS);
   }
@@ -1063,6 +1065,62 @@ if (window.translatorContentScriptLoaded) {
     return clean;
   }
 
+  // ==================== 复制到剪贴板 ====================
+  /**
+   * 复制译文到剪贴板：Clipboard API 优先，任何缺失 / 同步抛错 / 异步拒绝都落到
+   * document.execCommand('copy') 兜底（http 页面、无权限、API 被禁用等场景）。
+   * 整个流程不得向点击处理器抛同步异常或留下未捕获拒绝。
+   */
+  function copyPopupText(textEl, onCopied) {
+    const done = function () {
+      if (typeof onCopied === 'function') onCopied();
+    };
+    const fallbackExecCopy = function () {
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(textEl);
+        const sel = window.getSelection();
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        document.execCommand('copy');
+        if (sel) sel.removeAllRanges();
+        done();
+      } catch (e) {
+        // 兜底也不可用：静默失败，不中断点击处理器
+      }
+    };
+    const tryBlobCopy = function () {
+      try {
+        const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : null;
+        if (!clipboard || typeof clipboard.write !== 'function' || typeof ClipboardItem === 'undefined') {
+          fallbackExecCopy();
+          return;
+        }
+        const blob = new Blob([textEl.textContent], { type: 'text/plain' });
+        Promise.resolve(clipboard.write([new ClipboardItem({ 'text/plain': blob })]))
+          .then(done)
+          .catch(fallbackExecCopy);
+      } catch (e) {
+        fallbackExecCopy();
+      }
+    };
+    try {
+      const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : null;
+      if (!clipboard || typeof clipboard.writeText !== 'function') {
+        fallbackExecCopy();
+        return;
+      }
+      Promise.resolve(clipboard.writeText(textEl.textContent))
+        .then(done)
+        .catch(tryBlobCopy);
+    } catch (e) {
+      // writeText 同步抛错（http 页面/无权限/API 被禁用）
+      fallbackExecCopy();
+    }
+  }
+
   // ==================== 弹窗创建与管理 ====================
   function createTranslatorPopup(originalText, options) {
     const shouldFocus = !!(options && options.focus);
@@ -1279,26 +1337,9 @@ if (window.translatorContentScriptLoaded) {
         e.stopPropagation();
         const textEl = popup.querySelector('.translated-text');
         if (textEl) {
-          navigator.clipboard.writeText(textEl.textContent).then(() => {
+          copyPopupText(textEl, function () {
             flashCopied();
             setTimeout(resetCopy, 1200);
-          }).catch(() => {
-            const text = textEl.textContent;
-            const blob = new Blob([text], { type: 'text/plain' });
-            navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]).then(() => {
-              flashCopied();
-              setTimeout(resetCopy, 1200);
-            }).catch(() => {
-              const range = document.createRange();
-              range.selectNodeContents(textEl);
-              const sel = window.getSelection();
-              sel.removeAllRanges();
-              sel.addRange(range);
-              document.execCommand('copy');
-              sel.removeAllRanges();
-              flashCopied();
-              setTimeout(resetCopy, 1200);
-            });
           });
         }
       });
