@@ -32,6 +32,19 @@ var RemoteAssembly = (function () {
   function modelSupportsThinking(name) { return configModule.modelSupportsThinking(name); }
 
   /**
+   * 归一 base URL：去掉末尾一个或多个斜杠，保留中间路径与协议。
+   * 避免拼接端点时产生 `//chat/completions` 或 `//models`。
+   */
+  function normalizeBaseUrl(baseUrl) {
+    return String(baseUrl == null ? '' : baseUrl).replace(/\/+$/, '');
+  }
+
+  /** 测试连接端点（/models）拼装：与文本/图片请求共用同一套尾部斜杠归一 */
+  function buildConnectionUrl(apiBaseUrl) {
+    return normalizeBaseUrl(apiBaseUrl) + '/models';
+  }
+
+  /**
    * 文本翻译请求组装
    * 校验顺序与文案与既有实现一致（密钥 → 模型 → 目标语言提示词 → 思考参数）
    */
@@ -132,7 +145,7 @@ var RemoteAssembly = (function () {
     }
 
     return {
-      url: apiBaseUrl + '/chat/completions',
+      url: normalizeBaseUrl(apiBaseUrl) + '/chat/completions',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer ' + apiKey
@@ -198,7 +211,7 @@ var RemoteAssembly = (function () {
     };
 
     return {
-      url: imageApiBaseUrl + '/chat/completions',
+      url: normalizeBaseUrl(imageApiBaseUrl) + '/chat/completions',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer ' + imageApiKey
@@ -209,7 +222,9 @@ var RemoteAssembly = (function () {
 
   return {
     buildTextRequest: buildTextRequest,
-    buildImageRequest: buildImageRequest
+    buildImageRequest: buildImageRequest,
+    normalizeBaseUrl: normalizeBaseUrl,
+    buildConnectionUrl: buildConnectionUrl
   };
 })();
 
