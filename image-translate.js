@@ -38,6 +38,43 @@
   var selectionBox = null;     // 选区矩形（蓝色虚线 + 角点）
   var startX = 0, startY = 0;  // 鼠标按下起点
   var isDragging = false;
+  // 进入选区模式前的 body 内联 user-select 快照（含原本为空的情况）。
+  // 退出时必须逐字恢复宿主页面原有内联样式，不能无条件清空。
+  var bodyUserSelectSnapshot = null;
+
+  function readBodyUserSelectSnapshot() {
+    var body = document.body;
+    var style = body && body.style;
+    if (!style) return { value: '', priority: '' };
+    var value = '';
+    var priority = '';
+    if (typeof style.getPropertyValue === 'function') {
+      value = style.getPropertyValue('user-select') || '';
+      if (typeof style.getPropertyPriority === 'function') {
+        priority = style.getPropertyPriority('user-select') || '';
+      }
+    } else if (typeof style.userSelect === 'string') {
+      value = style.userSelect;
+    }
+    return { value: value, priority: priority };
+  }
+
+  function applyBodyUserSelect(value, priority) {
+    var body = document.body;
+    var style = body && body.style;
+    if (!style) return;
+    if (typeof style.setProperty === 'function') {
+      if (value) {
+        style.setProperty('user-select', value, priority || '');
+      } else if (typeof style.removeProperty === 'function') {
+        style.removeProperty('user-select');
+      } else {
+        style.setProperty('user-select', '');
+      }
+    } else {
+      style.userSelect = value || '';
+    }
+  }
 
   // ==================== UI 主题（'candy' | 'glass'） ====================
   // 与 page-translate.js 同一隔离世界：config.js 的 loadConfig 直接可用
@@ -71,6 +108,11 @@
     if (pickerActive) return;
     pickerActive = true;
 
+    // 只快照一次：异常退出后若还留着旧快照，中途重新进入不得覆盖宿主最初的内联值
+    if (bodyUserSelectSnapshot === null) {
+      bodyUserSelectSnapshot = readBodyUserSelectSnapshot();
+    }
+
     debugLog(LOG_PREFIX, 'Entering image picker mode...');
 
     // 创建全屏遮罩（页面变暗）
@@ -96,8 +138,8 @@
     }
     document.documentElement.appendChild(selectionBox);
 
-    // 禁用文本选择
-    document.body.style.userSelect = 'none';
+    // 禁用文本选择（动态样式统一走 setProperty）
+    applyBodyUserSelect('none', '');
 
     // 监听事件（capture 阶段，确保 PDF.js 不拦截）
     document.addEventListener('mousedown', onMouseDown, true);
@@ -114,20 +156,27 @@
     pickerActive = false;
     isDragging = false;
 
-    document.removeEventListener('mousedown', onMouseDown, true);
-    document.removeEventListener('mousemove', onMouseMove, true);
-    document.removeEventListener('mouseup', onMouseUp, true);
-    document.removeEventListener('keydown', onKeyDown, true);
+    var snapshot = bodyUserSelectSnapshot;
+    bodyUserSelectSnapshot = null;
+    try {
+      document.removeEventListener('mousedown', onMouseDown, true);
+      document.removeEventListener('mousemove', onMouseMove, true);
+      document.removeEventListener('mouseup', onMouseUp, true);
+      document.removeEventListener('keydown', onKeyDown, true);
 
-    if (overlay) {
-      overlay.remove();
-      overlay = null;
+      if (overlay) {
+        overlay.remove();
+        overlay = null;
+      }
+      if (selectionBox) {
+        selectionBox.remove();
+        selectionBox = null;
+      }
+    } finally {
+      if (snapshot !== null) {
+        applyBodyUserSelect(snapshot.value, snapshot.priority);
+      }
     }
-    if (selectionBox) {
-      selectionBox.remove();
-      selectionBox = null;
-    }
-    document.body.style.userSelect = '';
     debugLog(LOG_PREFIX, 'Image picker mode exited');
   }
 
