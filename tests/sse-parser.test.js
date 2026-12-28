@@ -18,6 +18,20 @@ function chunk(dataLines) {
   return enc(sse(dataLines));
 }
 
+/**
+ * 计算切点字节偏移：严格落在 text 中某个多字节字符的 UTF-8 编码内部。
+ * 回归变异防线：若切点落在 ASCII 上，删掉 TextDecoder 的 stream:true 仍会全绿。
+ */
+function byteOffsetInside(text, needle, offsetInNeedle) {
+  const charIndex = text.indexOf(needle);
+  assert.ok(charIndex >= 0, `测试夹具缺少目标字符 ${needle}`);
+  const charBytes = enc(needle);
+  assert.ok(charBytes.length > 1, `切点目标 ${needle} 必须是多字节字符`);
+  const inside = offsetInNeedle === undefined ? 1 : offsetInNeedle;
+  assert.ok(inside > 0 && inside < charBytes.length, '切点必须严格落在字符编码内部');
+  return enc(text.slice(0, charIndex)).length + inside;
+}
+
 test('单 chunk 基本解析', () => {
   const out = parseSSEContent([
     chunk([{ choices: [{ delta: { content: '你' } }] }, { choices: [{ delta: { content: '好' } }] }])
@@ -37,11 +51,15 @@ test('多 chunk 分块边界', () => {
   assert.strictEqual(out, '第一部分第二部分');
 });
 
-test('多字节字符跨 chunk 结尾不丢失（flush）', () => {
-  // '界' 的 UTF-8 是 3 字节；把整段切成两半，让多字节字符恰好被切断
-  const full = enc('data: {"choices":[{"delta":{"content":"世界"}}]}\n');
-  const cut = Math.floor(full.length / 3);
-  const out = parseSSEContent([full.slice(0, cut), full.slice(cut)]);
+test('多字节字符跨 chunk 切在 UTF-8 内部：整批接口在 end() flush 后完整解码', () => {
+  // 回归变异：切在「世」(3 字节) 内部，且最后一行不带换行、只能由 end() 冲刷。
+  // - 删掉 TextDecoder 的 stream:true → 半个字符被替换成 U+FFFD，输出不等于「世界」
+  // - 删掉 end() 的尾行/解码 flush → 未以换行结尾的最后一行不会被处理，输出为空
+  const full = 'data: {"choices":[{"delta":{"content":"世界"}}]}';
+  const bytes = enc(full);
+  const cut = byteOffsetInside(full, '世', 1);
+  assert.ok(bytes[cut] >= 0x80 && bytes[cut] <= 0xbf, '切点后首字节必须是 UTF-8 续字节（切在多字节字符内部）');
+  const out = parseSSEContent([bytes.slice(0, cut), bytes.slice(cut)]);
   assert.strictEqual(out, '世界');
 });
 
@@ -131,14 +149,19 @@ test('增量接口：同一 chunk 内的多个事件逐个回调增量', () => {
   assert.strictEqual(parser.text(), '你好');
 });
 
-test('增量接口：多字节字符跨 chunk 不产出替换字符', () => {
-  const full = enc('data: {"choices":[{"delta":{"content":"世界"}}]}\n');
-  const cut = Math.floor(full.length / 3);
+test('增量接口：多字节字符跨 chunk 切在 UTF-8 内部不产出替换字符', () => {
+  // 回归变异：切点落在「世」的 3 字节编码内部；去掉 stream:true 时首片会吐出 U+FFFD
+  const full = 'data: {"choices":[{"delta":{"content":"世界"}}]}\n';
+  const bytes = enc(full);
+  const cut = byteOffsetInside(full, '世', 1);
   const { deltas, parser } = collect();
-  parser.push(full.slice(0, cut));
-  parser.push(full.slice(cut));
+  parser.push(bytes.slice(0, cut));
+  assert.deepStrictEqual(deltas, [], '半个多字节字符必须先缓冲，不得提前回调');
+  assert.strictEqual(parser.text(), '', '缓冲中的半个字符不得进入累积文本');
+  parser.push(bytes.slice(cut));
   parser.end();
   assert.deepStrictEqual(deltas, ['世界']);
+  assert.strictEqual(parser.text(), '世界');
 });
 
 test('增量接口：未完成的行被缓冲到下一个 chunk（无换行不回调）', () => {
@@ -215,14 +238,19 @@ test('推理增量：兼容 reasoning 字段（部分网关的写法）', () => 
   assert.strictEqual(parser.text(), '');
 });
 
-test('推理增量：跨 chunk 切断多字节字符时不产出乱码', () => {
-  const full = enc('data: {"choices":[{"delta":{"reasoning_content":"思考中"}}]}\n');
-  const cut = Math.floor(full.length / 3);
-  const { reasoning, parser } = collectBoth();
-  parser.push(full.slice(0, cut));
-  parser.push(full.slice(cut));
+test('推理增量：跨 chunk 切断多字节字符（emoji 编码内部）时不产出乱码', () => {
+  // 回归变异：切在 4 字节 emoji「🧠」内部；去掉 stream:true 时 onReasoning 会收到 U+FFFD
+  const full = 'data: {"choices":[{"delta":{"reasoning_content":"🧠思考"}}]}\n';
+  const bytes = enc(full);
+  const cut = byteOffsetInside(full, '🧠', 2);
+  assert.ok(bytes[cut] >= 0x80 && bytes[cut] <= 0xbf, '切点后首字节必须是 UTF-8 续字节（切在 emoji 内部）');
+  const { reasoning, deltas, parser } = collectBoth();
+  parser.push(bytes.slice(0, cut));
+  assert.deepStrictEqual(reasoning, [], '半个 emoji 必须先缓冲，不得提前回调');
+  parser.push(bytes.slice(cut));
   parser.end();
-  assert.deepStrictEqual(reasoning, ['思考中']);
+  assert.deepStrictEqual(reasoning, ['🧠思考']);
+  assert.deepStrictEqual(deltas, []);
   assert.strictEqual(parser.text(), '');
 });
 

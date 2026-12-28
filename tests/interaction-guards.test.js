@@ -106,14 +106,43 @@ test('整页翻译：绝对定位的小尺寸短文本按 tooltip 处理（不�
   assert.match(src, /length <= 80/, '浮层文本长度阈值必须存在（避免误伤长正文）');
 });
 
-test('整页翻译：收集与 picker 两条路径都过滤控件附属文本', () => {
+test('整页翻译：collectLeafTextBlocks 收集路径逐项过滤控件附属文本', () => {
+  // 回归变异：删掉 collectLeafTextBlocks 里的任意一条过滤调用必须变红
+  // （旧守卫只数 isNonContentText( 出现次数 >= 3，删掉这一路仍会绿）
   const src = read('page-translate.js');
-  const calls = (src.match(/isNonContentText\(/g) || []).length;
-  // 1 处定义 + collectLeafTextBlocks + picker 向上查找 = 至少 3 处
-  assert.ok(calls >= 3, `isNonContentText 调用点过少（${calls}），收集/picker 可能漏掉一路`);
+  const start = src.indexOf('function collectLeafTextBlocks');
+  const end = src.indexOf('async function translateBlocks');
+  assert.ok(start > 0 && end > start, '缺少 collectLeafTextBlocks');
+  const collect = src.slice(start, end);
+
+  assert.match(collect, /if\s*\(\s*isNonContentText\(el\)\s*\)\s*continue;/,
+    '收集路径必须跳过 role=tooltip/sr-only/aria-hidden 等控件附属文本');
+  assert.match(collect, /if\s*\(\s*isInsideInteractiveControl\(el\)\s*\)\s*continue;/,
+    '收集路径必须跳过交互控件内部的文本');
+  assert.match(collect, /buildTranslatableText\(el\)\.text\.length\s*<\s*MIN_TEXT_LENGTH/,
+    '收集路径必须按子树过滤后的正文长度判空');
+
   // 交互元素排除面也要覆盖常见控件角色
   ['[role="switch"]', '[role="checkbox"]', '[role="menu"]', '[role="toolbar"]', '[contenteditable="true"]']
     .forEach((sel) => assert.ok(src.includes(sel), `INTERACTIVE_SELECTOR 缺 ${sel}`));
+});
+
+test('整页翻译：findPickable picker 路径逐项过滤控件附属文本', () => {
+  // 回归变异：删掉 findPickable 里命中点或向上候选的任一条过滤必须变红
+  const src = read('page-translate.js');
+  const start = src.indexOf('function findPickable');
+  const end = src.indexOf('function positionOverlay');
+  assert.ok(start > 0 && end > start, '缺少 findPickable');
+  const picker = src.slice(start, end);
+
+  assert.match(picker, /if\s*\(\s*isNonContentText\(el\)\s*\)\s*return null;/,
+    'picker 命中点必须排除控件附属文本');
+  assert.match(picker, /if\s*\(\s*isInsideInteractiveControl\(el\)\s*\)\s*return null;/,
+    'picker 命中点必须排除交互控件内部');
+  assert.match(picker, /!isNonContentText\(node\)/,
+    'picker 向上找候选块时每一层都必须排除控件附属文本');
+  assert.match(picker, /buildTranslatableText\(node\)\.text\.length\s*>=\s*MIN_TEXT_LENGTH/,
+    'picker 候选块必须按子树过滤后的正文长度判空');
 });
 
 test('picker：渲染文档正文（.markdown-body）里的链接算正文，不是交互元素', () => {
