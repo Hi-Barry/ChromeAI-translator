@@ -93,6 +93,9 @@ const GH_README_PARA_TAIL = 'for install steps.';
 const GH_README_PARA_TEXT = `${GH_README_PARA} ${GH_README_LINK} ${GH_README_PARA_TAIL}`;
 const GH_README_CELL_PLAIN = 'Plain table cell content.';
 const GH_README_CELL_CODE = 'npx transitions-agent';
+// 超过预取码点门槛（>100），避免选段预取顺带发请求干扰「tooltip 不出框」断言
+const GH_CLASS_TOOLTIP_TEXT =
+  'Copy code to clipboard from the header actions of this snippet block (long tooltip label kept beyond the prefetch threshold).';
 
 // 侧边栏流式（spec #72「侧边栏流式」）：侧边栏页当普通标签页打开，结果区按 50ms 合并逐片增长，
 // 期间输入框与「翻译」按钮的屏幕坐标必须一点不动，完成后移除流式类恢复自然高度。
@@ -413,20 +416,27 @@ function startFixture() {
 </div>
 </body></html>`;
 
-  // GitHub 风格 README 夹具（issue #95）：外层卡片 + 页签栏 + 带 clipboard 类名的正文包装 div +
-  // article.markdown-body（标题/段落/链接/普通单元格/只含行内代码的单元格）+ 大片空白内边距 +
-  // 只含按钮与 tooltip 的控件外壳。
+  // GitHub 风格 README 夹具（issue #95）：main 包住卡片 + 侧栏（复刻真实 GitHub 结构：
+  // main 里除 README 外还有页签栏、文件列表/侧栏）+ 外层卡片 + 页签栏 + 带 clipboard 类名的
+  // 正文包装 div + article.markdown-body（标题/段落/链接/普通单元格/只含行内代码的单元格）+
+  // 大片空白内边距 + 只含按钮与 tooltip 的控件外壳 + 仅类名为 tooltip 且含 <p> 的容器。
   const githubReadmeHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>GitHub README Picker</title>
 <style>
   body { margin:0; padding:24px; background:#f6f8fa; font:16px/1.45 system-ui; }
-  #gh-readme-card { max-width:640px; background:#fff; border:1px solid #d0d7de; border-radius:8px; padding:16px; }
+  #gh-main { display:flex; gap:16px; align-items:flex-start; max-width:736px; }
+  #gh-readme-card { flex:1 1 auto; min-width:0; max-width:520px; background:#fff; border:1px solid #d0d7de; border-radius:8px; padding:16px; }
+  #gh-sidebar { flex:0 0 180px; padding:16px 16px 90px; background:#fff; border:1px solid #d0d7de; }
+  #gh-sidebar h2 { margin:0 0 8px; font-size:18px; }
+  #gh-sidebar p { margin:0; }
   .gh-tabs { display:flex; gap:16px; padding:8px 4px 12px; border-bottom:1px solid #d0d7de; }
   .gh-tabs a { color:#0969da; text-decoration:none; }
   .gh-controls { position:relative; padding:10px; margin:10px 0; border:1px dashed #d0d7de; }
   .gh-controls button { width:24px; height:24px; }
   .gh-tooltip { display:inline-block; padding:2px 4px; margin-left:8px; font-size:12px; }
+  .gh-class-tooltip { padding:8px; margin:8px 0; border:1px solid #d0d7de; }
+  .gh-class-tooltip p { margin:0; }
   #gh-clipboard-wrap { padding:16px; }
-  #gh-readme-body { padding:28px 140px 28px 24px; border:1px solid #eaeef2; }
+  #gh-readme-body { padding:24px 100px 24px 24px; border:1px solid #eaeef2; }
   #gh-readme-body h1 { margin:0 0 12px; font-size:28px; }
   #gh-readme-body p { margin:0 0 12px; }
   #gh-readme-body table { border-collapse:collapse; width:100%; }
@@ -434,6 +444,7 @@ function startFixture() {
   #gh-readme-body code { background:#f6f8fa; padding:1px 4px; }
 </style></head>
 <body>
+<main id="gh-main">
 <div id="gh-readme-card">
   <div class="gh-tabs" id="gh-tabs" role="tablist">
     <a role="tab" id="gh-tab-readme" href="#readme">README</a>
@@ -443,6 +454,7 @@ function startFixture() {
     <button type="button" id="gh-shell-btn" aria-labelledby="_gh_tip_"><svg width="12" height="12"></svg></button>
     <span class="gh-tooltip" id="_gh_tip_" data-component="Tooltip" aria-hidden="true">${GITHUB_TOOLTIP_TEXT}</span>
   </div>
+  <div class="gh-class-tooltip" id="gh-class-tooltip"><p id="gh-class-tooltip-p">${GH_CLASS_TOOLTIP_TEXT}</p></div>
   <div class="js-snippet-clipboard-copy-unpositioned" id="gh-clipboard-wrap">
     <article class="markdown-body" id="gh-readme-body">
       <h1 id="gh-title">${GH_README_TITLE}</h1>
@@ -458,6 +470,11 @@ function startFixture() {
     </article>
   </div>
 </div>
+<aside id="gh-sidebar">
+  <h2 id="gh-sidebar-title">About</h2>
+  <p id="gh-sidebar-desc">Repository sidebar description text.</p>
+</aside>
+</main>
 </body></html>`;
 
   // 内容脚本交互夹具（ticket #93）：图片选区 user-select / 剪贴板兜底 / 看门狗。
@@ -2260,13 +2277,31 @@ async function main() {
       var tip = center('_gh_tip_');
       await hover(tip.x, tip.y);
       var tipOk = hidden();
+      // 仅类名为 tooltip 且内含 <p> 的容器（无 role/aria-hidden）：容器自身也不得出框
+      var classTip = document.getElementById('gh-class-tooltip');
+      var ctRect = classTip.getBoundingClientRect();
+      var ctX = Math.round(ctRect.left + 3);
+      var ctY = Math.round(ctRect.bottom - 3);
+      var ctHit = document.elementFromPoint(ctX, ctY);
+      await hover(ctX, ctY);
+      var classTipOk = ctHit === classTip && hidden();
+      // main 内的侧栏（不在 article.markdown-body 内）空白：不得跨出正文根容器吸附
+      var sidebar = document.getElementById('gh-sidebar');
+      var sideRect = sidebar.getBoundingClientRect();
+      var sideX = Math.round(sideRect.left + sideRect.width / 2);
+      var sideY = Math.round(sideRect.bottom - 20);
+      var sideHit = document.elementFromPoint(sideX, sideY);
+      await hover(sideX, sideY);
+      var sidebarBlankOk = sideHit === sidebar && hidden();
       return JSON.stringify({
         ok: true, titleOk: titleOk, paraOk: paraOk, linkOk: linkOk,
         cellOk: cellOk, codeCellOk: codeCellOk, padOk: padOk, wrapOk: wrapOk,
         tabOk: tabOk, tabsOk: tabsOk, shellOk: shellOk, tipOk: tipOk,
+        classTipOk: classTipOk, sidebarBlankOk: sidebarBlankOk,
         padHitArticle: padHit === article, wrapHitWrap: wrapHit === wrap,
         tabsHitTabs: tabsHit === document.getElementById('gh-tabs'),
-        shellHitShell: shellHit === shell
+        shellHitShell: shellHit === shell,
+        ctHitClassTip: ctHit === classTip, sideHitSidebar: sideHit === sidebar
       });
     })()`);
     const ghHover = typeof ghHoverRaw === 'string' && ghHoverRaw.startsWith('{')
@@ -2294,6 +2329,12 @@ async function main() {
         tabOk: ghHover.tabOk, tabsHitTabs: ghHover.tabsHitTabs, tabsOk: ghHover.tabsOk,
         shellHitShell: ghHover.shellHitShell, shellOk: ghHover.shellOk, tipOk: ghHover.tipOk
       }));
+    check('GitHub README：仅 class=tooltip 且内含 <p> 的容器自身也不出框（豁免不得过宽）',
+      !!ghHover && ghHover.ctHitClassTip === true && ghHover.classTipOk === true,
+      JSON.stringify(ghHover && { ctHitClassTip: ghHover.ctHitClassTip, classTipOk: ghHover.classTipOk }));
+    check('GitHub README：main 内 article 之外的侧栏空白不出框（不跨出正文根容器吸附）',
+      !!ghHover && ghHover.sideHitSidebar === true && ghHover.sidebarBlankOk === true,
+      JSON.stringify(ghHover && { sideHitSidebar: ghHover.sideHitSidebar, sidebarBlankOk: ghHover.sidebarBlankOk }));
 
     // 快速连续移动后停住：不追加任何移动事件，节流尾事件也必须把高亮落到最后位置
     const ghRapidRaw = await ghPage.evalInPage(`(async function(){
@@ -2391,6 +2432,117 @@ async function main() {
         requestsFor(GITHUB_TOOLTIP_TEXT).length === 0,
       JSON.stringify({ whole: wholeReadmeRequests.map((r) => r.text.slice(0, 60)),
         tooltip: requestsFor(GITHUB_TOOLTIP_TEXT).length }));
+
+    // 再次进入选段模式：验证译文块不进入空白吸附池，且点击行内代码单元格能真正翻译
+    const ghCodeEntered = await enterPickerOn('/github-readme', swSessionForPicker);
+    let ghPickerShown2 = false;
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      if ((await ghPage.evalInPage(`!!document.querySelector('.ai-picker-overlay')`)) === true) {
+        ghPickerShown2 = true;
+        break;
+      }
+    }
+    check('GitHub README：可再次进入选段模式（译文吸附与行内代码用例）',
+      ghCodeEntered === 'sent' && ghPickerShown2 === true,
+      JSON.stringify({ entered: ghCodeEntered, shown: ghPickerShown2 }));
+    await sleep(300);
+
+    const ghSnapRaw = await ghPage.evalInPage(`(async function(){
+      var overlay = document.querySelector('.ai-picker-overlay');
+      var article = document.getElementById('gh-readme-body');
+      var trans = article ? article.querySelector('.ai-translation') : null;
+      if (!overlay || !article || !trans) {
+        return JSON.stringify({ ok: false, reason: 'MISSING' });
+      }
+      var ar = article.getBoundingClientRect();
+      var tr = trans.getBoundingClientRect();
+      var x = Math.round(ar.right - 12);
+      var y = Math.round(tr.top + tr.height / 2);
+      var hit = document.elementFromPoint(x, y);
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      await new Promise(function(r){ setTimeout(r, 40); });
+      var visible = getComputedStyle(overlay).display !== 'none';
+      var matchesTrans = false;
+      if (visible) {
+        matchesTrans = Math.abs(parseFloat(overlay.style.left) - (tr.left + window.scrollX)) <= 1 &&
+          Math.abs(parseFloat(overlay.style.top) - (tr.top + window.scrollY)) <= 1 &&
+          Math.abs(parseFloat(overlay.style.width) - tr.width) <= 1 &&
+          Math.abs(parseFloat(overlay.style.height) - tr.height) <= 1;
+      }
+      return JSON.stringify({
+        ok: true,
+        hitArticle: hit === article,
+        visible: visible,
+        matchesTrans: matchesTrans
+      });
+    })()`);
+    const ghSnap = typeof ghSnapRaw === 'string' && ghSnapRaw.startsWith('{')
+      ? JSON.parse(ghSnapRaw) : null;
+    check('GitHub README：article 空白吸附不会选中已生成的 .ai-translation 译文块',
+      !!ghSnap && ghSnap.ok === true && ghSnap.hitArticle === true &&
+        ghSnap.visible === true && ghSnap.matchesTrans === false,
+      JSON.stringify(ghSnap));
+
+    await ghPage.evalInPage(`(function(){
+      var td = document.getElementById('gh-cell-code');
+      td.scrollIntoView({ block: 'center' });
+      var r = td.getBoundingClientRect();
+      var x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return 'moved';
+    })()`);
+    await sleep(40);
+    await ghPage.evalInPage(`(function(){
+      var td = document.getElementById('gh-cell-code');
+      td.scrollIntoView({ block: 'center' });
+      var r = td.getBoundingClientRect();
+      var x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return 'clicked';
+    })()`);
+    let ghCodeDone = null;
+    let ghCodeLast = null;
+    for (let i = 0; i < 80; i++) {
+      await sleep(150);
+      const raw = await ghPage.evalInPage(`(function(){
+        var td = document.getElementById('gh-cell-code');
+        var trans = td ? td.querySelector('.ai-translation') : null;
+        var article = document.getElementById('gh-readme-body');
+        var card = document.getElementById('gh-readme-card');
+        return JSON.stringify({
+          inserted: !!trans,
+          text: trans ? String(trans.textContent || '') : '',
+          tdTranslated: td ? td.hasAttribute('data-ai-translated') : false,
+          articleTranslated: article ? article.hasAttribute('data-ai-translated') : true,
+          cardTranslated: card ? card.hasAttribute('data-ai-translated') : true,
+          pickerActive: !!document.querySelector('.ai-picker-overlay')
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        const parsed = JSON.parse(raw);
+        ghCodeLast = parsed;
+        if (parsed.inserted) { ghCodeDone = parsed; break; }
+      }
+    }
+    check('GitHub README：点击只含行内代码的单元格产生该单元格译文（不静默跳过）',
+      !!ghCodeDone && ghCodeDone.inserted === true && ghCodeDone.tdTranslated === true &&
+        String(ghCodeDone.text).includes('[译]') &&
+        String(ghCodeDone.text).includes(GH_README_CELL_CODE) &&
+        ghCodeDone.articleTranslated === false && ghCodeDone.cardTranslated === false &&
+        ghCodeDone.pickerActive === false,
+      JSON.stringify(ghCodeDone ? {
+        inserted: ghCodeDone.inserted, text: String(ghCodeDone.text).slice(0, 80),
+        tdTranslated: ghCodeDone.tdTranslated,
+        articleTranslated: ghCodeDone.articleTranslated,
+        cardTranslated: ghCodeDone.cardTranslated,
+        pickerActive: ghCodeDone.pickerActive
+      } : {
+        last: ghCodeLast,
+        codeRequests: fixtureState.requests.filter((r) => r.text === '[[c0]]').length
+      }));
     await cdp.send('Target.closeTarget', { targetId: ghPage.targetId });
 
     // ==================== 4.4) 侧边栏流式（spec #72「侧边栏流式」） ====================

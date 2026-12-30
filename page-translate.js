@@ -77,8 +77,10 @@ var fabMenuHideTimer = null;
   var PICKABLE_SELECTOR = PICKABLE_TAGS.join(', ').toLowerCase();
   // 正文块标签（不含可作布局外壳的 DIV）：用于判断容器里是否承载真正的正文结构
   var CONTENT_BLOCK_SELECTOR = 'p, h1, h2, h3, h4, h5, h6, li, td, th, blockquote, pre, summary';
-  // 正文根容器：选区候选块不得跨出它去选页签栏/导航/整张卡片
-  var CONTENT_ROOT_SELECTOR = 'article, main, [role="main"], .markdown-body, [class*="markdown-body"]';
+  // 正文根容器：只认语义正文标签，不依赖 GitHub 当前类名。
+  // 真实 GitHub 的 <main> 包住全局导航、页签栏、文件列表与侧栏，不能用 main/[role=main]，
+  // 否则空白吸附会跨出 README 正文去框侧栏或文件列表。选区候选块不得跨出该容器。
+  var CONTENT_ROOT_SELECTOR = 'article, [role="article"]';
   // 排除：交互元素内部不选（summary 是折叠标题承载文本，参与翻译，不排除）
   var INTERACTIVE_SELECTOR = 'button, a[href], [role="button"], [role="tab"], [role="switch"], ' +
     '[role="checkbox"], [role="radio"], [role="menuitem"], [role="menu"], [role="toolbar"], ' +
@@ -142,24 +144,15 @@ var fabMenuHideTimer = null;
     return !!(el && el.closest && el.closest('.markdown-body, [class*="markdown-body"]'));
   }
 
-  /**
-   * 元素内部是否承载正文结构（正文根容器，或标题/段落/表格单元格等正文块）
-   *
-   * 用于避免把「包着正文的容器」误判成控件附属文本：GitHub README 外层包装 div 的类名
-   * 含 clipboard，但它里面是完整的 markdown 正文，不能因此整块不出框。
-   */
-  function containsRenderedContent(el) {
-    if (!el || !el.querySelector) return false;
-    if (el.querySelector(CONTENT_ROOT_SELECTOR)) return true;
-    return !!el.querySelector(CONTENT_BLOCK_SELECTOR);
-  }
-
   function isNonContentText(el) {
     if (el.closest(NON_CONTENT_ANCESTOR_SELECTOR)) return true;
-    // 类名类只能看元素自身（见选择器定义处的说明）；
-    // 但若自身只是包着正文的布局容器（如 clipboard 包装 div），它不是控件附属文本。
+    // 类名类只能看元素自身（见选择器定义处的说明）；唯一豁免是「包着正文根容器的
+    // clipboard 包装 div」（GitHub README 外层包装），它里面是完整正文而非控件附属文本。
+    // 不能只凭含任意正文块放行，否则 class=tooltip / sr-only 的容器自身会重新成为候选。
     if (el.matches(NON_CONTENT_SELF_SELECTOR)) {
-      if (!containsRenderedContent(el)) return true;
+      var isClipboardWrapper = el.matches('[class*="clipboard"]') &&
+        !!(el.querySelector && el.querySelector(CONTENT_ROOT_SELECTOR));
+      if (!isClipboardWrapper) return true;
     }
     // 被交互控件 aria-labelledby / aria-describedby 引用的元素是控件附属文本
     if (isReferencedByInteractiveControl(el)) return true;
@@ -343,13 +336,14 @@ var fabMenuHideTimer = null;
    * 翻译单个区块：内存 LRU → IndexedDB → API，命中即插入，否则翻译后插入并写缓存
    * 混合内容块中的 <code> 内容以占位符形式翻译，渲染前还原为原样
    */
-  async function translateSingleBlock(blockEl) {
+  async function translateSingleBlock(blockEl, options) {
     // <code> 内容占位（保持原样不翻译）；缓存键/值均为占位符形态，还原只发生在渲染
     var built = buildTranslatableText(blockEl);
     var text = built.text;
     if (text.length < MIN_TEXT_LENGTH) return;
-    // 代码块不翻译
-    if (isCodeBlock(blockEl)) return;
+    // 代码块不翻译；选区点击单块时放行「只含行内代码的单元格/段落」，
+    // 整页批量收集仍由 collectLeafTextBlocks 的 isCodeBlock 规则跳过代码块
+    if (!(options && options.allowInlineCode) && isCodeBlock(blockEl)) return;
     // 防止并发重复翻译：标记 pending 状态
     // findPickable / collectLeafTextBlocks 会跳过 data-ai-translated 的块，
     // 但属性是在 insertTranslation 才设置的——API 请求期间用户可能再次进
@@ -1080,6 +1074,8 @@ var fabMenuHideTimer = null;
     return PICKABLE_TAGS.indexOf(node.tagName) !== -1 &&
       isVisible(node) &&
       !isNonContentText(node) &&
+      !isInsideInteractiveControl(node) &&
+      !node.closest('.ai-translation') &&
       !node.hasAttribute('data-ai-translated') &&
       !isPickerCodeBlock(node) &&
       !isLayoutShell(node) &&
@@ -1171,6 +1167,8 @@ var fabMenuHideTimer = null;
       if (PICKABLE_TAGS.indexOf(node.tagName) !== -1 &&
           isVisible(node) &&
           !isNonContentText(node) &&
+          !isInsideInteractiveControl(node) &&
+          !node.closest('.ai-translation') &&
           !node.hasAttribute('data-ai-translated') &&
           !isPickerCodeBlock(node) &&
           !isLayoutShell(node) &&
@@ -2221,14 +2219,14 @@ var fabMenuHideTimer = null;
   async function translatePickedBlock(blockEl) {
     if (isLeafTextBlock(blockEl)) {
       var leafText = buildTranslatableText(blockEl).text;
-      await translateSingleBlock(blockEl);
+      await translateSingleBlock(blockEl, { allowInlineCode: true });
       return { translated: leafText.length >= MIN_TEXT_LENGTH ? 1 : 0 };
     }
     var blocks = collectLeafTextBlocks(blockEl);
     if (blocks.length === 0) {
       // 无叶子块，降级为整块翻译（PDF 文本层等场景可能整块无正文）
       var wholeText = buildTranslatableText(blockEl).text;
-      await translateSingleBlock(blockEl);
+      await translateSingleBlock(blockEl, { allowInlineCode: true });
       return { translated: wholeText.length >= MIN_TEXT_LENGTH ? 1 : 0 };
     }
     Toast.show('正在翻译 ' + blocks.length + ' 个文本块...', 'info');
