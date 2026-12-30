@@ -84,6 +84,16 @@ const CONTROL_MIXED_TEXT =
   'A normal paragraph inside the mixed container must still be translated even though ' +
   'a copy control tooltip lives beside it in the same box.';
 
+// GitHub 风格 README 选区定位（issue #95）：外层卡片、README/License 页签栏、
+// 带 clipboard 类名的正文包装 div、article.markdown-body（标题/段落/链接/表格/行内代码单元格）。
+const GH_README_TITLE = 'transitions-agent';
+const GH_README_PARA = 'This README paragraph links to the';
+const GH_README_LINK = 'documentation';
+const GH_README_PARA_TAIL = 'for install steps.';
+const GH_README_PARA_TEXT = `${GH_README_PARA} ${GH_README_LINK} ${GH_README_PARA_TAIL}`;
+const GH_README_CELL_PLAIN = 'Plain table cell content.';
+const GH_README_CELL_CODE = 'npx transitions-agent';
+
 // 侧边栏流式（spec #72「侧边栏流式」）：侧边栏页当普通标签页打开，结果区按 50ms 合并逐片增长，
 // 期间输入框与「翻译」按钮的屏幕坐标必须一点不动，完成后移除流式类恢复自然高度。
 // 末尾不留空格：sidepanel.js 的 doTranslate → runTranslation 拿的是 textarea.value.trim()，
@@ -403,6 +413,53 @@ function startFixture() {
 </div>
 </body></html>`;
 
+  // GitHub 风格 README 夹具（issue #95）：外层卡片 + 页签栏 + 带 clipboard 类名的正文包装 div +
+  // article.markdown-body（标题/段落/链接/普通单元格/只含行内代码的单元格）+ 大片空白内边距 +
+  // 只含按钮与 tooltip 的控件外壳。
+  const githubReadmeHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>GitHub README Picker</title>
+<style>
+  body { margin:0; padding:24px; background:#f6f8fa; font:16px/1.45 system-ui; }
+  #gh-readme-card { max-width:640px; background:#fff; border:1px solid #d0d7de; border-radius:8px; padding:16px; }
+  .gh-tabs { display:flex; gap:16px; padding:8px 4px 12px; border-bottom:1px solid #d0d7de; }
+  .gh-tabs a { color:#0969da; text-decoration:none; }
+  .gh-controls { position:relative; padding:10px; margin:10px 0; border:1px dashed #d0d7de; }
+  .gh-controls button { width:24px; height:24px; }
+  .gh-tooltip { display:inline-block; padding:2px 4px; margin-left:8px; font-size:12px; }
+  #gh-clipboard-wrap { padding:16px; }
+  #gh-readme-body { padding:28px 140px 28px 24px; border:1px solid #eaeef2; }
+  #gh-readme-body h1 { margin:0 0 12px; font-size:28px; }
+  #gh-readme-body p { margin:0 0 12px; }
+  #gh-readme-body table { border-collapse:collapse; width:100%; }
+  #gh-readme-body td { border:1px solid #d0d7de; padding:8px 10px; }
+  #gh-readme-body code { background:#f6f8fa; padding:1px 4px; }
+</style></head>
+<body>
+<div id="gh-readme-card">
+  <div class="gh-tabs" id="gh-tabs" role="tablist">
+    <a role="tab" id="gh-tab-readme" href="#readme">README</a>
+    <a role="tab" id="gh-tab-license" href="#license">License</a>
+  </div>
+  <div class="gh-controls" id="gh-control-shell">
+    <button type="button" id="gh-shell-btn" aria-labelledby="_gh_tip_"><svg width="12" height="12"></svg></button>
+    <span class="gh-tooltip" id="_gh_tip_" data-component="Tooltip" aria-hidden="true">${GITHUB_TOOLTIP_TEXT}</span>
+  </div>
+  <div class="js-snippet-clipboard-copy-unpositioned" id="gh-clipboard-wrap">
+    <article class="markdown-body" id="gh-readme-body">
+      <h1 id="gh-title">${GH_README_TITLE}</h1>
+      <p id="gh-desc">${GH_README_PARA} <a id="gh-link" href="https://example.com/docs">${GH_README_LINK}</a> ${GH_README_PARA_TAIL}</p>
+      <table>
+        <tbody>
+          <tr>
+            <td id="gh-cell-plain">${GH_README_CELL_PLAIN}</td>
+            <td id="gh-cell-code"><code>${GH_README_CELL_CODE}</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </article>
+  </div>
+</div>
+</body></html>`;
+
   // 内容脚本交互夹具（ticket #93）：图片选区 user-select / 剪贴板兜底 / 看门狗。
   const interactionsHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Interactions</title>
 <style>body{font:16px system-ui;margin:0;padding:24px;max-width:720px}</style></head>
@@ -440,7 +497,7 @@ function startFixture() {
       return;
     }
     if (req.url === '/picker' || req.url === '/picker-cancel' || req.url === '/skeleton' ||
-        req.url === '/control-subtext' || req.url === '/interactions') {
+        req.url === '/control-subtext' || req.url === '/interactions' || req.url === '/github-readme') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       const html = {
         '/picker': pickerHtml,
@@ -448,6 +505,7 @@ function startFixture() {
         '/skeleton': skeletonHtml,
         '/control-subtext': controlSubtextHtml,
         '/interactions': interactionsHtml,
+        '/github-readme': githubReadmeHtml,
       }[req.url];
       res.end(html);
       return;
@@ -2102,6 +2160,238 @@ async function main() {
       requestsFor(GITHUB_TOOLTIP_TEXT).length === 0,
       `requests=${requestsFor(GITHUB_TOOLTIP_TEXT).length}`);
     await cdp.send('Target.closeTarget', { targetId: controlAllPage.targetId });
+
+    // ==================== 4.3.2) GitHub 风格 README 选区定位（issue #95） ====================
+    // 老问题：README 外层卡片/页签栏被当成候选块、带 clipboard 类名的正文包装直接命中不出框、
+    // 只含行内代码的单元格被当代码块跳过而上浮成整张卡片、节流丢尾事件导致高亮不跟手。
+    const ghPage = await openPickerPage('/github-readme');
+    check('GitHub README：夹具页已加载且 page-translate 已注入',
+      ghPage.injected === true, String(ghPage.injected));
+    const ghEntered = await enterPickerOn('/github-readme', swSessionForPicker);
+    check('GitHub README：已触发进入选段模式', ghEntered === 'sent', String(ghEntered));
+    let ghPickerShown = false;
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      if ((await ghPage.evalInPage(`!!document.querySelector('.ai-picker-overlay')`)) === true) {
+        ghPickerShown = true;
+        break;
+      }
+    }
+    check('GitHub README：选段模式已生效（覆盖层存在）', ghPickerShown === true, String(ghPickerShown));
+    await sleep(300);
+
+    const ghHoverRaw = await ghPage.evalInPage(`(async function(){
+      var overlay = document.querySelector('.ai-picker-overlay');
+      function targetMatches(id) {
+        var el = document.getElementById(id);
+        if (!overlay || !el) return false;
+        if (getComputedStyle(overlay).display === 'none') return false;
+        var r = el.getBoundingClientRect();
+        return Math.abs(parseFloat(overlay.style.left) - (r.left + window.scrollX)) <= 1 &&
+          Math.abs(parseFloat(overlay.style.top) - (r.top + window.scrollY)) <= 1 &&
+          Math.abs(parseFloat(overlay.style.width) - r.width) <= 1 &&
+          Math.abs(parseFloat(overlay.style.height) - r.height) <= 1;
+      }
+      function hidden() {
+        return !!overlay && getComputedStyle(overlay).display === 'none';
+      }
+      function hover(x, y) {
+        document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+        return new Promise(function(r){ setTimeout(r, 40); });
+      }
+      function center(id) {
+        var r = document.getElementById(id).getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      }
+      function nearLeft(id) {
+        var r = document.getElementById(id).getBoundingClientRect();
+        return { x: Math.round(r.left + 8), y: Math.round(r.top + r.height / 2) };
+      }
+      var title = center('gh-title');
+      await hover(title.x, title.y);
+      var titleOk = targetMatches('gh-title');
+      var para = nearLeft('gh-desc');
+      await hover(para.x, para.y);
+      var paraOk = targetMatches('gh-desc');
+      var link = center('gh-link');
+      await hover(link.x, link.y);
+      var linkOk = targetMatches('gh-desc');
+      var cell = center('gh-cell-plain');
+      await hover(cell.x, cell.y);
+      var cellOk = targetMatches('gh-cell-plain');
+      var codeCell = center('gh-cell-code');
+      await hover(codeCell.x, codeCell.y);
+      var codeCellOk = targetMatches('gh-cell-code');
+      // article.markdown-body 的空白内边距：吸附到同一正文区域内最近的段落
+      var article = document.getElementById('gh-readme-body');
+      var paraRect = document.getElementById('gh-desc').getBoundingClientRect();
+      var articleRect = article.getBoundingClientRect();
+      var padX = Math.round(articleRect.right - 20);
+      var padY = Math.round(paraRect.top + paraRect.height / 2);
+      var padHit = document.elementFromPoint(padX, padY);
+      await hover(padX, padY);
+      var padOk = padHit === article && targetMatches('gh-desc');
+      // 带 clipboard 类名的正文包装 div 内边距：命中包装自身也必须能吸附到正文块（不是整张卡片）
+      var wrap = document.getElementById('gh-clipboard-wrap');
+      var wrapRect = wrap.getBoundingClientRect();
+      var wrapX = Math.round(wrapRect.left + 8);
+      var wrapY = Math.round(wrapRect.top + 8);
+      var wrapHit = document.elementFromPoint(wrapX, wrapY);
+      await hover(wrapX, wrapY);
+      var wrapOk = wrapHit === wrap && targetMatches('gh-title');
+      // 顶部 README / License 页签栏：链接与页签栏空白都不出框
+      var tab = center('gh-tab-readme');
+      await hover(tab.x, tab.y);
+      var tabOk = hidden();
+      var tabsRect = document.getElementById('gh-tabs').getBoundingClientRect();
+      var tabsX = Math.round(tabsRect.left + 2);
+      var tabsY = Math.round(tabsRect.top + 4);
+      var tabsHit = document.elementFromPoint(tabsX, tabsY);
+      await hover(tabsX, tabsY);
+      var tabsOk = tabsHit === document.getElementById('gh-tabs') && hidden();
+      // 只含按钮和 tooltip 的控件外壳 / tooltip 自身：都不出框
+      var shell = document.getElementById('gh-control-shell');
+      var shellRect = shell.getBoundingClientRect();
+      var shellX = Math.round(shellRect.right - 4);
+      var shellY = Math.round(shellRect.top + shellRect.height / 2);
+      var shellHit = document.elementFromPoint(shellX, shellY);
+      await hover(shellX, shellY);
+      var shellOk = shellHit === shell && hidden();
+      var tip = center('_gh_tip_');
+      await hover(tip.x, tip.y);
+      var tipOk = hidden();
+      return JSON.stringify({
+        ok: true, titleOk: titleOk, paraOk: paraOk, linkOk: linkOk,
+        cellOk: cellOk, codeCellOk: codeCellOk, padOk: padOk, wrapOk: wrapOk,
+        tabOk: tabOk, tabsOk: tabsOk, shellOk: shellOk, tipOk: tipOk,
+        padHitArticle: padHit === article, wrapHitWrap: wrapHit === wrap,
+        tabsHitTabs: tabsHit === document.getElementById('gh-tabs'),
+        shellHitShell: shellHit === shell
+      });
+    })()`);
+    const ghHover = typeof ghHoverRaw === 'string' && ghHoverRaw.startsWith('{')
+      ? JSON.parse(ghHoverRaw) : null;
+    check('GitHub README：悬停标题 / 段落 / 链接 / 普通表格单元格都框住对应正文块',
+      !!ghHover && ghHover.ok === true && ghHover.titleOk === true &&
+        ghHover.paraOk === true && ghHover.linkOk === true && ghHover.cellOk === true,
+      JSON.stringify(ghHover && {
+        titleOk: ghHover.titleOk, paraOk: ghHover.paraOk,
+        linkOk: ghHover.linkOk, cellOk: ghHover.cellOk
+      }));
+    check('GitHub README：悬停只含行内代码的单元格时框住该单元格（不框住整张 README 卡片）',
+      !!ghHover && ghHover.codeCellOk === true,
+      JSON.stringify(ghHover && { codeCellOk: ghHover.codeCellOk }));
+    check('GitHub README：article.markdown-body 空白内边距吸附到最近正文块（不吸附到页签栏或外层卡片）',
+      !!ghHover && ghHover.padHitArticle === true && ghHover.padOk === true,
+      JSON.stringify(ghHover && { padHitArticle: ghHover.padHitArticle, padOk: ghHover.padOk }));
+    check('GitHub README：直接命中带 clipboard 类名的正文包装 div 仍能吸附正文块',
+      !!ghHover && ghHover.wrapHitWrap === true && ghHover.wrapOk === true,
+      JSON.stringify(ghHover && { wrapHitWrap: ghHover.wrapHitWrap, wrapOk: ghHover.wrapOk }));
+    check('GitHub README：页签栏 / 控件外壳 / tooltip 悬停不出框',
+      !!ghHover && ghHover.tabOk === true && ghHover.tabsHitTabs === true && ghHover.tabsOk === true &&
+        ghHover.shellHitShell === true && ghHover.shellOk === true && ghHover.tipOk === true,
+      JSON.stringify(ghHover && {
+        tabOk: ghHover.tabOk, tabsHitTabs: ghHover.tabsHitTabs, tabsOk: ghHover.tabsOk,
+        shellHitShell: ghHover.shellHitShell, shellOk: ghHover.shellOk, tipOk: ghHover.tipOk
+      }));
+
+    // 快速连续移动后停住：不追加任何移动事件，节流尾事件也必须把高亮落到最后位置
+    const ghRapidRaw = await ghPage.evalInPage(`(async function(){
+      var overlay = document.querySelector('.ai-picker-overlay');
+      function targetMatches(id) {
+        var el = document.getElementById(id);
+        if (!overlay || !el) return false;
+        if (getComputedStyle(overlay).display === 'none') return false;
+        var r = el.getBoundingClientRect();
+        return Math.abs(parseFloat(overlay.style.left) - (r.left + window.scrollX)) <= 1 &&
+          Math.abs(parseFloat(overlay.style.top) - (r.top + window.scrollY)) <= 1 &&
+          Math.abs(parseFloat(overlay.style.width) - r.width) <= 1 &&
+          Math.abs(parseFloat(overlay.style.height) - r.height) <= 1;
+      }
+      var title = document.getElementById('gh-title').getBoundingClientRect();
+      var cell = document.getElementById('gh-cell-plain').getBoundingClientRect();
+      var sx = title.left + 10, sy = title.top + title.height / 2;
+      var ex = cell.left + 10, ey = cell.top + cell.height / 2;
+      for (var i = 0; i < 12; i++) {
+        var t = i / 11;
+        document.dispatchEvent(new MouseEvent('mousemove', {
+          bubbles: true, cancelable: true,
+          clientX: Math.round(sx + (ex - sx) * t),
+          clientY: Math.round(sy + (ey - sy) * t)
+        }));
+      }
+      await new Promise(function(r){ setTimeout(r, 90); });
+      return JSON.stringify({
+        ok: true,
+        visible: !!overlay && getComputedStyle(overlay).display !== 'none',
+        finalCell: targetMatches('gh-cell-plain')
+      });
+    })()`);
+    const ghRapid = typeof ghRapidRaw === 'string' && ghRapidRaw.startsWith('{')
+      ? JSON.parse(ghRapidRaw) : null;
+    check('GitHub README：快速移动后停住，不再移动也能把高亮更新到最终位置',
+      !!ghRapid && ghRapid.ok === true && ghRapid.visible === true && ghRapid.finalCell === true,
+      JSON.stringify(ghRapid));
+
+    // 点击当前高亮段落：只翻译该段落，不触发整篇 README / 整张卡片
+    await ghPage.evalInPage(`(function(){
+      var r = document.getElementById('gh-desc').getBoundingClientRect();
+      var x = Math.round(r.left + 8), y = Math.round(r.top + r.height / 2);
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return 'moved';
+    })()`);
+    await sleep(40);
+    await ghPage.evalInPage(`(function(){
+      var r = document.getElementById('gh-desc').getBoundingClientRect();
+      var x = Math.round(r.left + 8), y = Math.round(r.top + r.height / 2);
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return 'clicked';
+    })()`);
+    let ghDone = null;
+    for (let i = 0; i < 80; i++) {
+      await sleep(150);
+      const raw = await ghPage.evalInPage(`(function(){
+        var para = document.getElementById('gh-desc');
+        var next = para ? para.nextElementSibling : null;
+        var article = document.getElementById('gh-readme-body');
+        var card = document.getElementById('gh-readme-card');
+        return JSON.stringify({
+          inserted: !!(next && next.classList.contains('ai-translation')),
+          text: next && next.classList.contains('ai-translation') ? String(next.textContent || '') : '',
+          translations: document.querySelectorAll('.ai-translation').length,
+          articleTranslated: article ? article.hasAttribute('data-ai-translated') : true,
+          cardTranslated: card ? card.hasAttribute('data-ai-translated') : true,
+          tableTranslated: article ? article.querySelectorAll('table[data-ai-translated], td[data-ai-translated]').length : -1,
+          pickerActive: !!document.querySelector('.ai-picker-overlay')
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        const parsed = JSON.parse(raw);
+        if (parsed.inserted) { ghDone = parsed; break; }
+      }
+    }
+    const wholeReadmeRequests = fixtureState.requests.filter(
+      (r) => r.text.includes(GH_README_TITLE) && r.text.includes(GH_README_PARA)
+    );
+    check('GitHub README：点击当前高亮段落只翻译该段落（不翻译整张卡片/tab 栏）',
+      !!ghDone && ghDone.inserted === true && ghDone.translations === 1 &&
+        String(ghDone.text).includes('[译]' + GH_README_PARA_TEXT) &&
+        ghDone.articleTranslated === false && ghDone.cardTranslated === false &&
+        ghDone.tableTranslated === 0 && ghDone.pickerActive === false,
+      JSON.stringify(ghDone && {
+        inserted: ghDone.inserted, translations: ghDone.translations,
+        text: String(ghDone.text).slice(0, 80),
+        articleTranslated: ghDone.articleTranslated, cardTranslated: ghDone.cardTranslated,
+        tableTranslated: ghDone.tableTranslated, pickerActive: ghDone.pickerActive
+      }));
+    check('GitHub README：点击后没有发出整篇 README / 整张卡片的合并翻译请求',
+      wholeReadmeRequests.length === 0 &&
+        requestsFor(GITHUB_TOOLTIP_TEXT).length === 0,
+      JSON.stringify({ whole: wholeReadmeRequests.map((r) => r.text.slice(0, 60)),
+        tooltip: requestsFor(GITHUB_TOOLTIP_TEXT).length }));
+    await cdp.send('Target.closeTarget', { targetId: ghPage.targetId });
 
     // ==================== 4.4) 侧边栏流式（spec #72「侧边栏流式」） ====================
     // 侧边栏页当普通标签页打开（与既有 PDF viewer 用例同一手法）：sidepanel.html 不依赖
