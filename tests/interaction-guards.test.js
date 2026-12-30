@@ -192,6 +192,65 @@ test('控件附属文本：文本提取遍历子节点时必须按子树排除�
     '类名子串选择器不得按祖先匹配');
 });
 
+// ==================== 选区候选定位（issue #95） ====================
+
+test('#95 选区候选：正文根容器不依赖 main 或 GitHub 类名', () => {
+  const src = read('page-translate.js');
+  const match = src.match(/var CONTENT_ROOT_SELECTOR = '([^']*)';/);
+  assert.ok(match, '缺少 CONTENT_ROOT_SELECTOR');
+  const sel = match[1];
+  assert.doesNotMatch(sel, /\bmain\b/, 'main 在 GitHub 包住页签栏/侧栏/文件列表，不得作为正文根容器');
+  assert.doesNotMatch(sel, /role="main"/, '[role="main"] 同理不得作为正文根容器');
+  assert.doesNotMatch(sel, /markdown-body/, '正文根容器不得依赖 GitHub 类名');
+  assert.match(sel, /article/, '必须识别语义正文容器 article');
+});
+
+test('#95 选区候选：非正文豁免只放行内含正文根容器的 clipboard 包装', () => {
+  const src = read('page-translate.js');
+  const start = src.indexOf('function isNonContentText');
+  const end = src.indexOf('function isReferencedByInteractiveControl');
+  assert.ok(start > 0 && end > start, '缺少 isNonContentText');
+  const body = src.slice(start, end);
+  assert.match(body, /el\.matches\(NON_CONTENT_SELF_SELECTOR\)/, '类名类仍只看元素自身');
+  assert.match(body, /\[class\*="clipboard"\]/, '只对 clipboard 包装放行');
+  assert.match(body, /querySelector\(CONTENT_ROOT_SELECTOR\)/, '豁免必须要求内含正文根容器');
+  assert.doesNotMatch(body, /CONTENT_BLOCK_SELECTOR/,
+    '不得仅凭任意正文块就豁免 tooltip / sr-only 容器');
+});
+
+test('#95 选区候选：空白吸附池排除译文自身与交互控件内部', () => {
+  const src = read('page-translate.js');
+  const start = src.indexOf('function isPickerCandidate');
+  const end = src.indexOf('function pickerDistanceToRect');
+  assert.ok(start > 0 && end > start, '缺少 isPickerCandidate');
+  const body = src.slice(start, end);
+  assert.match(body, /closest\('\.ai-translation'\)/, '译文块不得进入吸附池');
+  assert.match(body, /isInsideInteractiveControl\(/, '交互控件内部不得进入吸附池');
+});
+
+test('#95 选区单块：点击行内代码单元格允许翻译，整页仍跳过代码块', () => {
+  const src = read('page-translate.js');
+  const singleStart = src.indexOf('async function translateSingleBlock');
+  const singleEnd = src.indexOf('function insertTranslation');
+  assert.ok(singleStart > 0 && singleEnd > singleStart, '缺少 translateSingleBlock');
+  const single = src.slice(singleStart, singleEnd);
+  assert.match(single, /isCodeBlock\(blockEl\)/, '保留代码块判定');
+  assert.match(single, /allowInlineCode/, '点击单块路径必须能跳过代码块跳过规则');
+
+  const pickedStart = src.indexOf('async function translatePickedBlock');
+  const pickedEnd = src.indexOf('function onPickerClick');
+  assert.ok(pickedStart > 0 && pickedEnd > pickedStart, '缺少 translatePickedBlock');
+  const picked = src.slice(pickedStart, pickedEnd);
+  assert.match(picked, /allowInlineCode:\s*true/, '选区点击路径必须放行行内代码块');
+
+  const collectStart = src.indexOf('function collectLeafTextBlocks');
+  const collectEnd = src.indexOf('async function translateBlocks');
+  assert.ok(collectStart > 0 && collectEnd > collectStart, '缺少 collectLeafTextBlocks');
+  const collect = src.slice(collectStart, collectEnd);
+  assert.match(collect, /if\s*\(\s*isCodeBlock\(el\)\s*\)\s*continue;/,
+    '整页翻译收集路径仍必须跳过代码块');
+});
+
 test('控件附属文本：候选收集与 picker 按过滤后的正文判空', () => {
   const src = read('page-translate.js');
   const collectStart = src.indexOf('function collectLeafTextBlocks');

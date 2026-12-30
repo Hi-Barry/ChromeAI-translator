@@ -75,6 +75,12 @@ var fabMenuHideTimer = null;
   var PICKABLE_TAGS = ['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TD', 'TH', 'BLOCKQUOTE', 'PRE', 'DIV', 'SUMMARY'];
   // 用于 querySelectorAll 查找所有可翻译块
   var PICKABLE_SELECTOR = PICKABLE_TAGS.join(', ').toLowerCase();
+  // 正文块标签（不含可作布局外壳的 DIV）：用于判断容器里是否承载真正的正文结构
+  var CONTENT_BLOCK_SELECTOR = 'p, h1, h2, h3, h4, h5, h6, li, td, th, blockquote, pre, summary';
+  // 正文根容器：只认语义正文标签，不依赖 GitHub 当前类名。
+  // 真实 GitHub 的 <main> 包住全局导航、页签栏、文件列表与侧栏，不能用 main/[role=main]，
+  // 否则空白吸附会跨出 README 正文去框侧栏或文件列表。选区候选块不得跨出该容器。
+  var CONTENT_ROOT_SELECTOR = 'article, [role="article"]';
   // 排除：交互元素内部不选（summary 是折叠标题承载文本，参与翻译，不排除）
   var INTERACTIVE_SELECTOR = 'button, a[href], [role="button"], [role="tab"], [role="switch"], ' +
     '[role="checkbox"], [role="radio"], [role="menuitem"], [role="menu"], [role="toolbar"], ' +
@@ -140,8 +146,14 @@ var fabMenuHideTimer = null;
 
   function isNonContentText(el) {
     if (el.closest(NON_CONTENT_ANCESTOR_SELECTOR)) return true;
-    // 类名类只能看元素自身（见选择器定义处的说明）
-    if (el.matches(NON_CONTENT_SELF_SELECTOR)) return true;
+    // 类名类只能看元素自身（见选择器定义处的说明）；唯一豁免是「包着正文根容器的
+    // clipboard 包装 div」（GitHub README 外层包装），它里面是完整正文而非控件附属文本。
+    // 不能只凭含任意正文块放行，否则 class=tooltip / sr-only 的容器自身会重新成为候选。
+    if (el.matches(NON_CONTENT_SELF_SELECTOR)) {
+      var isClipboardWrapper = el.matches('[class*="clipboard"]') &&
+        !!(el.querySelector && el.querySelector(CONTENT_ROOT_SELECTOR));
+      if (!isClipboardWrapper) return true;
+    }
     // 被交互控件 aria-labelledby / aria-describedby 引用的元素是控件附属文本
     if (isReferencedByInteractiveControl(el)) return true;
     var style = window.getComputedStyle(el);
@@ -324,13 +336,14 @@ var fabMenuHideTimer = null;
    * 翻译单个区块：内存 LRU → IndexedDB → API，命中即插入，否则翻译后插入并写缓存
    * 混合内容块中的 <code> 内容以占位符形式翻译，渲染前还原为原样
    */
-  async function translateSingleBlock(blockEl) {
+  async function translateSingleBlock(blockEl, options) {
     // <code> 内容占位（保持原样不翻译）；缓存键/值均为占位符形态，还原只发生在渲染
     var built = buildTranslatableText(blockEl);
     var text = built.text;
     if (text.length < MIN_TEXT_LENGTH) return;
-    // 代码块不翻译
-    if (isCodeBlock(blockEl)) return;
+    // 代码块不翻译；选区点击单块时放行「只含行内代码的单元格/段落」，
+    // 整页批量收集仍由 collectLeafTextBlocks 的 isCodeBlock 规则跳过代码块
+    if (!(options && options.allowInlineCode) && isCodeBlock(blockEl)) return;
     // 防止并发重复翻译：标记 pending 状态
     // findPickable / collectLeafTextBlocks 会跳过 data-ai-translated 的块，
     // 但属性是在 insertTranslation 才设置的——API 请求期间用户可能再次进
@@ -951,10 +964,18 @@ var fabMenuHideTimer = null;
   var overlay = null;
   var savedUserSelect = null;
   var lastMoveTime = 0;
+  var pickerMoveTimer = null;
+  var pendingPickerMove = null;
 
   function enterPickerMode() {
     if (pickerActive) return;
     pickerActive = true;
+    if (pickerMoveTimer !== null) {
+      clearTimeout(pickerMoveTimer);
+      pickerMoveTimer = null;
+    }
+    pendingPickerMove = null;
+    lastMoveTime = 0;
 
     // 创建覆盖层
     overlay = document.createElement('div');
@@ -983,6 +1004,11 @@ var fabMenuHideTimer = null;
     pickerActive = false;
     currentPick = null;
     currentPdfPara = null;
+    if (pickerMoveTimer !== null) {
+      clearTimeout(pickerMoveTimer);
+      pickerMoveTimer = null;
+    }
+    pendingPickerMove = null;
 
     document.removeEventListener('mousemove', onPickerMove, true);
     document.removeEventListener('click', onPickerClick, true);
@@ -997,6 +1023,109 @@ var fabMenuHideTimer = null;
     // 退出即取消：在途预取真正中止（点击接管的那些由请求方继续）
     stopPickerPrefetch();
     debugLog(LOG_PREFIX, 'Picker mode exited');
+  }
+
+  /** 最近的正文根容器（不跨出它去选页签栏/导航/整张卡片） */
+  function getContentRoot(el) {
+    if (!el || !el.closest) return null;
+    return el.closest(CONTENT_ROOT_SELECTOR);
+  }
+
+  /**
+   * 直接命中外层布局容器（如带 clipboard 类名的 README 包装 div）时，
+   * 取它包着的正文根容器（选最内层可见的那个），后续只在正文根内吸附。
+   */
+  function getNestedContentRoot(el) {
+    if (!el || !el.querySelector || el === document.body || el === document.documentElement) return null;
+    var roots = el.querySelectorAll(CONTENT_ROOT_SELECTOR);
+    if (!roots.length) return null;
+    var best = null;
+    for (var i = 0; i < roots.length; i++) {
+      var root = roots[i];
+      if (!isVisible(root)) continue;
+      if (!best || best.contains(root)) best = root;
+    }
+    return best;
+  }
+
+  /**
+   * 布局外壳 DIV：内部包着正文根容器或不止一个正文块（整张卡片/表格包装等），
+   * 不能当作候选块，否则悬停会在卡片/外壳上出框。
+   */
+  function isLayoutShell(el) {
+    if (!el || el.tagName !== 'DIV') return false;
+    if (el.querySelector && el.querySelector(CONTENT_ROOT_SELECTOR)) return true;
+    var blocks = el.querySelectorAll ? el.querySelectorAll(CONTENT_BLOCK_SELECTOR) : null;
+    return !!(blocks && blocks.length > 1);
+  }
+
+  /**
+   * 代码块（<pre> 或包含 <pre> 的容器）不可选；
+   * 只含行内 <code> 的表格单元格/段落属于正文，交给选区翻译框住。
+   */
+  function isPickerCodeBlock(el) {
+    if (!el) return false;
+    if (el.tagName === 'PRE' || el.tagName === 'CODE') return true;
+    return !!(el.querySelector && el.querySelector('pre'));
+  }
+
+  /** 单个节点是否满足选区候选块条件（与 findPickable 的向上查找规则一致） */
+  function isPickerCandidate(node) {
+    return PICKABLE_TAGS.indexOf(node.tagName) !== -1 &&
+      isVisible(node) &&
+      !isNonContentText(node) &&
+      !isInsideInteractiveControl(node) &&
+      !node.closest('.ai-translation') &&
+      !node.hasAttribute('data-ai-translated') &&
+      !isPickerCodeBlock(node) &&
+      !isLayoutShell(node) &&
+      buildTranslatableText(node).text.length >= MIN_TEXT_LENGTH &&
+      (!node.closest('details:not([open])') || node.closest('summary'));
+  }
+
+  /** 点到矩形的最短距离平方（落在矩形内为 0） */
+  function pickerDistanceToRect(x, y, rect) {
+    var dx = Math.max(rect.left - x, 0, x - rect.right);
+    var dy = Math.max(rect.top - y, 0, y - rect.bottom);
+    return dx * dx + dy * dy;
+  }
+
+  /**
+   * 正文根容器内的空白/内边距吸附：在容器内找离光标最近的叶子候选块。
+   * 只在该容器内查找，天然不会吸附到页签栏、控件外壳或外层卡片。
+   */
+  function findNearestPickerCandidate(root, clientX, clientY) {
+    if (!root || !root.querySelectorAll) return null;
+    var nodes = root.querySelectorAll(PICKABLE_SELECTOR);
+    var candidates = [];
+    for (var i = 0; i < nodes.length; i++) {
+      if (isPickerCandidate(nodes[i])) candidates.push(nodes[i]);
+    }
+    // 只把叶子候选块当作吸附目标：包着子块的布局 DIV 不参与
+    var leaves = [];
+    for (var j = 0; j < candidates.length; j++) {
+      var containsOther = false;
+      for (var k = 0; k < candidates.length; k++) {
+        if (k !== j && candidates[j].contains(candidates[k])) {
+          containsOther = true;
+          break;
+        }
+      }
+      if (!containsOther) leaves.push(candidates[j]);
+    }
+    var pool = leaves.length ? leaves : candidates;
+    var best = null;
+    var bestDist = Infinity;
+    for (var m = 0; m < pool.length; m++) {
+      var rect = pool[m].getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      var dist = pickerDistanceToRect(clientX, clientY, rect);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = pool[m];
+      }
+    }
+    return best;
   }
 
   /**
@@ -1014,25 +1143,45 @@ var fabMenuHideTimer = null;
     if (el.closest('.ai-translation')) return null;
     // 排除 FAB 与 toast（picker 模式不可翻译自身 UI）
     if (el.closest('.ai-translate-fab, #ai-translate-toast')) return null;
+    // 代码块里的文字不参与选区翻译（行内 code 不在 pre 内，仍可框住所在块）
+    if (el.closest('pre')) return null;
     // 排除交互元素内部（渲染文档正文里的链接除外——那是正文文字，不是导航/按钮）
     if (isInsideInteractiveControl(el)) return null;
     // 排除无障碍/提示文本（复制按钮的 tooltip、sr-only 标签）
     if (isNonContentText(el)) return null;
 
+    // 正文根容器：候选块不得跨出它；命中包着正文根的外层容器时在正文根内吸附
+    var contentRoot = getContentRoot(el);
+    var insideRoot = !!contentRoot;
+    var rootForSnap = contentRoot;
+    if (!rootForSnap) rootForSnap = getNestedContentRoot(el);
+    if (!insideRoot && rootForSnap) {
+      return findNearestPickerCandidate(rootForSnap, clientX, clientY);
+    }
+
     // 向上找最近的候选块
     var node = el;
     while (node && node !== document.body) {
+      // 走到正文根容器即停止：根容器本身不算候选块，交给下方吸附
+      if (rootForSnap && node === rootForSnap) break;
       if (PICKABLE_TAGS.indexOf(node.tagName) !== -1 &&
           isVisible(node) &&
           !isNonContentText(node) &&
+          !isInsideInteractiveControl(node) &&
+          !node.closest('.ai-translation') &&
           !node.hasAttribute('data-ai-translated') &&
-          !isCodeBlock(node) &&
+          !isPickerCodeBlock(node) &&
+          !isLayoutShell(node) &&
           buildTranslatableText(node).text.length >= MIN_TEXT_LENGTH &&
           // 折叠 details 内仅 summary（折叠标题）可见可翻译，其余内容跳过
           (!node.closest('details:not([open])') || node.closest('summary'))) {
         return node;
       }
       node = node.parentElement;
+    }
+    // 正文根容器空白/内边距：吸附到容器内最近的候选块
+    if (rootForSnap) {
+      return findNearestPickerCandidate(rootForSnap, clientX, clientY);
     }
     return null;
   }
@@ -1046,21 +1195,17 @@ var fabMenuHideTimer = null;
     overlay.style.height = rect.height + 'px';
   }
 
-  function onPickerMove(e) {
+  /** 应用一次悬停位置（PDF 走段落模型，HTML 走候选块） */
+  function applyPickerMove(clientX, clientY) {
     if (!pickerActive) return;
-    // 节流 ~16ms
-    var now = Date.now();
-    if (now - lastMoveTime < 16) return;
-    lastMoveTime = now;
-
     if (isPdfViewerPage()) {
       // 覆盖层自身会挡住 elementFromPoint，先临时隐藏再探测（与 findPickable 一致）
       var prevDisplay = overlay ? overlay.style.display : null;
       if (overlay) overlay.style.display = 'none';
-      var hitEl = document.elementFromPoint(e.clientX, e.clientY);
+      var hitEl = document.elementFromPoint(clientX, clientY);
       if (overlay && prevDisplay !== null) overlay.style.display = prevDisplay;
       var pdfPage = pdfPageElement(hitEl);
-      var para = pdfPage ? pdfParagraphAt(pdfPage, e.clientX, e.clientY) : null;
+      var para = pdfPage ? pdfParagraphAt(pdfPage, clientX, clientY) : null;
       currentPdfPara = para ? { pageEl: pdfPage, para: para } : null;
       currentPick = null;
       if (currentPdfPara) {
@@ -1077,13 +1222,46 @@ var fabMenuHideTimer = null;
       return;
     }
 
-    var pick = findPickable(e.clientX, e.clientY);
+    var pick = findPickable(clientX, clientY);
     currentPick = pick;
     if (pick) {
       positionOverlay(pick.getBoundingClientRect());
     } else if (overlay) {
       overlay.style.display = 'none';
     }
+  }
+
+  /**
+   * 节流 ~16ms：窗口内的事件不丢弃，记住最后一次位置并在窗口结束时补发，
+   * 这样快速移动鼠标后停住（不再产生新事件）高亮也能落到最终位置。
+   */
+  function onPickerMove(e) {
+    if (!pickerActive) return;
+    var now = Date.now();
+    if (now - lastMoveTime >= 16) {
+      lastMoveTime = now;
+      pendingPickerMove = null;
+      if (pickerMoveTimer !== null) {
+        clearTimeout(pickerMoveTimer);
+        pickerMoveTimer = null;
+      }
+      applyPickerMove(e.clientX, e.clientY);
+      return;
+    }
+    pendingPickerMove = { clientX: e.clientX, clientY: e.clientY };
+    if (pickerMoveTimer !== null) return;
+    pickerMoveTimer = setTimeout(function () {
+      pickerMoveTimer = null;
+      if (!pickerActive) {
+        pendingPickerMove = null;
+        return;
+      }
+      var move = pendingPickerMove;
+      pendingPickerMove = null;
+      if (!move) return;
+      lastMoveTime = Date.now();
+      applyPickerMove(move.clientX, move.clientY);
+    }, Math.max(0, 16 - (now - lastMoveTime)));
   }
 
   // ==================== PDF 文本层段落 ====================
@@ -2041,14 +2219,14 @@ var fabMenuHideTimer = null;
   async function translatePickedBlock(blockEl) {
     if (isLeafTextBlock(blockEl)) {
       var leafText = buildTranslatableText(blockEl).text;
-      await translateSingleBlock(blockEl);
+      await translateSingleBlock(blockEl, { allowInlineCode: true });
       return { translated: leafText.length >= MIN_TEXT_LENGTH ? 1 : 0 };
     }
     var blocks = collectLeafTextBlocks(blockEl);
     if (blocks.length === 0) {
       // 无叶子块，降级为整块翻译（PDF 文本层等场景可能整块无正文）
       var wholeText = buildTranslatableText(blockEl).text;
-      await translateSingleBlock(blockEl);
+      await translateSingleBlock(blockEl, { allowInlineCode: true });
       return { translated: wholeText.length >= MIN_TEXT_LENGTH ? 1 : 0 };
     }
     Toast.show('正在翻译 ' + blocks.length + ' 个文本块...', 'info');
