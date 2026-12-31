@@ -348,9 +348,15 @@ test('GitHub README 复合结构：收集、文本提取、容器链与命中', 
   assert.strictEqual(engine.pickAtPoint(100, 470), null, 'tooltip 类名容器内部悬停不出框');
   assert.strictEqual(engine.pickAtPoint(30, 20), null, '页签栏链接悬停不出框');
 
-  // 大留白：wrap 内边距、侧栏底部空白 → null（绝不跨区吸附）
-  assert.strictEqual(engine.pickAtPoint(10, 50), null, 'wrap 顶部内边距（距标题 > 8px）不吸附');
-  assert.strictEqual(engine.pickAtPoint(900, 400), null, '侧栏底部空白不吸附');
+  // 空白归属最近容器区域：README 包装内边距 → wrap（整篇正文），侧栏空白 → aside（侧栏两块）
+  const wrapBlank = engine.pickAtPoint(10, 50);
+  assert.strictEqual(wrapBlank.kind, 'container');
+  assert.strictEqual(wrapBlank.element, fx.wrap);
+  assert.deepStrictEqual(wrapBlank.blocks, [title, desc, links, cellPlain, cellMixed]);
+  const sidebarBlank = engine.pickAtPoint(900, 400);
+  assert.strictEqual(sidebarBlank.kind, 'container');
+  assert.strictEqual(sidebarBlank.element, fx.aside);
+  assert.deepStrictEqual(sidebarBlank.blocks, [sidebarTitle, sidebarDesc]);
 
   // 容器升级：title → wrap（5 个正文块）
   const expanded = engine.expandSelection(sel, +1);
@@ -560,9 +566,14 @@ test('全 div SPA：只框叶子 div，主动放大到卡片，绝不框 main/bo
   assert.strictEqual(selA.canExpand, true);
   assert.strictEqual(selA.canShrink, false);
 
-  // 卡片 padding 大留白（> 8px）→ null
-  assert.strictEqual(engine.pickAtPoint(130, 470), null);
-  assert.strictEqual(engine.pickAtPoint(650, 130), null);
+  // 卡片 padding 留白 → 自动归属卡片容器选区（点击即批量翻译 3 个叶子块）
+  const padSel = engine.pickAtPoint(130, 470);
+  assert.strictEqual(padSel.kind, 'container');
+  assert.strictEqual(padSel.element, fx.card);
+  assert.deepStrictEqual(padSel.blocks, [fx.leafA, fx.leafB, fx.leafC]);
+  const topPadSel = engine.pickAtPoint(650, 130);
+  assert.strictEqual(topPadSel.kind, 'container');
+  assert.strictEqual(topPadSel.element, fx.card);
 
   // 主动放大：一次跳到外层卡片，包含全部 3 个叶子
   const containerSel = engine.expandSelection(selA, +1);
@@ -590,7 +601,7 @@ test('全 div SPA：只框叶子 div，主动放大到卡片，绝不框 main/bo
   assert.strictEqual(engine.expandSelection(null, +1), null);
 });
 
-test('容器选区保持 / 重置 / 24px 外扩容差 / 禁区优先于容器保持', () => {
+test('区域命中：文字命中单块，容器留白命中容器，容器外空白返回 null，禁区优先', () => {
   const fx = buildSpaFixture();
   const { engine } = fx;
   engine.collectBlocks(fx.body);
@@ -598,30 +609,29 @@ test('容器选区保持 / 重置 / 24px 外扩容差 / 禁区优先于容器保
   const containerSel = engine.expandSelection(selA, +1);
   assert.ok(engine.isSelectionValid(containerSel));
 
-  // 命中容器内子块 → 保持容器
-  const keepOnChild = engine.pickAtPoint(200, 230, { currentSelection: containerSel });
-  assert.strictEqual(keepOnChild.kind, 'container');
-  assert.strictEqual(keepOnChild.element, fx.card);
-  assert.strictEqual(keepOnChild.level, 1);
-  assert.deepStrictEqual(keepOnChild.blocks, [fx.leafA, fx.leafB, fx.leafC]);
+  // 指针落在容器内子块文字上 → 指哪框哪，返回单块（不强行保持旧容器）
+  const onChild = engine.pickAtPoint(200, 230, { currentSelection: containerSel });
+  assert.strictEqual(onChild.kind, 'block');
+  assert.strictEqual(onChild.element, fx.leafB);
+  assert.strictEqual(onChild.level, 0);
 
-  // 命中容器自身 / 容器内空白（padding）→ 保持容器
-  const keepOnBlank = engine.pickAtPoint(130, 470, { currentSelection: containerSel });
-  assert.strictEqual(keepOnBlank.kind, 'container');
-  assert.strictEqual(keepOnBlank.element, fx.card);
+  // 指针落在容器内空白（padding）→ 自动归属容器区域
+  const onBlank = engine.pickAtPoint(130, 470, { currentSelection: containerSel });
+  assert.strictEqual(onBlank.kind, 'container');
+  assert.strictEqual(onBlank.element, fx.card);
+  assert.deepStrictEqual(onBlank.blocks, [fx.leafA, fx.leafB, fx.leafC]);
 
-  // 容器选区在滚动后保持：视口矩形 = 文档矩形 - 当前 scroll，docRect 不变
+  // 容器区域滚动后：视口矩形 = 文档矩形 - 当前 scroll，docRect 不变
   fx.state.scroll.y = 50;
-  const keepAfterScroll = pickOverride(fx, fx.leafB, 200, 230, { currentSelection: containerSel });
-  assert.strictEqual(keepAfterScroll.kind, 'container');
-  assert.strictEqual(keepAfterScroll.rect.top, 50);
-  assert.strictEqual(keepAfterScroll.docRect.top, 100);
+  const regionAfterScroll = pickOverride(fx, fx.card, 130, 420);
+  assert.strictEqual(regionAfterScroll.kind, 'container');
+  assert.strictEqual(regionAfterScroll.element, fx.card);
+  assert.strictEqual(regionAfterScroll.rect.top, 50);
+  assert.strictEqual(regionAfterScroll.docRect.top, 100);
   fx.state.scroll.y = 0;
 
-  // 容器外扩 24px 内空白保持，超出 24px 返回 null
-  const keepNear = engine.pickAtPoint(715, 300, { currentSelection: containerSel });
-  assert.strictEqual(keepNear.kind, 'container');
-  assert.strictEqual(keepNear.element, fx.card);
+  // 容器外空白（含 24px 内与更远）不属于任何区域 → null
+  assert.strictEqual(engine.pickAtPoint(715, 300, { currentSelection: containerSel }), null);
   assert.strictEqual(engine.pickAtPoint(730, 300, { currentSelection: containerSel }), null);
 
   // 命中容器外紧邻（4px）的另一个 block → 返回该 block 的 level-0（重置，不保持旧容器）
@@ -664,7 +674,8 @@ test('容器选区保持 / 重置 / 24px 外扩容差 / 禁区优先于容器保
   assert.ok(engine.isSelectionValid(freshFromChild));
 
   const blankAfterRebuild = engine.pickAtPoint(130, 470, { currentSelection: containerSel });
-  assert.strictEqual(blankAfterRebuild, null);
+  assert.strictEqual(blankAfterRebuild.kind, 'container');
+  assert.strictEqual(blankAfterRebuild.element, fx.card);
 
   // invalidate 后自动重新收集
   engine.invalidate();

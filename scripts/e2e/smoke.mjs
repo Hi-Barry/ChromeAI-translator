@@ -2714,7 +2714,7 @@ async function main() {
       var padY = Math.round(paraRect.top + paraRect.height / 2);
       var padHit = document.elementFromPoint(padX, padY);
       await h.hover(padX, padY);
-      var padHidden = h.hidden();
+      var padRegionOk = h.matchesId('gh-readme-body') && h.level() === 'container';
       var wrap = document.getElementById('gh-clipboard-wrap');
       var wrapRect = wrap.getBoundingClientRect();
       var wrapX = Math.round(wrapRect.left + 8);
@@ -2757,14 +2757,14 @@ async function main() {
       var sideY = Math.round(sideRect.bottom - 20);
       var sideHit = document.elementFromPoint(sideX, sideY);
       await h.hover(sideX, sideY);
-      var sidebarBlankOk = sideHit === sidebar && h.hidden();
+      var sidebarRegionOk = sidebar && h.matchesId('gh-sidebar') && h.level() === 'container';
       return JSON.stringify({
         ok: true, titleOk: titleOk, paraOk: paraOk, linkOk: linkOk,
         cellOk: cellOk, linksOk: linksOk, mixedCellOk: mixedCellOk,
-        codeCellHidden: codeCellHidden, padHidden: padHidden, wrapHidden: wrapHidden,
+        codeCellHidden: codeCellHidden, padRegionOk: padRegionOk, wrapHidden: wrapHidden,
         tabOk: tabOk, tabsOk: tabsOk, shellOk: shellOk, tipOk: tipOk,
         classTipOk: classTipOk, classTipPHidden: classTipPHidden,
-        sidebarBlankOk: sidebarBlankOk,
+        sidebarRegionOk: sidebarRegionOk,
         padHitArticle: padHit === article, wrapHitWrap: wrapHit === wrap,
         tabsHitTabs: tabsHit === document.getElementById('gh-tabs'),
         shellHitShell: shellHit === shell,
@@ -2786,14 +2786,14 @@ async function main() {
     check('GitHub README：悬停只含行内代码的单元格不出框（不再是候选块）',
       !!ghHover && ghHover.ok === true && ghHover.codeCellHidden === true,
       JSON.stringify(ghHover && { codeCellHidden: ghHover.codeCellHidden }));
-    check('GitHub README：article 与 clipboard 包装的大留白（>8px）和侧栏空白不出框（绝不跨区吸附）',
-      !!ghHover && ghHover.ok === true && ghHover.padHitArticle === true && ghHover.padHidden === true &&
+    check('GitHub README：article 大留白自动归属 README 容器、侧栏空白归属侧栏容器，clipboard 外层空白仍隐藏',
+      !!ghHover && ghHover.ok === true && ghHover.padHitArticle === true && ghHover.padRegionOk === true &&
         ghHover.wrapHitWrap === true && ghHover.wrapHidden === true &&
-        ghHover.sideHitSidebar === true && ghHover.sidebarBlankOk === true,
+        ghHover.sideHitSidebar === true && ghHover.sidebarRegionOk === true,
       JSON.stringify(ghHover && {
-        padHitArticle: ghHover.padHitArticle, padHidden: ghHover.padHidden,
+        padHitArticle: ghHover.padHitArticle, padRegionOk: ghHover.padRegionOk,
         wrapHitWrap: ghHover.wrapHitWrap, wrapHidden: ghHover.wrapHidden,
-        sideHitSidebar: ghHover.sideHitSidebar, sidebarBlankOk: ghHover.sidebarBlankOk
+        sideHitSidebar: ghHover.sideHitSidebar, sidebarRegionOk: ghHover.sidebarRegionOk
       }));
     check('GitHub README：页签栏 / 控件外壳 / tooltip 悬停不出框',
       !!ghHover && ghHover.ok === true && ghHover.tabOk === true &&
@@ -2839,21 +2839,22 @@ async function main() {
       !!ghRapid && ghRapid.ok === true && ghRapid.visible === true && ghRapid.finalCell === true,
       JSON.stringify(ghRapid));
 
-    // 悬停并点击 article 大留白：高亮框隐藏 → 立即退出模式、零误发请求、零译文
+    // 悬停并点击页面正文区域之外的空白（body 右侧边距）：高亮框隐藏 → 立即退出模式、零误发请求、零译文
     const ghReqBeforeBlank = fixtureState.requests.length;
-    const ghBlankClickRaw = await ghPage.evalInPage(`(function(){
-      var article = document.getElementById('gh-readme-body');
-      var paraRect = document.getElementById('gh-desc').getBoundingClientRect();
-      var articleRect = article.getBoundingClientRect();
-      var x = Math.round(articleRect.right - 20);
-      var y = Math.round(paraRect.top + paraRect.height / 2);
+    const ghBlankClickRaw = await ghPage.evalInPage(`(async function(){
+      var x = window.innerWidth - 20;
+      var y = 300;
       var hit = document.elementFromPoint(x, y);
       document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      await new Promise(function(r){ setTimeout(r, 60); });
+      var overlay = document.querySelector('.ai-picker-overlay');
+      var hidden = !overlay || getComputedStyle(overlay).display === 'none';
       document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
       document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
       document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
       return JSON.stringify({
-        hitArticle: hit === article,
+        hitTag: hit ? hit.tagName : '',
+        hidden: hidden,
         pickerActive: !!document.querySelector('.ai-picker-overlay'),
         translations: document.querySelectorAll('.ai-translation').length
       });
@@ -2862,8 +2863,9 @@ async function main() {
     try { ghBlankClick = JSON.parse(ghBlankClickRaw); } catch { /* ignore */ }
     await sleep(400);
     const ghReqAfterBlank = fixtureState.requests.length;
-    check('GitHub README：悬停并点击 article 大留白立即退出、零误发请求、零译文',
-      !!ghBlankClick && ghBlankClick.hitArticle === true && ghBlankClick.pickerActive === false &&
+    check('GitHub README：悬停并点击页面内容区域外的空白立即退出、零误发请求、零译文',
+      !!ghBlankClick && (ghBlankClick.hitTag === 'BODY' || ghBlankClick.hitTag === 'HTML') &&
+        ghBlankClick.hidden === true && ghBlankClick.pickerActive === false &&
         ghBlankClick.translations === 0 && ghReqAfterBlank === ghReqBeforeBlank,
       JSON.stringify({ click: ghBlankClick, reqBefore: ghReqBeforeBlank, reqAfter: ghReqAfterBlank }));
 
@@ -2958,23 +2960,23 @@ async function main() {
       var blankY = Math.round(tr.top + tr.height / 2);
       var hitBlank = document.elementFromPoint(blankX, blankY);
       await h.hover(blankX, blankY);
-      var blankHidden = h.hidden();
+      var blankRegionOk = h.matchesId('gh-readme-body') && h.level() === 'container';
       var seen3 = noteTrans();
       return JSON.stringify({
         ok: true,
         paraHidden: paraHidden,
         transHidden: transHidden,
         blankHitArticle: hitBlank === article,
-        blankHidden: blankHidden,
+        blankRegionOk: blankRegionOk,
         matchedTransSeen: seen1 || seen2 || seen3
       });
     })()`);
     const ghTransHover = typeof ghTransHoverRaw === 'string' && ghTransHoverRaw.startsWith('{')
       ? JSON.parse(ghTransHoverRaw) : null;
-    check('GitHub README：悬停已翻译原文 / .ai-translation 译文块 / article 留白均不出框（不选中译文块）',
+    check('GitHub README：悬停已翻译原文 / .ai-translation 译文块不出框（不选中译文块），article 留白归属 README 容器',
       !!ghTransHover && ghTransHover.ok === true && ghTransHover.paraHidden === true &&
         ghTransHover.transHidden === true && ghTransHover.blankHitArticle === true &&
-        ghTransHover.blankHidden === true && ghTransHover.matchedTransSeen === false,
+        ghTransHover.blankRegionOk === true && ghTransHover.matchedTransSeen === false,
       JSON.stringify(ghTransHover));
 
     const ghReqBeforeTransClick = fixtureState.requests.length;
@@ -3168,8 +3170,8 @@ async function main() {
         newReqs: ghMixedNewReqs.map((r) => r.text),
         placeholderReq: requestsFor('[[c0]]').length }));
 
-    // 长 README（>30 个原子块）：悬停普通段落按 ] 必须能放大到整篇 article（而不是被 30 块上限挡掉），
-    // 按 [ 缩回单段；再放大后点击批量翻译容器内全部未翻译段落。
+    // 长 README（>30 个原子块）：悬停普通段落只框单段；鼠标移到 article 留白内自动归属整篇 README 容器
+    // （不需要按键）；移回段落恢复单段；在留白处点击批量翻译容器内全部未翻译段落。
     const ghLongEntered = await enterPickerOn('/github-readme', swSessionForPicker);
     const ghLongShown = await waitForOverlay(ghPage);
     check('长 README：可重新进入选段模式（整篇容器放大用例）',
@@ -3179,42 +3181,45 @@ async function main() {
     const ghLongExpandRaw = await ghPage.evalInPage(`(async function(){
       var h = window.__ptProbe;
       var extra = document.getElementById('gh-extra-0');
+      var article = document.getElementById('gh-readme-body');
       extra.scrollIntoView({ block: 'center' });
       await new Promise(function(r){ setTimeout(r, 250); });
-      var r = extra.getBoundingClientRect();
-      await h.hover(Math.round(r.left + 8), Math.round(r.top + r.height / 2));
-      var hoverOk = h.matchesId('gh-extra-0');
-      var expanded = h.press(']');
-      var containerOk = h.matchesId('gh-readme-body');
-      var levelExpanded = h.level();
-      var shrunk = h.press('[');
-      var blockOk = h.matchesId('gh-extra-0');
-      var levelBlock = h.level();
-      var expandedAgain = h.press(']');
-      var containerAgainOk = h.matchesId('gh-readme-body');
+      var er = extra.getBoundingClientRect();
+      var ar = article.getBoundingClientRect();
+      var ex = Math.round(er.left + 8);
+      var ey = Math.round(er.top + er.height / 2);
+      var bx = Math.round(ar.right - 40);
+      var by = Math.round(er.top + er.height / 2);
+      await h.hover(ex, ey);
+      var hoverOk = h.matchesId('gh-extra-0') && h.level() === 'block';
+      var blankHit = document.elementFromPoint(bx, by);
+      await h.hover(bx, by);
+      var containerOk = h.matchesId('gh-readme-body') && h.level() === 'container';
+      await h.hover(ex, ey);
+      var backBlockOk = h.matchesId('gh-extra-0') && h.level() === 'block';
+      await h.hover(bx, by);
+      var containerAgainOk = h.matchesId('gh-readme-body') && h.level() === 'container';
       return JSON.stringify({
-        ok: true, hoverOk: hoverOk, expanded: expanded, containerOk: containerOk,
-        levelExpanded: levelExpanded, shrunk: shrunk, blockOk: blockOk,
-        levelBlock: levelBlock, expandedAgain: expandedAgain,
+        ok: true, hoverOk: hoverOk, blankHitArticle: blankHit === article,
+        containerOk: containerOk, backBlockOk: backBlockOk,
         containerAgainOk: containerAgainOk
       });
     })()`);
     const ghLongExpand = typeof ghLongExpandRaw === 'string' && ghLongExpandRaw.startsWith('{')
       ? JSON.parse(ghLongExpandRaw) : null;
-    check('长 README：悬停段落按 ] 放大到整篇 article、按 [ 缩回单段、再按 ] 回到整篇',
+    check('长 README：悬停段落只框单段；移到 article 留白自动框整篇容器（无需按键）；移回段落恢复单段',
       !!ghLongExpand && ghLongExpand.ok === true && ghLongExpand.hoverOk === true &&
-        ghLongExpand.expanded === true && ghLongExpand.containerOk === true &&
-        ghLongExpand.levelExpanded === 'container' && ghLongExpand.shrunk === true &&
-        ghLongExpand.blockOk === true && ghLongExpand.levelBlock === 'block' &&
-        ghLongExpand.expandedAgain === true && ghLongExpand.containerAgainOk === true,
+        ghLongExpand.blankHitArticle === true && ghLongExpand.containerOk === true &&
+        ghLongExpand.backBlockOk === true && ghLongExpand.containerAgainOk === true,
       JSON.stringify(ghLongExpand));
 
     const ghLongReqBefore = fixtureState.requests.length;
     await ghPage.evalInPage(`(function(){
-      var h = window.__ptProbe;
       var extra = document.getElementById('gh-extra-0');
-      var r = extra.getBoundingClientRect();
-      var x = Math.round(r.left + 8), y = Math.round(r.top + r.height / 2);
+      var article = document.getElementById('gh-readme-body');
+      var er = extra.getBoundingClientRect();
+      var ar = article.getBoundingClientRect();
+      var x = Math.round(ar.right - 40), y = Math.round(er.top + er.height / 2);
       document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
       document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
       document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
@@ -3520,7 +3525,7 @@ async function main() {
     await cdp.send('Target.closeTarget', { targetId: gpPage.targetId });
     await sleep(300);
 
-    // ==================== 4.3.4) 行间缝隙与留白退出（issue #99） ====================
+    // ==================== 4.3.4) 空白归属容器区域 + 区域外空白退出（区域选区模型） ====================
     const gapPage = await openPickerPage('/spacing-page', { width: 1000, height: 900 });
     check('行间缝隙：夹具页已加载且 page-translate 已注入',
       gapPage.injected === true, String(gapPage.injected));
@@ -3538,14 +3543,12 @@ async function main() {
       var bigB = document.getElementById('big-b').getBoundingClientRect();
       var gapBig = bigB.top - bigA.bottom;
       var smallX = Math.round(a.left + a.width / 2);
-      await h.hover(smallX, Math.round(a.bottom + Math.min(2, Math.max(0.5, gapSmall / 2))));
-      var smallNearAOk = h.matchesId('gap-a');
-      await h.hover(smallX, Math.round(b.top - Math.min(2, Math.max(0.5, gapSmall / 2))));
-      var smallNearBOk = h.matchesId('gap-b');
+      await h.hover(smallX, Math.round((a.bottom + b.top) / 2));
+      var smallGapGroupOk = h.matchesId('gap6-group') && h.level() === 'container';
       var bigX = Math.round(bigA.left + bigA.width / 2);
       var bigMidY = Math.round((bigA.bottom + bigB.top) / 2);
       await h.hover(bigX, bigMidY);
-      var bigGapHidden = h.hidden();
+      var bigGapGroupOk = h.matchesId('gap24-group') && h.level() === 'container';
       var sideX = 5;
       var sideY = Math.round(bigA.top + bigA.height / 2);
       await h.hover(sideX, sideY);
@@ -3554,31 +3557,32 @@ async function main() {
         ok: true,
         gapSmall: gapSmall,
         gapBig: gapBig,
-        smallNearAOk: smallNearAOk,
-        smallNearBOk: smallNearBOk,
-        bigGapHidden: bigGapHidden,
+        smallGapGroupOk: smallGapGroupOk,
+        bigGapGroupOk: bigGapGroupOk,
         sideBlankHidden: sideBlankHidden
       });
     })()`);
     const gapHover = typeof gapHoverRaw === 'string' && gapHoverRaw.startsWith('{')
       ? JSON.parse(gapHoverRaw) : null;
-    check('行间缝隙：flex gap 实际间距为 6px（≤8px）与 24px（>8px）',
+    check('行间缝隙：flex gap 实际间距为 6px 与 24px',
       !!gapHover && gapHover.ok === true &&
         gapHover.gapSmall > 0 && gapHover.gapSmall <= 8 && gapHover.gapBig > 8,
       JSON.stringify(gapHover && { gapSmall: gapHover.gapSmall, gapBig: gapHover.gapBig }));
-    check('行间缝隙：≤8px 段落缝隙命中紧邻段落',
-      !!gapHover && gapHover.ok === true && gapHover.smallNearAOk === true && gapHover.smallNearBOk === true,
-      JSON.stringify(gapHover && { smallNearAOk: gapHover.smallNearAOk, smallNearBOk: gapHover.smallNearBOk }));
-    check('行间缝隙：>8px 段落留白与页面侧边留白不出框（绝不跨区吸附）',
-      !!gapHover && gapHover.ok === true && gapHover.bigGapHidden === true && gapHover.sideBlankHidden === true,
-      JSON.stringify(gapHover && { bigGapHidden: gapHover.bigGapHidden, sideBlankHidden: gapHover.sideBlankHidden }));
+    check('空白归属区域：段落缝隙（6px / 24px）落在所在分组容器内 → 高亮分组容器',
+      !!gapHover && gapHover.ok === true && gapHover.smallGapGroupOk === true &&
+        gapHover.bigGapGroupOk === true,
+      JSON.stringify(gapHover && {
+        smallGapGroupOk: gapHover.smallGapGroupOk, bigGapGroupOk: gapHover.bigGapGroupOk
+      }));
+    check('页面侧边空白（不属于任何容器）不出框',
+      !!gapHover && gapHover.ok === true && gapHover.sideBlankHidden === true,
+      JSON.stringify(gapHover && { sideBlankHidden: gapHover.sideBlankHidden }));
 
     const gapReqBeforeClick = fixtureState.requests.length;
     const gapClickRaw = await gapPage.evalInPage(`(function(){
       var bigA = document.getElementById('big-a').getBoundingClientRect();
-      var bigB = document.getElementById('big-b').getBoundingClientRect();
-      var x = Math.round(bigA.left + bigA.width / 2);
-      var y = Math.round((bigA.bottom + bigB.top) / 2);
+      var x = 5;
+      var y = Math.round(bigA.top + bigA.height / 2);
       document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
       document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
       document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
@@ -3592,35 +3596,55 @@ async function main() {
     try { gapClick = JSON.parse(gapClickRaw); } catch { /* ignore */ }
     await sleep(400);
     const gapReqAfterClick = fixtureState.requests.length;
-    check('行间缝隙：点击 >8px 留白立即退出、零误发请求、零译文',
+    check('点击区域外空白立即退出、零误发请求、零译文',
       !!gapClick && gapClick.pickerActive === false && gapClick.translations === 0 &&
         gapReqAfterClick === gapReqBeforeClick,
       JSON.stringify({ click: gapClick, before: gapReqBeforeClick, after: gapReqAfterClick }));
 
     await enterPickerOn('/spacing-page', swSessionForPicker);
     const gapShown2 = await waitForOverlay(gapPage);
-    const gapSideReqBefore = fixtureState.requests.length;
-    const gapSideClickRaw = await gapPage.evalInPage(`(function(){
+    await sleep(150);
+    const gapReqBeforeGroupClick = fixtureState.requests.length;
+    await gapPage.evalInPage(`(function(){
       var bigA = document.getElementById('big-a').getBoundingClientRect();
-      var x = 5;
-      var y = Math.round(bigA.top + bigA.height / 2);
+      var bigB = document.getElementById('big-b').getBoundingClientRect();
+      var x = Math.round(bigA.left + bigA.width / 2);
+      var y = Math.round((bigA.bottom + bigB.top) / 2);
       document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
       document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
       document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
       document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
-      return JSON.stringify({
-        pickerActive: !!document.querySelector('.ai-picker-overlay'),
-        translations: document.querySelectorAll('.ai-translation').length
-      });
+      return 'clicked';
     })()`);
-    let gapSideClick = null;
-    try { gapSideClick = JSON.parse(gapSideClickRaw); } catch { /* ignore */ }
+    let gapGroupDone = null;
+    for (let i = 0; i < 80; i++) {
+      await sleep(150);
+      const raw = await gapPage.evalInPage(`JSON.stringify({
+        aTranslated: document.getElementById('big-a').getAttribute('data-ai-translated'),
+        bTranslated: document.getElementById('big-b').getAttribute('data-ai-translated'),
+        aInserted: document.getElementById('big-a').nextElementSibling &&
+          document.getElementById('big-a').nextElementSibling.classList.contains('ai-translation'),
+        bInserted: document.getElementById('big-b').nextElementSibling &&
+          document.getElementById('big-b').nextElementSibling.classList.contains('ai-translation'),
+        pickerActive: !!document.querySelector('.ai-picker-overlay')
+      })`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        const parsed = JSON.parse(raw);
+        gapGroupDone = parsed;
+        if (parsed.aTranslated === 'true' && parsed.bTranslated === 'true' &&
+            parsed.aInserted && parsed.bInserted && parsed.pickerActive === false) break;
+      }
+    }
     await sleep(300);
-    check('行间缝隙：点击页面侧边大留白立即退出、零误发请求',
-      gapShown2 === true && !!gapSideClick && gapSideClick.pickerActive === false &&
-        gapSideClick.translations === 0 && fixtureState.requests.length === gapSideReqBefore,
-      JSON.stringify({ shown: gapShown2, click: gapSideClick,
-        before: gapSideReqBefore, after: fixtureState.requests.length }));
+    const gapGroupReqs = fixtureState.requests.slice(gapReqBeforeGroupClick);
+    check('点击分组留白批量翻译容器内全部段落（2 段各 1 次请求）',
+      gapShown2 === true && !!gapGroupDone &&
+        gapGroupDone.aTranslated === 'true' && gapGroupDone.bTranslated === 'true' &&
+        gapGroupDone.aInserted === true && gapGroupDone.bInserted === true &&
+        gapGroupDone.pickerActive === false &&
+        requestsFor(GAP_BIG_A).length === 1 && requestsFor(GAP_BIG_B).length === 1 &&
+        gapGroupReqs.length === 2,
+      JSON.stringify({ done: gapGroupDone, reqs: gapGroupReqs.map((r) => r.text) }));
     await cdp.send('Target.closeTarget', { targetId: gapPage.targetId });
     await sleep(300);
 
@@ -3730,7 +3754,7 @@ async function main() {
       var leafOk = h.matchesId('spa-a') && h.level() === 'block' && !h.matchesId('spa-card');
       var card = document.getElementById('spa-card').getBoundingClientRect();
       await h.hover(Math.round(card.left + 6), Math.round(card.top + 6));
-      var cardPaddingHidden = h.hidden();
+      var cardPaddingRegionOk = h.matchesId('spa-card') && h.level() === 'container';
       await h.hover(a.x, a.y);
       var expandPrevented = h.press(']');
       await new Promise(function(r){ setTimeout(r, 50); });
@@ -3756,7 +3780,7 @@ async function main() {
       return JSON.stringify({
         ok: true,
         leafOk: leafOk,
-        cardPaddingHidden: cardPaddingHidden,
+        cardPaddingRegionOk: cardPaddingRegionOk,
         expandPrevented: expandPrevented,
         expandedOk: expandedOk,
         stayTopOk: stayTopOk,
@@ -3774,10 +3798,10 @@ async function main() {
     })()`);
     const spaBasic = typeof spaBasicRaw === 'string' && spaBasicRaw.startsWith('{')
       ? JSON.parse(spaBasicRaw) : null;
-    check('全 div SPA：默认只框叶子文本 div（单段），不框整张卡片；卡片大留白不出框',
+    check('全 div SPA：悬停文本只框叶子 div（单段）；卡片留白自动归属卡片容器（不框 main/body）',
       !!spaBasic && spaBasic.ok === true && spaBasic.leafOk === true &&
-        spaBasic.cardPaddingHidden === true,
-      JSON.stringify(spaBasic && { leafOk: spaBasic.leafOk, cardPaddingHidden: spaBasic.cardPaddingHidden }));
+        spaBasic.cardPaddingRegionOk === true,
+      JSON.stringify(spaBasic && { leafOk: spaBasic.leafOk, cardPaddingRegionOk: spaBasic.cardPaddingRegionOk }));
     check('全 div SPA：按 ] 放大到卡片容器（到顶不吞键）；按 [ 缩回叶子块',
       !!spaBasic && spaBasic.ok === true && spaBasic.expandPrevented === true &&
         spaBasic.expandedOk === true && spaBasic.stayTopOk === true &&
