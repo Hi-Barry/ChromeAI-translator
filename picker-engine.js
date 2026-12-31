@@ -7,11 +7,13 @@
  * 三级语义块模型：
  *   1. 显式原子语义块：P/H1-H6/LI/TD/TH/BLOCKQUOTE/SUMMARY/DT/DD/FIGCAPTION/CAPTION
  *   2. 隐式叶子文本块：DIV/SECTION/ARTICLE/ASIDE（以及无文本块祖先时的 SPAN）
- *   3. 可升级分组容器：包住 2..MAX_CONTAINER_BLOCKS 个原子块的非外壳祖先，
+ *   3. 可升级分组容器：包住 2..MAX_CONTAINER_BLOCKS 个原子块的非外壳祖先
+ *      （正文根 ARTICLE / role=article 最多 MAX_CONTENT_ROOT_BLOCKS 个块，
+ *      否则长 README 这类整篇正文会被块数上限挡掉），
  *      只在主动 expandSelection 时使用，绝不参与悬停自动命中
  *
  * 公开接口：
- *   PickerEngine.MAX_CONTAINER_BLOCKS / EDGE_TOLERANCE_PX /
+ *   PickerEngine.MAX_CONTAINER_BLOCKS / MAX_CONTENT_ROOT_BLOCKS / EDGE_TOLERANCE_PX /
  *                MIN_NATURAL_LETTERS / MIN_TEXT_LENGTH / CONTAINER_KEEP_MARGIN_PX
  *   PickerEngine.createPickerEngine(options?) -> Engine
  *     Engine.collectBlocks(root?, options?) -> Block[]
@@ -47,6 +49,9 @@ var PickerEngine = (function () {
   // ==================== 公开常量 ====================
 
   var MAX_CONTAINER_BLOCKS = 30;
+  // 正文根容器（ARTICLE / role=article）是整篇正文的天然边界，不受 30 块的分组上限
+  // 限制：真实 GitHub README 动辄上百个段落/表格单元格，否则整个 README 无法一次框选。
+  var MAX_CONTENT_ROOT_BLOCKS = 500;
   var EDGE_TOLERANCE_PX = 8;
   var MIN_NATURAL_LETTERS = 2;
   var MIN_TEXT_LENGTH = 2;
@@ -1211,11 +1216,14 @@ var PickerEngine = (function () {
       }
       var containerBlocksMap = new Map();
       rawContainers.forEach(function (list, container) {
-        if (list.length < 2 || list.length > MAX_CONTAINER_BLOCKS) return;
         var tag = getTag(container);
+        var role = getRole(container);
         if (!ALLOWED_CONTAINER_TAGS[tag]) return;
         if (analysis.landmarkSubtree.has(container)) return;
-        if (getRole(container) === 'main') return;
+        if (role === 'main') return;
+        var isContentRoot = tag === 'ARTICLE' || role === 'article';
+        var maxBlocks = isContentRoot ? MAX_CONTENT_ROOT_BLOCKS : MAX_CONTAINER_BLOCKS;
+        if (list.length < 2 || list.length > maxBlocks) return;
         containerBlocksMap.set(container, list);
       });
       for (var r = 0; r < records.length; r++) {
@@ -1537,6 +1545,7 @@ var PickerEngine = (function () {
 
   return {
     MAX_CONTAINER_BLOCKS: MAX_CONTAINER_BLOCKS,
+    MAX_CONTENT_ROOT_BLOCKS: MAX_CONTENT_ROOT_BLOCKS,
     EDGE_TOLERANCE_PX: EDGE_TOLERANCE_PX,
     MIN_NATURAL_LETTERS: MIN_NATURAL_LETTERS,
     MIN_TEXT_LENGTH: MIN_TEXT_LENGTH,

@@ -1,6 +1,6 @@
 # 仓库指南
 
-> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.11.3（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
+> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.11.4（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
 
 ---
 
@@ -61,7 +61,7 @@ manifest.json
  │    ├── delta-buffer.js — 增量合并缓冲（50ms 节流，完成时整段写一次）
  │    ├── prefetch-policy.js — 预取策略（shouldPrefetch/decide：码点 ≤100 门槛 + 开关/生效模式门控；createPrefetchGuard：进行中/已完成去重状态机；getSharedLimiter：全页共享 6 路总并发、其中预取最多 2 路）
  │    ├── code-fragments.js — 内联 <code> 占位符（翻译前占位、译文还原）
- │    ├── picker-engine.js — 区块选区引擎（双模式加载，纯逻辑）：三级语义块（显式原子语义块 / 隐式叶子文本块 / 可升级分组容器）、控件附属文本与隐藏文本过滤（aria-labelledby/describedby 引用 id 的 O(1) Set）、可翻译文本提取（行内 <code> 占位 + 自然语言校验，纯代码跳过）、快照几何命中（8px 行间容差，绝不远距离吸附）与容器主动升降级（2..30 块，避开 nav/main/站点外壳）
+ │    ├── picker-engine.js — 区块选区引擎（双模式加载，纯逻辑）：三级语义块（显式原子语义块 / 隐式叶子文本块 / 可升级分组容器）、控件附属文本与隐藏文本过滤（aria-labelledby/describedby 引用 id 的 O(1) Set）、可翻译文本提取（行内 <code> 占位 + 自然语言校验，纯代码跳过）、快照几何命中（8px 行间容差，绝不远距离吸附）与容器主动升降级（普通分组容器 2..30 块，正文根 ARTICLE / role=article 最多 500 块以便整篇 README 一次放大；避开 nav/main/站点外壳）
  │    ├── toast.js — 页面轻提示唯一实现（Toast.show，info/warn/error 三色）
  │    └── message-utils.js — 消息协议（handleTabMessage 广播核对 / isExtensionPage）
  │    （共享模块只在唯一的 content_scripts[0] 中按依赖顺序声明一次；重复声明会重复执行，
@@ -316,7 +316,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | `background.js` | Service Worker：翻译路由/执行、PDF 拦截、右键菜单、侧边栏 |
 | `content.js` | Content Script：文本选择弹窗、CSS 适配、拖动/缩放（缓存经缓存上下文模块）；选区入口只接受 `event.isTrusted === true` 的真实 mouseup（合成事件不弹图标、不预取） |
 | `page-translate.js` | 区块选区翻译编排：Picker Mode 生命周期（事件、覆盖层、滚动/缩放刷新、DOM 变更防抖重建、rAF 合帧）、FAB 三项菜单、PDF 文本层段落模型、整页收集与 `translateBlocks()` 批量（每批 5 块，请求经全页共享限流器）；语义块识别/文本提取/命中/升降级全部委托 `picker-engine.js` |
-| `picker-engine.js` | 区块选区引擎（共享纯逻辑，双模式加载，node 可测）：三级语义块（显式原子语义块 / 隐式叶子文本块 / 可升级分组容器 2..30 块，避开 nav/main/站点外壳）、控件附属文本与隐藏文本过滤（`aria-labelledby`/`aria-describedby` 引用 id 建 O(1) `Set`）、可翻译文本提取（行内 `<code>` 占位 + 自然语言校验，纯代码跳过）、快照索引与 8px 行间容差命中（禁区立即返回空，绝不远距离吸附）、容器主动升降级（`expandSelection`）；`extractText` 供选区点击、整页翻译与选段预取同源取文本。声明顺序守卫见 `tests/code-health.test.js`（manifest 与 pdf-viewer.html 各一次，`code-fragments.js` 之后、`page-translate.js` 之前） |
+| `picker-engine.js` | 区块选区引擎（共享纯逻辑，双模式加载，node 可测）：三级语义块（显式原子语义块 / 隐式叶子文本块 / 可升级分组容器：普通容器 2..30 块，正文根 ARTICLE / role=article 最多 500 块，避开 nav/main/站点外壳）、控件附属文本与隐藏文本过滤（`aria-labelledby`/`aria-describedby` 引用 id 建 O(1) `Set`）、可翻译文本提取（行内 `<code>` 占位 + 自然语言校验，纯代码跳过）、快照索引与 8px 行间容差命中（禁区立即返回空，绝不远距离吸附）、容器主动升降级（`expandSelection`）；`extractText` 供选区点击、整页翻译与选段预取同源取文本。声明顺序守卫见 `tests/code-health.test.js`（manifest 与 pdf-viewer.html 各一次，`code-fragments.js` 之后、`page-translate.js` 之前） |
 | `image-translate.js` | 截图 OCR 翻译：PDF canvas/ captureVisibleTab/ 页面元素三种截图 |
 | `text-split.js` | 共享纯逻辑：句子切分（中英文标点 + 缩写豁免）与 2000 字符阈值 |
 | `code-fragments.js` | 内联 `<code>` 占位符模块：翻译前占位、译文还原，混合块中代码片段保持原样 |
