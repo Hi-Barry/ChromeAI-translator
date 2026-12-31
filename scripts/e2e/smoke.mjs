@@ -84,8 +84,8 @@ const CONTROL_MIXED_TEXT =
   'A normal paragraph inside the mixed container must still be translated even though ' +
   'a copy control tooltip lives beside it in the same box.';
 
-// GitHub 风格 README 选区定位（issue #95）：外层卡片、README/License 页签栏、
-// 带 clipboard 类名的正文包装 div、article.markdown-body（标题/段落/链接/表格/行内代码单元格）。
+// GitHub 风格 README 选区定位（issue #95 / #99）：外层卡片、README/License 页签栏、
+// 带 clipboard 类名的正文包装 div、article.markdown-body（标题/段落/链接/纯链接段落/表格/行内代码单元格）。
 const GH_README_TITLE = 'transitions-agent';
 const GH_README_PARA = 'This README paragraph links to the';
 const GH_README_LINK = 'documentation';
@@ -93,9 +93,61 @@ const GH_README_PARA_TAIL = 'for install steps.';
 const GH_README_PARA_TEXT = `${GH_README_PARA} ${GH_README_LINK} ${GH_README_PARA_TAIL}`;
 const GH_README_CELL_PLAIN = 'Plain table cell content.';
 const GH_README_CELL_CODE = 'npx transitions-agent';
+const GH_README_LINKS_A = 'One';
+const GH_README_LINKS_B = 'Two';
+const GH_README_LINKS_TEXT = `${GH_README_LINKS_A} · ${GH_README_LINKS_B}`;
+const GH_README_CELL_MIXED_CODE = 'npm install';
+const GH_README_CELL_MIXED_REQUEST = `Run [[c0]] to start.`;
+const GH_README_CELL_MIXED_DISPLAY = `Run ${GH_README_CELL_MIXED_CODE} to start.`;
 // 超过预取码点门槛（>100），避免选段预取顺带发请求干扰「tooltip 不出框」断言
 const GH_CLASS_TOOLTIP_TEXT =
   'Copy code to clipboard from the header actions of this snippet block (long tooltip label kept beyond the prefetch threshold).';
+
+// 主夹具的「小尺寸绝对定位普通卡片」（issue #99 废除几何一刀切）：必须被整页翻译
+const ABS_SHORT_TEXT = 'Floating release note.';
+
+// 通用非 GitHub 页面（issue #99：无 article / 无 markdown-body）：导航链接、正文内链接、
+// 纯链接段落/列表、普通 header/footer、小尺寸 absolute 卡片/图注、混合/纯代码表格单元格。
+const GP_NAV_LINK = 'Blog Home';
+const GP_HEAD_TITLE = 'Blog Title';
+const GP_HEAD_SUB = 'Subtitle text for header';
+const GP_HEAD_LINK = 'Sign in';
+const GP_PARA_TEXT = 'This paragraph has an inline documentation link inside it.';
+const GP_LINKS_TEXT = 'Reference One · Reference Two';
+const GP_REF_ONE = 'List Link One';
+const GP_REF_TWO = 'List Link Two';
+const GP_FLOAT_TEXT = 'Floating release note card.';
+const GP_CAPTION_TEXT = 'Figure 1 floating caption.';
+const GP_CELL_PLAIN = 'Plain cell content text.';
+const GP_CELL_CODE = 'npx my-cli';
+const GP_PURE_CODE = 'npx foo';
+const GP_MIXED_CODE_REQUEST = 'Run [[c0]] to start the app.';
+const GP_MIXED_CODE_DISPLAY = 'Run npm install to start the app.';
+const GP_FOOT_LINK = 'Privacy Policy';
+
+// 行间缝隙夹具（issue #99：≤8px 缝隙命中共容差；>8px 留白隐藏且点击退出）
+const GAP_SMALL_A = 'First paragraph near a small gap.';
+const GAP_SMALL_B = 'Second paragraph after a six pixel gap.';
+const GAP_BIG_A = 'First paragraph before a large gap.';
+const GAP_BIG_B = 'Second paragraph after a wide gap.';
+
+// 折叠 details 夹具（issue #99）
+const DETAILS_SUMMARY = 'Closed panel summary text';
+const DETAILS_HIDDEN = 'Hidden paragraph inside closed details.';
+const DETAILS_OPEN_SUMMARY = 'Open panel summary text';
+const DETAILS_OPEN_PARA = 'Visible paragraph inside open details.';
+
+// 全 div SPA + 主动升降级容器夹具（issue #99）
+const SPA_A = 'First leaf paragraph text in the card.';
+const SPA_B = 'Second leaf paragraph text in the card.';
+const SPA_C = 'Third leaf paragraph text in the card.';
+const SPA_OUTSIDE = 'Outside paragraph text below the card.';
+const SPA_BUTTON_TEXT = 'Copy';
+
+// 长页滚动对齐 + fixed 祖先卡片夹具（issue #99）
+const LONG_A = 'First long page paragraph at the top of the viewport.';
+const LONG_B = 'Second long page paragraph revealed after scrolling.';
+const FIXED_PARA = 'Fixed card paragraph text.';
 
 // 侧边栏流式（spec #72「侧边栏流式」）：侧边栏页当普通标签页打开，结果区按 50ms 合并逐片增长，
 // 期间输入框与「翻译」按钮的屏幕坐标必须一点不动，完成后移除流式类恢复自然高度。
@@ -335,7 +387,7 @@ function startFixture() {
 <p id="prefetch-inflight">${PREFETCH_INFLIGHT_TEXT}</p>
 <div class="code-wrap">
   <pre><code>go build -o lattice ./cmd/server</code></pre>
-  <div class="hover-tip shown" id="tip">Copy code to clipboard</div>
+  <div class="hover-tip shown" id="tip" role="tooltip">Copy code to clipboard</div>
   <div class="sr-only" id="sr">Copy code to clipboard</div>
   <div role="tooltip" id="role-tip">Copy code to clipboard</div>
   <div aria-hidden="true" id="aria-hidden">Copy code to clipboard</div>
@@ -351,6 +403,7 @@ function startFixture() {
 <div style="position:absolute;left:8px;bottom:8px;width:420px" id="abs-panel">
   <p id="abs-wide">This paragraph sits in a wide absolutely positioned panel and must still be translated.</p>
 </div>
+<div style="position:absolute;left:8px;top:8px;width:200px;height:36px" id="abs-short">${ABS_SHORT_TEXT}</div>
 </body></html>`;
 
   // 选段模式预取夹具（ticket #78）：首屏内 3 个短块 + 1 个超门槛块 + 1 个首屏外块。
@@ -459,11 +512,13 @@ function startFixture() {
     <article class="markdown-body" id="gh-readme-body">
       <h1 id="gh-title">${GH_README_TITLE}</h1>
       <p id="gh-desc">${GH_README_PARA} <a id="gh-link" href="https://example.com/docs">${GH_README_LINK}</a> ${GH_README_PARA_TAIL}</p>
+      <p id="gh-links"><a id="gh-links-a" href="#one">${GH_README_LINKS_A}</a> · <a id="gh-links-b" href="#two">${GH_README_LINKS_B}</a></p>
       <table>
         <tbody>
           <tr>
             <td id="gh-cell-plain">${GH_README_CELL_PLAIN}</td>
             <td id="gh-cell-code"><code>${GH_README_CELL_CODE}</code></td>
+            <td id="gh-cell-mixed">Run <code>${GH_README_CELL_MIXED_CODE}</code> to start.</td>
           </tr>
         </tbody>
       </table>
@@ -475,6 +530,144 @@ function startFixture() {
   <p id="gh-sidebar-desc">Repository sidebar description text.</p>
 </aside>
 </main>
+</body></html>`;
+
+  // 通用非 GitHub 页面（issue #99）：无 article、无 markdown-body。
+  // 覆盖导航链接/正文内链接/纯链接段落与列表/普通 header（标题可框、站点页眉链接不可框）/
+  // 小尺寸 absolute 信息卡片与图注/混合代码段落/纯代码单元格与纯代码段落。
+  const genericPageHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Generic Page</title>
+<style>
+  body { margin:0; padding:24px; font:16px/1.45 system-ui; max-width:720px; }
+  nav { display:flex; gap:12px; padding:8px; background:#f6f8fa; }
+  header { padding:8px 0 12px; }
+  header h1 { margin:0 0 4px; font-size:24px; }
+  header p { margin:0 0 4px; }
+  #gp-post { position:relative; padding-right:260px; min-height:460px; }
+  #gp-para { margin:0 0 12px; }
+  #gp-links { margin:0 0 12px; }
+  #gp-refs { margin:0 0 12px; }
+  #gp-float { position:absolute; right:0; top:150px; width:200px; height:36px; padding:6px; box-sizing:border-box; background:#fffbe6; border:1px solid #d0d7de; }
+  #gp-caption { position:absolute; right:0; top:230px; width:220px; height:28px; margin:0; background:#eef6ff; border:1px solid #d0d7de; }
+  table { border-collapse:collapse; margin:8px 0 12px; }
+  td { border:1px solid #d0d7de; padding:8px 10px; }
+  code { background:#f6f8fa; padding:1px 4px; }
+  footer { padding-top:12px; }
+</style></head>
+<body>
+<nav id="gp-nav"><a id="gp-nav-link" href="#home">${GP_NAV_LINK}</a><a id="gp-nav-link2" href="#archive">Archive</a></nav>
+<header id="gp-head">
+  <h1 id="gp-head-title">${GP_HEAD_TITLE}</h1>
+  <p id="gp-head-sub">${GP_HEAD_SUB}</p>
+  <a id="gp-head-link" href="#signin">${GP_HEAD_LINK}</a>
+</header>
+<main id="gp-main">
+  <div class="post" id="gp-post">
+    <p id="gp-para">This paragraph has an inline <a id="gp-link" href="#doc">documentation link</a> inside it.</p>
+    <p id="gp-links"><a id="gp-links-a" href="#x">Reference One</a> · <a id="gp-links-b" href="#y">Reference Two</a></p>
+    <ul id="gp-refs">
+      <li id="gp-ref-one"><a id="gp-ref-one-link" href="#r1">${GP_REF_ONE}</a></li>
+      <li id="gp-ref-two"><a id="gp-ref-two-link" href="#r2">${GP_REF_TWO}</a></li>
+    </ul>
+    <p id="gp-mixed-code">Run <code>npm install</code> to start the app.</p>
+    <p id="gp-pure-code"><code>${GP_PURE_CODE}</code></p>
+    <table>
+      <tbody>
+        <tr>
+          <td id="gp-cell-code"><code>${GP_CELL_CODE}</code></td>
+          <td id="gp-cell-plain">${GP_CELL_PLAIN}</td>
+        </tr>
+      </tbody>
+    </table>
+    <div id="gp-float">${GP_FLOAT_TEXT}</div>
+    <p id="gp-caption">${GP_CAPTION_TEXT}</p>
+  </div>
+</main>
+<footer id="gp-foot"><a id="gp-foot-link" href="#privacy">${GP_FOOT_LINK}</a></footer>
+</body></html>`;
+
+  // 行间缝隙与留白夹具（issue #99）：用 flex column + gap 精确制造 6px / 24px 间距（不受 margin 折叠影响）。
+  const spacingHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Spacing Page</title>
+<style>
+  body { margin:0; padding:24px; font:16px/1.45 system-ui; }
+  .group { width:420px; }
+  .gap6 { display:flex; flex-direction:column; gap:6px; }
+  .gap24 { display:flex; flex-direction:column; gap:24px; margin-top:40px; }
+  .group p { margin:0; }
+</style></head>
+<body>
+<div class="group gap6" id="gap6-group">
+  <p id="gap-a">${GAP_SMALL_A}</p>
+  <p id="gap-b">${GAP_SMALL_B}</p>
+</div>
+<div class="group gap24" id="gap24-group">
+  <p id="big-a">${GAP_BIG_A}</p>
+  <p id="big-b">${GAP_BIG_B}</p>
+</div>
+<div style="height:900px"></div>
+</body></html>`;
+
+  // 折叠 details 夹具（issue #99）：折叠态只收集/命中 summary，展开后内部段落参与。
+  const detailsHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Details Page</title>
+<style>
+  body { margin:0; padding:24px; font:16px/1.45 system-ui; max-width:620px; }
+  #det-closed { padding-bottom:24px; }
+  summary { cursor:pointer; }
+  p { margin:8px 0; }
+</style></head>
+<body>
+<details id="det-closed">
+  <summary id="det-summary">${DETAILS_SUMMARY}</summary>
+  <p id="det-hidden">${DETAILS_HIDDEN}</p>
+</details>
+<details id="det-open" open>
+  <summary id="det-open-summary">${DETAILS_OPEN_SUMMARY}</summary>
+  <p id="det-open-para">${DETAILS_OPEN_PARA}</p>
+</details>
+</body></html>`;
+
+  // 全 div SPA + 卡片/提示框容器夹具（issue #99）：默认只框叶子 div；按 ]/方向键/Alt+滚轮放大到卡片，
+  // 点击批量翻译容器内全部叶子块；按 [/方向键缩回；鼠标大幅移出（命中容器外块或远空白）自动重置。
+  const divSpaHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Div SPA</title>
+<style>
+  body { margin:0; padding:40px; font:16px/1.45 system-ui; }
+  #spa-nav { display:flex; gap:12px; margin-bottom:16px; }
+  #spa-card { width:480px; padding:32px; background:#fff; border:1px solid #d0d7de; border-radius:8px; }
+  #spa-card .layout { display:flex; flex-direction:column; gap:12px; }
+  #spa-card .leaf { padding:4px 0; }
+  #spa-btn { margin-top:18px; }
+  #spa-outside { width:480px; padding:8px 0; margin:40px 0 0; }
+</style></head>
+<body>
+<div id="spa-shell">
+  <nav id="spa-nav"><a id="spa-nav-link" href="#">Nav Home</a></nav>
+  <main id="spa-main">
+    <div id="spa-card">
+      <div class="layout">
+        <div class="leaf" id="spa-a">${SPA_A}</div>
+        <div class="leaf" id="spa-b">${SPA_B}</div>
+        <div class="leaf" id="spa-c">${SPA_C}</div>
+      </div>
+      <button type="button" id="spa-btn">${SPA_BUTTON_TEXT}</button>
+    </div>
+    <p id="spa-outside">${SPA_OUTSIDE}</p>
+  </main>
+</div>
+</body></html>`;
+
+  // 长页滚动 + fixed 祖先卡片夹具（issue #99）：滚动后按最后指针重新命中；fixed 卡片内段落不随滚动偏移。
+  const longPageHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Long Page</title>
+<style>
+  body { margin:0; padding:0; font:16px/1.45 system-ui; width:700px; }
+  #long-a, #long-b { margin:0; padding:8px; width:420px; }
+  #long-b { margin-top:340px; }
+  #fixed-card { position:fixed; right:16px; top:120px; width:220px; padding:8px; background:#fff; border:1px solid #d0d7de; }
+  #fixed-card p { margin:0; }
+</style></head>
+<body>
+<p id="long-a">${LONG_A}</p>
+<p id="long-b">${LONG_B}</p>
+<div style="height:1400px"></div>
+<div id="fixed-card"><p id="fixed-para">${FIXED_PARA}</p></div>
 </body></html>`;
 
   // 内容脚本交互夹具（ticket #93）：图片选区 user-select / 剪贴板兜底 / 看门狗。
@@ -514,7 +707,9 @@ function startFixture() {
       return;
     }
     if (req.url === '/picker' || req.url === '/picker-cancel' || req.url === '/skeleton' ||
-        req.url === '/control-subtext' || req.url === '/interactions' || req.url === '/github-readme') {
+        req.url === '/control-subtext' || req.url === '/interactions' || req.url === '/github-readme' ||
+        req.url === '/generic-page' || req.url === '/spacing-page' || req.url === '/details-page' ||
+        req.url === '/div-spa' || req.url === '/long-page') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       const html = {
         '/picker': pickerHtml,
@@ -523,6 +718,11 @@ function startFixture() {
         '/control-subtext': controlSubtextHtml,
         '/interactions': interactionsHtml,
         '/github-readme': githubReadmeHtml,
+        '/generic-page': genericPageHtml,
+        '/spacing-page': spacingHtml,
+        '/details-page': detailsHtml,
+        '/div-spa': divSpaHtml,
+        '/long-page': longPageHtml,
       }[req.url];
       res.end(html);
       return;
@@ -888,6 +1088,39 @@ async function main() {
     check('选区翻译返回 mock 译文', translated === EXPECTED, String(translated));
     const popupText = await evalInWorld(`(document.getElementById('ai-translator-popup') || {}).innerText || ''`);
     check('弹窗渲染出译文', String(popupText).includes(EXPECTED), String(popupText).slice(0, 120));
+
+    // 弹窗布局/配色契约（原 interaction-guards / popup-layout 源码正则守卫 → 真实计算样式）
+    const popupStyleRaw = await evalInWorld(`(function(){
+      var popup = document.getElementById('ai-translator-popup');
+      if (!popup) return JSON.stringify({ exists: false });
+      var popupStyle = getComputedStyle(popup);
+      var textEl = popup.querySelector('.translated-text');
+      var textStyle = textEl ? getComputedStyle(textEl) : null;
+      var srcEl = popup.querySelector('.translator-src');
+      var srcStyle = srcEl ? getComputedStyle(srcEl) : null;
+      return JSON.stringify({
+        exists: true,
+        display: popupStyle.display,
+        overflowY: textStyle ? textStyle.overflowY : '',
+        minHeight: textStyle ? textStyle.minHeight : '',
+        color: textStyle ? textStyle.color : '',
+        avatar: !!popup.querySelector('.translator-avatar'),
+        srcExists: !!srcEl,
+        srcMarginLeft: srcStyle ? srcStyle.marginLeft : ''
+      });
+    })()`);
+    const popupStyle = typeof popupStyleRaw === 'string' && popupStyleRaw.startsWith('{')
+      ? JSON.parse(popupStyleRaw) : null;
+    check('弹窗布局：flex 列布局 + 译文区内部滚动（overflow-y:auto / min-height:0）',
+      !!popupStyle && popupStyle.exists === true &&
+        popupStyle.display === 'flex' && popupStyle.overflowY === 'auto' &&
+        popupStyle.minHeight === '0px',
+      JSON.stringify(popupStyle));
+    check('弹窗配色与气泡结构：正文固定高对比色、无头像列、原文气泡无左缩进',
+      !!popupStyle && popupStyle.color === 'rgb(43, 45, 66)' &&
+        popupStyle.avatar === false &&
+        (!popupStyle.srcExists || popupStyle.srcMarginLeft === '0px'),
+      JSON.stringify(popupStyle));
 
     // 4.0) 流式最小闭环：真实 SSE 分片 + 延迟 → 长连接增量 → 弹窗 DOM
     // 时刻用页面内 performance.now() 记录，避免 Node 侧轮询间隔掩盖先后关系。
@@ -1664,6 +1897,23 @@ async function main() {
     })()`);
     check('整页翻译：宽幅绝对定位面板内的正文仍翻译（阈值未误伤）', absWide === true, String(absWide));
 
+    // issue #99：废除「绝对/固定定位 + 小尺寸一律当 tooltip」的几何一刀切，普通小卡片必须可翻译；
+    // 真正的 tooltip 靠 role/aria/类名语义排除（#tip 已改用 role=tooltip）。
+    const absShortRaw = await evalInWorld(`(function(){
+      var el = document.getElementById('abs-short');
+      var next = el && el.nextElementSibling;
+      return JSON.stringify({
+        translated: !!(next && next.classList.contains('ai-translation')),
+        text: next ? String(next.textContent || '') : ''
+      });
+    })()`);
+    let absShort = null;
+    try { absShort = JSON.parse(absShortRaw); } catch { /* ignore */ }
+    check('整页翻译：小尺寸绝对定位普通卡片仍翻译（废除几何一刀切误杀）',
+      !!absShort && absShort.translated === true &&
+        absShort.text.includes('[译]' + ABS_SHORT_TEXT),
+      JSON.stringify(absShort));
+
     // 4.1.1) 祖先类名里含 clipboard/tooltip 不得让整块正文被跳过（GitHub README 回归）
     const readmePara = await evalInWorld(`(function(){
       var el = document.getElementById('readme-para');
@@ -1710,10 +1960,16 @@ async function main() {
     };
 
     /** 打开一个夹具页，并等 page-translate 注入完成（隔离世界里的加载标志） */
-    const openPickerPage = async (pathname) => {
+    const openPickerPage = async (pathname, viewport) => {
       const target = await cdp.send('Target.createTarget', { url: 'about:blank' });
       const targetId = target.result.targetId;
       const sessionId = (await cdp.send('Target.attachToTarget', { targetId, flatten: true })).result.sessionId;
+      if (viewport) {
+        // 部分夹具（GitHub README 表格 / 长页 / SPA）需要更高视口，保证断言点都在可视区域内
+        await cdp.send('Emulation.setDeviceMetricsOverride', {
+          width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: false,
+        }, sessionId);
+      }
       const created = [];
       const previousOnEvent = cdp.onEvent;
       cdp.onEvent = (msg) => {
@@ -1931,6 +2187,95 @@ async function main() {
       slowTotalAfter === slowTotalAtEscape, `atEscape=${slowTotalAtEscape} after=${slowTotalAfter}`);
     await cdp.send('Target.closeTarget', { targetId: cancelPickPage.targetId });
 
+    // (10.4) revert-page-translate：还原整页时立即退出选区模式、中止在途预取并清理译文 DOM
+    const revertPickPage = await openPickerPage('/picker-cancel');
+    check('还原整页：夹具页已加载且 page-translate 已注入',
+      revertPickPage.injected === true, String(revertPickPage.injected));
+    const revertCountsBefore = slowTexts.map((t) => requestsFor(t).length);
+    await enterPickerOn('/picker-cancel', swSessionForPicker);
+    let revertPickerShown = false;
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      if ((await revertPickPage.evalInPage(`!!document.querySelector('.ai-picker-overlay')`)) === true) {
+        revertPickerShown = true;
+        break;
+      }
+    }
+    let revertStarted = 0;
+    for (let i = 0; i < 80; i++) {
+      await sleep(100);
+      revertStarted = slowTexts.reduce((sum, t, idx) => sum + (requestsFor(t).length - revertCountsBefore[idx]), 0);
+      if (revertStarted >= 2) break;
+    }
+    check('还原整页：选段模式已生效且 2 条预取在途（第 3 条排队）',
+      revertPickerShown === true && revertStarted === 2,
+      JSON.stringify({ shown: revertPickerShown, started: revertStarted }));
+    await sleep(600); // 让慢速 SSE 真正开始吐分片，此时中止才有可观测的「连接提前关闭」
+    // 模拟页面上已有译文的 DOM（还原必须清掉译文块与原文标记）
+    await revertPickPage.evalInPage(`(function(){
+      var p = document.getElementById('ck-a');
+      if (!p) return 'no-target';
+      var fake = document.createElement('p');
+      fake.className = 'ai-translation';
+      fake.textContent = 'fake translation';
+      p.after(fake);
+      p.setAttribute('data-ai-translated', 'true');
+      return 'ok';
+    })()`);
+    const revertClosesBefore = fixtureState.earlyCloses;
+    const revertMsgRaw = await cdp.send('Runtime.evaluate', {
+      expression: `new Promise(function(resolve){
+        chrome.tabs.query({}, function(tabs){
+          var t = tabs.find(function(x){
+            var u = String(x.url || '').split('?')[0];
+            return u.endsWith('/picker-cancel');
+          });
+          if (!t) return resolve('no-tab');
+          chrome.tabs.sendMessage(t.id, { action: 'revert-page-translate' }, function(response){
+            resolve(JSON.stringify({ response: response || null,
+              lastError: chrome.runtime.lastError ? chrome.runtime.lastError.message : null }));
+          });
+        });
+      })`,
+      returnByValue: true,
+      awaitPromise: true,
+    }, swSessionForPicker);
+    const revertMsg = typeof revertMsgRaw.result?.result?.value === 'string' &&
+      revertMsgRaw.result.result.value.startsWith('{')
+      ? JSON.parse(revertMsgRaw.result.result.value) : null;
+    check('还原整页：revert-page-translate 消息已送达页面',
+      !!revertMsg && revertMsg.response && revertMsg.response.success === true &&
+        revertMsg.lastError === null,
+      JSON.stringify(revertMsg));
+    let revertAborted = 0;
+    for (let i = 0; i < 60; i++) {
+      await sleep(100);
+      revertAborted = slowTexts.filter((t, idx) =>
+        (requestsFor(t)[revertCountsBefore[idx]] || {}).earlyClose === true).length;
+      if (revertAborted === 2) break;
+    }
+    check('还原整页：在途的两条预取被真正中止（mock 观测到连接提前关闭）',
+      fixtureState.earlyCloses > revertClosesBefore && revertAborted === 2,
+      `earlyCloses ${revertClosesBefore} → ${fixtureState.earlyCloses} aborted=${revertAborted}`);
+    const revertTotalAtDone = slowTexts.reduce((sum, t) => sum + requestsFor(t).length, 0);
+    await sleep(700);
+    const revertTotalAfter = slowTexts.reduce((sum, t) => sum + requestsFor(t).length, 0);
+    check('还原整页：排队中的第三条预取不再发车',
+      revertTotalAfter === revertTotalAtDone, `atDone=${revertTotalAtDone} after=${revertTotalAfter}`);
+    const revertDomRaw = await revertPickPage.evalInPage(`JSON.stringify({
+      active: !!document.querySelector('.ai-picker-overlay'),
+      translations: document.querySelectorAll('.ai-translation').length,
+      translatedFlags: document.querySelectorAll('[data-ai-translated]').length
+    })`);
+    const revertDom = typeof revertDomRaw === 'string' && revertDomRaw.startsWith('{')
+      ? JSON.parse(revertDomRaw) : null;
+    check('还原整页：退出选区模式并清空译文块/译文标记',
+      !!revertDom && revertDom.active === false &&
+        revertDom.translations === 0 && revertDom.translatedFlags === 0,
+      JSON.stringify(revertDom));
+    await cdp.send('Target.closeTarget', { targetId: revertPickPage.targetId });
+    await sleep(300);
+
     // ==================== 4.3.1) 控件附属文本按子树过滤（issue #82 / ticket #83） ====================
     // GitHub 复制控件：普通包装 <div> 包住 <button aria-labelledby> + tooltip <span>。
     // 选区翻译（悬停高亮 / 点击区块）与整页翻译都不得把包装容器当正文，也不得翻译/请求 tooltip 文案；
@@ -2024,7 +2369,8 @@ async function main() {
         requestsFor(GITHUB_TOOLTIP_TEXT).length === 0,
       JSON.stringify({ after: controlAfter, requests: requestsFor(GITHUB_TOOLTIP_TEXT).length }));
 
-    // 同一容器里还有正常段落：悬停/点击混排容器只翻译该正文段落，不因内部含 tooltip 整块跳过
+    // 同一容器里还有正常段落：issue #99 新规则下容器内边距（12px > 8px）留白不出框、点击退出零请求；
+    // 悬停/点击正文段落本身体只翻译该段落，不因内部含 tooltip 整块跳过。
     const mixedEntered = await enterPickerOn('/control-subtext', swSessionForPicker);
     let mixedPickerShown = false;
     for (let i = 0; i < 40; i++) {
@@ -2037,27 +2383,53 @@ async function main() {
     check('控件附属文本：重新进入选段模式（混排容器用例）',
       mixedEntered === 'sent' && mixedPickerShown === true,
       JSON.stringify({ sent: mixedEntered, shown: mixedPickerShown }));
-    const mixedHoverRaw = await controlPage.evalInPage(`(function(){
+    const mixedHoverRaw = await controlPage.evalInPage(`(async function(){
+      var overlay = document.querySelector('.ai-picker-overlay');
+      function hidden() {
+        return !!overlay && getComputedStyle(overlay).display === 'none';
+      }
+      function targetMatches(id) {
+        var el = document.getElementById(id);
+        if (!overlay || !el) return false;
+        if (getComputedStyle(overlay).display === 'none') return false;
+        var r = el.getBoundingClientRect();
+        return Math.abs(parseFloat(overlay.style.left) - (r.left + window.scrollX)) <= 1 &&
+          Math.abs(parseFloat(overlay.style.top) - (r.top + window.scrollY)) <= 1 &&
+          Math.abs(parseFloat(overlay.style.width) - r.width) <= 1 &&
+          Math.abs(parseFloat(overlay.style.height) - r.height) <= 1;
+      }
+      function hover(x, y) {
+        document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+        return new Promise(function(r){ setTimeout(r, 60); });
+      }
       var container = document.getElementById('gh-mixed');
       if (!container) return JSON.stringify({ ok: false, reason: 'NO_CONTAINER' });
       var r = container.getBoundingClientRect();
-      var x = Math.round(r.left + 4), y = Math.round(r.top + 4);
-      var hit = document.elementFromPoint(x, y);
-      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
-      var overlay = document.querySelector('.ai-picker-overlay');
+      var px = Math.round(r.left + 4), py = Math.round(r.top + 4);
+      var hitPadding = document.elementFromPoint(px, py);
+      await hover(px, py);
+      var paddingHidden = hidden();
+      var para = document.getElementById('gh-mixed-para');
+      var pr = para.getBoundingClientRect();
+      await hover(Math.round(pr.left + pr.width / 2), Math.round(pr.top + pr.height / 2));
+      var paraOk = targetMatches('gh-mixed-para');
+      var level = overlay ? overlay.getAttribute('data-picker-level') : null;
       return JSON.stringify({
         ok: true,
-        hitContainer: hit === container,
-        overlayDisplay: overlay ? getComputedStyle(overlay).display : 'NO_OVERLAY'
+        hitContainer: hitPadding === container,
+        paddingHidden: paddingHidden,
+        paraOk: paraOk,
+        level: level
       });
     })()`);
     const mixedHover = typeof mixedHoverRaw === 'string' && mixedHoverRaw.startsWith('{')
       ? JSON.parse(mixedHoverRaw) : null;
-    check('控件附属文本：悬停含正文的容器仍有高亮框（容器不因含 tooltip 被整块跳过）',
+    check('控件附属文本：悬停混排容器留白不出框、悬停正文段落框住该段落（不因含 tooltip 整块跳过）',
       !!mixedHover && mixedHover.ok === true && mixedHover.hitContainer === true &&
-        mixedHover.overlayDisplay !== 'none' && mixedHover.overlayDisplay !== 'NO_OVERLAY',
+        mixedHover.paddingHidden === true && mixedHover.paraOk === true &&
+        mixedHover.level === 'block',
       JSON.stringify(mixedHover));
-    const mixedClickRaw = await controlPage.evalInPage(`(function(){
+    const mixedPaddingClickRaw = await controlPage.evalInPage(`(function(){
       var container = document.getElementById('gh-mixed');
       var r = container.getBoundingClientRect();
       var x = Math.round(r.left + 4), y = Math.round(r.top + 4);
@@ -2065,8 +2437,46 @@ async function main() {
       document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
       document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
       document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return JSON.stringify({
+        pickerActive: !!document.querySelector('.ai-picker-overlay'),
+        translations: document.querySelectorAll('.ai-translation').length
+      });
+    })()`);
+    let mixedPaddingClick = null;
+    try { mixedPaddingClick = JSON.parse(mixedPaddingClickRaw); } catch { /* ignore */ }
+    await sleep(300);
+    const mixedPaddingReq = requestsFor(CONTROL_MIXED_TEXT).length;
+    check('控件附属文本：点击混排容器留白立即退出且零请求、零译文',
+      !!mixedPaddingClick && mixedPaddingClick.pickerActive === false &&
+        mixedPaddingClick.translations === 0 && mixedPaddingReq === 0,
+      JSON.stringify({ click: mixedPaddingClick, req: mixedPaddingReq }));
+
+    // 点击留白已退出模式：重新进入模式，点击正文段落本身只翻译该段落（不翻译 tooltip）
+    const mixedParaEntered = await enterPickerOn('/control-subtext', swSessionForPicker);
+    let mixedParaShown = false;
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      if ((await controlPage.evalInPage(`!!document.querySelector('.ai-picker-overlay')`)) === true) {
+        mixedParaShown = true;
+        break;
+      }
+    }
+    check('控件附属文本：点击留白退出后可重新进入选段模式（混排段落用例）',
+      mixedParaEntered === 'sent' && mixedParaShown === true,
+      JSON.stringify({ sent: mixedParaEntered, shown: mixedParaShown }));
+    const mixedClickRaw = await controlPage.evalInPage(`(function(){
+      var para = document.getElementById('gh-mixed-para');
+      var r = para.getBoundingClientRect();
+      var x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
       var toast = document.getElementById('ai-translate-toast');
-      return JSON.stringify({ toastText: toast ? String(toast.textContent || '') : '' });
+      return JSON.stringify({
+        toastText: toast ? String(toast.textContent || '') : '',
+        pickerActive: !!document.querySelector('.ai-picker-overlay')
+      });
     })()`);
     const mixedClick = typeof mixedClickRaw === 'string' && mixedClickRaw.startsWith('{')
       ? JSON.parse(mixedClickRaw) : null;
@@ -2089,14 +2499,15 @@ async function main() {
         if (parsed.inserted) { mixedDone = parsed; break; }
       }
     }
-    check('控件附属文本：点击混排容器只翻译其中的正文段落（不整块跳过、不翻译 tooltip）',
+    check('控件附属文本：点击正文段落只翻译该段落（叶子点击不弹容器批量计数、不翻译 tooltip）',
       !!mixedDone && mixedDone.inserted === true &&
         String(mixedDone.text).includes('[译]' + CONTROL_MIXED_TEXT) &&
         mixedDone.tooltipTranslated === false && mixedDone.containerTranslations === 1 &&
-        !!mixedClick && mixedClick.toastText.includes('正在翻译 1 个文本块') &&
+        !!mixedClick && mixedClick.pickerActive === false &&
+        mixedClick.toastText.indexOf('正在翻译 1 个文本块') === -1 &&
         requestsFor(CONTROL_MIXED_TEXT).length === 1 &&
         requestsFor(GITHUB_TOOLTIP_TEXT).length === 0,
-      JSON.stringify({ mixedDone, toast: mixedClick && mixedClick.toastText,
+      JSON.stringify({ mixedDone, click: mixedClick,
         paraReq: requestsFor(CONTROL_MIXED_TEXT).length,
         tipReq: requestsFor(GITHUB_TOOLTIP_TEXT).length }));
 
@@ -2178,126 +2589,172 @@ async function main() {
       `requests=${requestsFor(GITHUB_TOOLTIP_TEXT).length}`);
     await cdp.send('Target.closeTarget', { targetId: controlAllPage.targetId });
 
-    // ==================== 4.3.2) GitHub 风格 README 选区定位（issue #95） ====================
-    // 老问题：README 外层卡片/页签栏被当成候选块、带 clipboard 类名的正文包装直接命中不出框、
-    // 只含行内代码的单元格被当代码块跳过而上浮成整张卡片、节流丢尾事件导致高亮不跟手。
-    const ghPage = await openPickerPage('/github-readme');
+    // ==================== 4.3.2) GitHub 风格 README 选区定位（issue #95 / #99） ====================
+    // issue #99 新语义：与网站无关的语义块模型。悬停只精准命中原子块，>8px 大留白 / 已翻译块 / 译文块 /
+    // 页签栏 / 控件 / tooltip 一律隐藏且点击空白干净退出；纯行内代码单元格不是候选、不发 [[c0]] 请求；
+    // 混合行内代码单元格正常占位并在译文里还原。
+    //
+    // 以下 HTML 选区用例都断言「点击发出的请求数」，先关闭预翻译开关，避免进入模式时首屏预取的请求
+    // 干扰计数（选段预取本身在 /picker 与 /picker-cancel 用例中单独验证）。
+    const setPrefetchViaSw = async (value) => {
+      const res = await cdp.send('Runtime.evaluate', {
+        expression: `new Promise(function(resolve){ chrome.storage.sync.set({ prefetchTranslation: ${value} }, function(){ resolve('ok'); }); })`,
+        returnByValue: true,
+        awaitPromise: true,
+      }, swSessionForPicker);
+      return res.result?.result?.value;
+    };
+    check('关闭「预翻译」开关（GitHub / 通用页 / SPA / 长页用例请求计数口径）',
+      (await setPrefetchViaSw(false)) === 'ok');
+    await sleep(400);
+
+    const waitForOverlay = async (page) => {
+      for (let i = 0; i < 60; i++) {
+        await sleep(100);
+        if ((await page.evalInPage(`!!document.querySelector('.ai-picker-overlay')`)) === true) return true;
+      }
+      return false;
+    };
+
+    // 真机探针：只读真实 DOM 几何与计算样式，供各夹具页共用（不改产品状态）
+    const installPickerProbe = async (page) => {
+      const res = await page.evalInPage(`(function(){
+        window.__ptProbe = {
+          overlay: function(){ return document.querySelector('.ai-picker-overlay'); },
+          hidden: function(){
+            var o = this.overlay();
+            return !!o && getComputedStyle(o).display === 'none';
+          },
+          matchesEl: function(el){
+            var o = this.overlay();
+            if (!o || !el) return false;
+            if (getComputedStyle(o).display === 'none') return false;
+            var r = el.getBoundingClientRect();
+            return Math.abs(parseFloat(o.style.left) - (r.left + window.scrollX)) <= 1 &&
+              Math.abs(parseFloat(o.style.top) - (r.top + window.scrollY)) <= 1 &&
+              Math.abs(parseFloat(o.style.width) - r.width) <= 1 &&
+              Math.abs(parseFloat(o.style.height) - r.height) <= 1;
+          },
+          matchesId: function(id){ return this.matchesEl(document.getElementById(id)); },
+          hover: function(x, y){
+            document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+            return new Promise(function(r){ setTimeout(r, 60); });
+          },
+          center: function(id){
+            var r = document.getElementById(id).getBoundingClientRect();
+            return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+          },
+          press: function(key){
+            var ev = new KeyboardEvent('keydown', { key: key, bubbles: true, cancelable: true });
+            document.dispatchEvent(ev);
+            return ev.defaultPrevented;
+          },
+          wheel: function(deltaY, altKey){
+            var ev = new WheelEvent('wheel', { altKey: altKey !== false, deltaY: deltaY, bubbles: true, cancelable: true });
+            document.dispatchEvent(ev);
+            return ev.defaultPrevented;
+          },
+          level: function(){
+            var o = this.overlay();
+            return o ? o.getAttribute('data-picker-level') : null;
+          }
+        };
+        return 'ok';
+      })()`);
+      return res === 'ok';
+    };
+
+    const ghPage = await openPickerPage('/github-readme', { width: 1000, height: 900 });
     check('GitHub README：夹具页已加载且 page-translate 已注入',
       ghPage.injected === true, String(ghPage.injected));
+    await installPickerProbe(ghPage);
     const ghEntered = await enterPickerOn('/github-readme', swSessionForPicker);
     check('GitHub README：已触发进入选段模式', ghEntered === 'sent', String(ghEntered));
-    let ghPickerShown = false;
-    for (let i = 0; i < 40; i++) {
-      await sleep(100);
-      if ((await ghPage.evalInPage(`!!document.querySelector('.ai-picker-overlay')`)) === true) {
-        ghPickerShown = true;
-        break;
-      }
-    }
+    const ghPickerShown = await waitForOverlay(ghPage);
     check('GitHub README：选段模式已生效（覆盖层存在）', ghPickerShown === true, String(ghPickerShown));
-    await sleep(300);
+    await sleep(200);
 
     const ghHoverRaw = await ghPage.evalInPage(`(async function(){
-      var overlay = document.querySelector('.ai-picker-overlay');
-      function targetMatches(id) {
-        var el = document.getElementById(id);
-        if (!overlay || !el) return false;
-        if (getComputedStyle(overlay).display === 'none') return false;
-        var r = el.getBoundingClientRect();
-        return Math.abs(parseFloat(overlay.style.left) - (r.left + window.scrollX)) <= 1 &&
-          Math.abs(parseFloat(overlay.style.top) - (r.top + window.scrollY)) <= 1 &&
-          Math.abs(parseFloat(overlay.style.width) - r.width) <= 1 &&
-          Math.abs(parseFloat(overlay.style.height) - r.height) <= 1;
-      }
-      function hidden() {
-        return !!overlay && getComputedStyle(overlay).display === 'none';
-      }
-      function hover(x, y) {
-        document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
-        return new Promise(function(r){ setTimeout(r, 40); });
-      }
-      function center(id) {
-        var r = document.getElementById(id).getBoundingClientRect();
-        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
-      }
-      function nearLeft(id) {
-        var r = document.getElementById(id).getBoundingClientRect();
-        return { x: Math.round(r.left + 8), y: Math.round(r.top + r.height / 2) };
-      }
-      var title = center('gh-title');
-      await hover(title.x, title.y);
-      var titleOk = targetMatches('gh-title');
-      var para = nearLeft('gh-desc');
-      await hover(para.x, para.y);
-      var paraOk = targetMatches('gh-desc');
-      var link = center('gh-link');
-      await hover(link.x, link.y);
-      var linkOk = targetMatches('gh-desc');
-      var cell = center('gh-cell-plain');
-      await hover(cell.x, cell.y);
-      var cellOk = targetMatches('gh-cell-plain');
-      var codeCell = center('gh-cell-code');
-      await hover(codeCell.x, codeCell.y);
-      var codeCellOk = targetMatches('gh-cell-code');
-      // article.markdown-body 的空白内边距：吸附到同一正文区域内最近的段落
+      var h = window.__ptProbe;
+      var title = h.center('gh-title');
+      await h.hover(title.x, title.y);
+      var titleOk = h.matchesId('gh-title');
+      var pd = document.getElementById('gh-desc').getBoundingClientRect();
+      await h.hover(Math.round(pd.left + 8), Math.round(pd.top + pd.height / 2));
+      var paraOk = h.matchesId('gh-desc');
+      var link = h.center('gh-link');
+      await h.hover(link.x, link.y);
+      var linkOk = h.matchesId('gh-desc');
+      var cell = h.center('gh-cell-plain');
+      await h.hover(cell.x, cell.y);
+      var cellOk = h.matchesId('gh-cell-plain');
+      var linksA = h.center('gh-links-a');
+      await h.hover(linksA.x, linksA.y);
+      var linksOk = h.matchesId('gh-links');
+      var mixedCell = h.center('gh-cell-mixed');
+      await h.hover(mixedCell.x, mixedCell.y);
+      var mixedCellOk = h.matchesId('gh-cell-mixed');
+      var codeCell = h.center('gh-cell-code');
+      await h.hover(codeCell.x, codeCell.y);
+      var codeCellHidden = h.hidden();
       var article = document.getElementById('gh-readme-body');
       var paraRect = document.getElementById('gh-desc').getBoundingClientRect();
       var articleRect = article.getBoundingClientRect();
       var padX = Math.round(articleRect.right - 20);
       var padY = Math.round(paraRect.top + paraRect.height / 2);
       var padHit = document.elementFromPoint(padX, padY);
-      await hover(padX, padY);
-      var padOk = padHit === article && targetMatches('gh-desc');
-      // 带 clipboard 类名的正文包装 div 内边距：命中包装自身也必须能吸附到正文块（不是整张卡片）
+      await h.hover(padX, padY);
+      var padHidden = h.hidden();
       var wrap = document.getElementById('gh-clipboard-wrap');
       var wrapRect = wrap.getBoundingClientRect();
       var wrapX = Math.round(wrapRect.left + 8);
       var wrapY = Math.round(wrapRect.top + 8);
       var wrapHit = document.elementFromPoint(wrapX, wrapY);
-      await hover(wrapX, wrapY);
-      var wrapOk = wrapHit === wrap && targetMatches('gh-title');
-      // 顶部 README / License 页签栏：链接与页签栏空白都不出框
-      var tab = center('gh-tab-readme');
-      await hover(tab.x, tab.y);
-      var tabOk = hidden();
+      await h.hover(wrapX, wrapY);
+      var wrapHidden = h.hidden();
+      var tab = h.center('gh-tab-readme');
+      await h.hover(tab.x, tab.y);
+      var tabOk = h.hidden();
       var tabsRect = document.getElementById('gh-tabs').getBoundingClientRect();
       var tabsX = Math.round(tabsRect.left + 2);
       var tabsY = Math.round(tabsRect.top + 4);
       var tabsHit = document.elementFromPoint(tabsX, tabsY);
-      await hover(tabsX, tabsY);
-      var tabsOk = tabsHit === document.getElementById('gh-tabs') && hidden();
-      // 只含按钮和 tooltip 的控件外壳 / tooltip 自身：都不出框
+      await h.hover(tabsX, tabsY);
+      var tabsOk = tabsHit === document.getElementById('gh-tabs') && h.hidden();
       var shell = document.getElementById('gh-control-shell');
       var shellRect = shell.getBoundingClientRect();
       var shellX = Math.round(shellRect.right - 4);
       var shellY = Math.round(shellRect.top + shellRect.height / 2);
       var shellHit = document.elementFromPoint(shellX, shellY);
-      await hover(shellX, shellY);
-      var shellOk = shellHit === shell && hidden();
-      var tip = center('_gh_tip_');
-      await hover(tip.x, tip.y);
-      var tipOk = hidden();
-      // 仅类名为 tooltip 且内含 <p> 的容器（无 role/aria-hidden）：容器自身也不得出框
+      await h.hover(shellX, shellY);
+      var shellOk = shellHit === shell && h.hidden();
+      var tip = h.center('_gh_tip_');
+      await h.hover(tip.x, tip.y);
+      var tipOk = h.hidden();
       var classTip = document.getElementById('gh-class-tooltip');
       var ctRect = classTip.getBoundingClientRect();
       var ctX = Math.round(ctRect.left + 3);
       var ctY = Math.round(ctRect.bottom - 3);
       var ctHit = document.elementFromPoint(ctX, ctY);
-      await hover(ctX, ctY);
-      var classTipOk = ctHit === classTip && hidden();
-      // main 内的侧栏（不在 article.markdown-body 内）空白：不得跨出正文根容器吸附
+      await h.hover(ctX, ctY);
+      var classTipOk = ctHit === classTip && h.hidden();
+      var classTipP = h.center('gh-class-tooltip-p');
+      await h.hover(classTipP.x, classTipP.y);
+      var classTipPHidden = h.hidden();
       var sidebar = document.getElementById('gh-sidebar');
       var sideRect = sidebar.getBoundingClientRect();
       var sideX = Math.round(sideRect.left + sideRect.width / 2);
       var sideY = Math.round(sideRect.bottom - 20);
       var sideHit = document.elementFromPoint(sideX, sideY);
-      await hover(sideX, sideY);
-      var sidebarBlankOk = sideHit === sidebar && hidden();
+      await h.hover(sideX, sideY);
+      var sidebarBlankOk = sideHit === sidebar && h.hidden();
       return JSON.stringify({
         ok: true, titleOk: titleOk, paraOk: paraOk, linkOk: linkOk,
-        cellOk: cellOk, codeCellOk: codeCellOk, padOk: padOk, wrapOk: wrapOk,
+        cellOk: cellOk, linksOk: linksOk, mixedCellOk: mixedCellOk,
+        codeCellHidden: codeCellHidden, padHidden: padHidden, wrapHidden: wrapHidden,
         tabOk: tabOk, tabsOk: tabsOk, shellOk: shellOk, tipOk: tipOk,
-        classTipOk: classTipOk, sidebarBlankOk: sidebarBlankOk,
+        classTipOk: classTipOk, classTipPHidden: classTipPHidden,
+        sidebarBlankOk: sidebarBlankOk,
         padHitArticle: padHit === article, wrapHitWrap: wrapHit === wrap,
         tabsHitTabs: tabsHit === document.getElementById('gh-tabs'),
         shellHitShell: shellHit === shell,
@@ -2306,49 +2763,47 @@ async function main() {
     })()`);
     const ghHover = typeof ghHoverRaw === 'string' && ghHoverRaw.startsWith('{')
       ? JSON.parse(ghHoverRaw) : null;
-    check('GitHub README：悬停标题 / 段落 / 链接 / 普通表格单元格都框住对应正文块',
+    check('GitHub README：悬停标题 / 段落 / 段落内链接 / 普通表格单元格都精准框住对应正文块',
       !!ghHover && ghHover.ok === true && ghHover.titleOk === true &&
         ghHover.paraOk === true && ghHover.linkOk === true && ghHover.cellOk === true,
       JSON.stringify(ghHover && {
         titleOk: ghHover.titleOk, paraOk: ghHover.paraOk,
         linkOk: ghHover.linkOk, cellOk: ghHover.cellOk
       }));
-    check('GitHub README：悬停只含行内代码的单元格时框住该单元格（不框住整张 README 卡片）',
-      !!ghHover && ghHover.codeCellOk === true,
-      JSON.stringify(ghHover && { codeCellOk: ghHover.codeCellOk }));
-    check('GitHub README：article.markdown-body 空白内边距吸附到最近正文块（不吸附到页签栏或外层卡片）',
-      !!ghHover && ghHover.padHitArticle === true && ghHover.padOk === true,
-      JSON.stringify(ghHover && { padHitArticle: ghHover.padHitArticle, padOk: ghHover.padOk }));
-    check('GitHub README：直接命中带 clipboard 类名的正文包装 div 仍能吸附正文块',
-      !!ghHover && ghHover.wrapHitWrap === true && ghHover.wrapOk === true,
-      JSON.stringify(ghHover && { wrapHitWrap: ghHover.wrapHitWrap, wrapOk: ghHover.wrapOk }));
+    check('GitHub README：悬停纯链接段落 / 混合行内代码单元格框住对应块',
+      !!ghHover && ghHover.ok === true && ghHover.linksOk === true && ghHover.mixedCellOk === true,
+      JSON.stringify(ghHover && { linksOk: ghHover.linksOk, mixedCellOk: ghHover.mixedCellOk }));
+    check('GitHub README：悬停只含行内代码的单元格不出框（不再是候选块）',
+      !!ghHover && ghHover.ok === true && ghHover.codeCellHidden === true,
+      JSON.stringify(ghHover && { codeCellHidden: ghHover.codeCellHidden }));
+    check('GitHub README：article 与 clipboard 包装的大留白（>8px）和侧栏空白不出框（绝不跨区吸附）',
+      !!ghHover && ghHover.ok === true && ghHover.padHitArticle === true && ghHover.padHidden === true &&
+        ghHover.wrapHitWrap === true && ghHover.wrapHidden === true &&
+        ghHover.sideHitSidebar === true && ghHover.sidebarBlankOk === true,
+      JSON.stringify(ghHover && {
+        padHitArticle: ghHover.padHitArticle, padHidden: ghHover.padHidden,
+        wrapHitWrap: ghHover.wrapHitWrap, wrapHidden: ghHover.wrapHidden,
+        sideHitSidebar: ghHover.sideHitSidebar, sidebarBlankOk: ghHover.sidebarBlankOk
+      }));
     check('GitHub README：页签栏 / 控件外壳 / tooltip 悬停不出框',
-      !!ghHover && ghHover.tabOk === true && ghHover.tabsHitTabs === true && ghHover.tabsOk === true &&
+      !!ghHover && ghHover.ok === true && ghHover.tabOk === true &&
+        ghHover.tabsHitTabs === true && ghHover.tabsOk === true &&
         ghHover.shellHitShell === true && ghHover.shellOk === true && ghHover.tipOk === true,
       JSON.stringify(ghHover && {
         tabOk: ghHover.tabOk, tabsHitTabs: ghHover.tabsHitTabs, tabsOk: ghHover.tabsOk,
         shellHitShell: ghHover.shellHitShell, shellOk: ghHover.shellOk, tipOk: ghHover.tipOk
       }));
-    check('GitHub README：仅 class=tooltip 且内含 <p> 的容器自身也不出框（豁免不得过宽）',
-      !!ghHover && ghHover.ctHitClassTip === true && ghHover.classTipOk === true,
-      JSON.stringify(ghHover && { ctHitClassTip: ghHover.ctHitClassTip, classTipOk: ghHover.classTipOk }));
-    check('GitHub README：main 内 article 之外的侧栏空白不出框（不跨出正文根容器吸附）',
-      !!ghHover && ghHover.sideHitSidebar === true && ghHover.sidebarBlankOk === true,
-      JSON.stringify(ghHover && { sideHitSidebar: ghHover.sideHitSidebar, sidebarBlankOk: ghHover.sidebarBlankOk }));
+    check('GitHub README：仅 class=tooltip 且内含 <p> 的容器及其内部 <p> 也不出框',
+      !!ghHover && ghHover.ok === true && ghHover.ctHitClassTip === true &&
+        ghHover.classTipOk === true && ghHover.classTipPHidden === true,
+      JSON.stringify(ghHover && {
+        ctHitClassTip: ghHover.ctHitClassTip, classTipOk: ghHover.classTipOk,
+        classTipPHidden: ghHover.classTipPHidden
+      }));
 
-    // 快速连续移动后停住：不追加任何移动事件，节流尾事件也必须把高亮落到最后位置
+    // 快速连续移动后停住：不追加任何移动事件，rAF 合帧 + 尾事件也必须把高亮落到最后位置
     const ghRapidRaw = await ghPage.evalInPage(`(async function(){
-      var overlay = document.querySelector('.ai-picker-overlay');
-      function targetMatches(id) {
-        var el = document.getElementById(id);
-        if (!overlay || !el) return false;
-        if (getComputedStyle(overlay).display === 'none') return false;
-        var r = el.getBoundingClientRect();
-        return Math.abs(parseFloat(overlay.style.left) - (r.left + window.scrollX)) <= 1 &&
-          Math.abs(parseFloat(overlay.style.top) - (r.top + window.scrollY)) <= 1 &&
-          Math.abs(parseFloat(overlay.style.width) - r.width) <= 1 &&
-          Math.abs(parseFloat(overlay.style.height) - r.height) <= 1;
-      }
+      var h = window.__ptProbe;
       var title = document.getElementById('gh-title').getBoundingClientRect();
       var cell = document.getElementById('gh-cell-plain').getBoundingClientRect();
       var sx = title.left + 10, sy = title.top + title.height / 2;
@@ -2361,11 +2816,11 @@ async function main() {
           clientY: Math.round(sy + (ey - sy) * t)
         }));
       }
-      await new Promise(function(r){ setTimeout(r, 90); });
+      await new Promise(function(r){ setTimeout(r, 120); });
       return JSON.stringify({
         ok: true,
-        visible: !!overlay && getComputedStyle(overlay).display !== 'none',
-        finalCell: targetMatches('gh-cell-plain')
+        visible: !h.hidden(),
+        finalCell: h.matchesId('gh-cell-plain')
       });
     })()`);
     const ghRapid = typeof ghRapidRaw === 'string' && ghRapidRaw.startsWith('{')
@@ -2374,17 +2829,46 @@ async function main() {
       !!ghRapid && ghRapid.ok === true && ghRapid.visible === true && ghRapid.finalCell === true,
       JSON.stringify(ghRapid));
 
-    // 点击当前高亮段落：只翻译该段落，不触发整篇 README / 整张卡片
-    await ghPage.evalInPage(`(function(){
-      var r = document.getElementById('gh-desc').getBoundingClientRect();
-      var x = Math.round(r.left + 8), y = Math.round(r.top + r.height / 2);
+    // 悬停并点击 article 大留白：高亮框隐藏 → 立即退出模式、零误发请求、零译文
+    const ghReqBeforeBlank = fixtureState.requests.length;
+    const ghBlankClickRaw = await ghPage.evalInPage(`(function(){
+      var article = document.getElementById('gh-readme-body');
+      var paraRect = document.getElementById('gh-desc').getBoundingClientRect();
+      var articleRect = article.getBoundingClientRect();
+      var x = Math.round(articleRect.right - 20);
+      var y = Math.round(paraRect.top + paraRect.height / 2);
+      var hit = document.elementFromPoint(x, y);
       document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
-      return 'moved';
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return JSON.stringify({
+        hitArticle: hit === article,
+        pickerActive: !!document.querySelector('.ai-picker-overlay'),
+        translations: document.querySelectorAll('.ai-translation').length
+      });
     })()`);
-    await sleep(40);
-    await ghPage.evalInPage(`(function(){
+    let ghBlankClick = null;
+    try { ghBlankClick = JSON.parse(ghBlankClickRaw); } catch { /* ignore */ }
+    await sleep(400);
+    const ghReqAfterBlank = fixtureState.requests.length;
+    check('GitHub README：悬停并点击 article 大留白立即退出、零误发请求、零译文',
+      !!ghBlankClick && ghBlankClick.hitArticle === true && ghBlankClick.pickerActive === false &&
+        ghBlankClick.translations === 0 && ghReqAfterBlank === ghReqBeforeBlank,
+      JSON.stringify({ click: ghBlankClick, reqBefore: ghReqBeforeBlank, reqAfter: ghReqAfterBlank }));
+
+    // 点击留白已退出：重新进入模式，点击当前高亮段落只翻译该段落，不触发整篇 README / 整张卡片
+    const ghDescEntered = await enterPickerOn('/github-readme', swSessionForPicker);
+    const ghDescShown = await waitForOverlay(ghPage);
+    check('GitHub README：点击留白退出后可重新进入选段模式（段落翻译用例）',
+      ghDescEntered === 'sent' && ghDescShown === true,
+      JSON.stringify({ sent: ghDescEntered, shown: ghDescShown }));
+    await sleep(150);
+    await ghPage.evalInPage(`(async function(){
+      var h = window.__ptProbe;
       var r = document.getElementById('gh-desc').getBoundingClientRect();
       var x = Math.round(r.left + 8), y = Math.round(r.top + r.height / 2);
+      await h.hover(x, y);
       document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
       document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
       document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
@@ -2429,93 +2913,225 @@ async function main() {
       }));
     check('GitHub README：点击后没有发出整篇 README / 整张卡片的合并翻译请求',
       wholeReadmeRequests.length === 0 &&
-        requestsFor(GITHUB_TOOLTIP_TEXT).length === 0,
+        requestsFor(GITHUB_TOOLTIP_TEXT).length === 0 &&
+        requestsFor(GH_README_PARA_TEXT).length === 1,
       JSON.stringify({ whole: wholeReadmeRequests.map((r) => r.text.slice(0, 60)),
-        tooltip: requestsFor(GITHUB_TOOLTIP_TEXT).length }));
+        tooltip: requestsFor(GITHUB_TOOLTIP_TEXT).length,
+        para: requestsFor(GH_README_PARA_TEXT).length }));
 
-    // 再次进入选段模式：验证译文块不进入空白吸附池，且点击行内代码单元格能真正翻译
-    const ghCodeEntered = await enterPickerOn('/github-readme', swSessionForPicker);
-    let ghPickerShown2 = false;
-    for (let i = 0; i < 40; i++) {
-      await sleep(100);
-      if ((await ghPage.evalInPage(`!!document.querySelector('.ai-picker-overlay')`)) === true) {
-        ghPickerShown2 = true;
-        break;
-      }
-    }
-    check('GitHub README：可再次进入选段模式（译文吸附与行内代码用例）',
-      ghCodeEntered === 'sent' && ghPickerShown2 === true,
-      JSON.stringify({ entered: ghCodeEntered, shown: ghPickerShown2 }));
-    await sleep(300);
-
-    const ghSnapRaw = await ghPage.evalInPage(`(async function(){
-      var overlay = document.querySelector('.ai-picker-overlay');
+    // 再次进入选段模式：悬停已翻译原文 / .ai-translation 译文块 / article 留白均隐藏，点击不重复翻译、零请求
+    const ghTransEntered = await enterPickerOn('/github-readme', swSessionForPicker);
+    const ghTransShown = await waitForOverlay(ghPage);
+    check('GitHub README：生成译文后可再次进入选段模式（已翻译块 / 译文块禁区用例）',
+      ghTransEntered === 'sent' && ghTransShown === true,
+      JSON.stringify({ entered: ghTransEntered, shown: ghTransShown }));
+    await sleep(150);
+    const ghTransHoverRaw = await ghPage.evalInPage(`(async function(){
+      var h = window.__ptProbe;
       var article = document.getElementById('gh-readme-body');
+      var para = document.getElementById('gh-desc');
       var trans = article ? article.querySelector('.ai-translation') : null;
-      if (!overlay || !article || !trans) {
-        return JSON.stringify({ ok: false, reason: 'MISSING' });
+      if (!trans) return JSON.stringify({ ok: false, reason: 'MISSING' });
+      function noteTrans() {
+        return !h.hidden() && h.matchesEl(trans);
       }
-      var ar = article.getBoundingClientRect();
+      var pr = para.getBoundingClientRect();
+      await h.hover(Math.round(pr.left + 8), Math.round(pr.top + pr.height / 2));
+      var paraHidden = h.hidden();
+      var seen1 = noteTrans();
       var tr = trans.getBoundingClientRect();
-      var x = Math.round(ar.right - 12);
-      var y = Math.round(tr.top + tr.height / 2);
-      var hit = document.elementFromPoint(x, y);
-      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
-      await new Promise(function(r){ setTimeout(r, 40); });
-      var visible = getComputedStyle(overlay).display !== 'none';
-      var matchesTrans = false;
-      if (visible) {
-        matchesTrans = Math.abs(parseFloat(overlay.style.left) - (tr.left + window.scrollX)) <= 1 &&
-          Math.abs(parseFloat(overlay.style.top) - (tr.top + window.scrollY)) <= 1 &&
-          Math.abs(parseFloat(overlay.style.width) - tr.width) <= 1 &&
-          Math.abs(parseFloat(overlay.style.height) - tr.height) <= 1;
-      }
+      await h.hover(Math.round(tr.left + tr.width / 2), Math.round(tr.top + tr.height / 2));
+      var transHidden = h.hidden();
+      var seen2 = noteTrans();
+      var ar = article.getBoundingClientRect();
+      var blankX = Math.round(ar.right - 20);
+      var blankY = Math.round(tr.top + tr.height / 2);
+      var hitBlank = document.elementFromPoint(blankX, blankY);
+      await h.hover(blankX, blankY);
+      var blankHidden = h.hidden();
+      var seen3 = noteTrans();
       return JSON.stringify({
         ok: true,
-        hitArticle: hit === article,
-        visible: visible,
-        matchesTrans: matchesTrans
+        paraHidden: paraHidden,
+        transHidden: transHidden,
+        blankHitArticle: hitBlank === article,
+        blankHidden: blankHidden,
+        matchedTransSeen: seen1 || seen2 || seen3
       });
     })()`);
-    const ghSnap = typeof ghSnapRaw === 'string' && ghSnapRaw.startsWith('{')
-      ? JSON.parse(ghSnapRaw) : null;
-    check('GitHub README：article 空白吸附不会选中已生成的 .ai-translation 译文块',
-      !!ghSnap && ghSnap.ok === true && ghSnap.hitArticle === true &&
-        ghSnap.visible === true && ghSnap.matchesTrans === false,
-      JSON.stringify(ghSnap));
+    const ghTransHover = typeof ghTransHoverRaw === 'string' && ghTransHoverRaw.startsWith('{')
+      ? JSON.parse(ghTransHoverRaw) : null;
+    check('GitHub README：悬停已翻译原文 / .ai-translation 译文块 / article 留白均不出框（不选中译文块）',
+      !!ghTransHover && ghTransHover.ok === true && ghTransHover.paraHidden === true &&
+        ghTransHover.transHidden === true && ghTransHover.blankHitArticle === true &&
+        ghTransHover.blankHidden === true && ghTransHover.matchedTransSeen === false,
+      JSON.stringify(ghTransHover));
 
-    await ghPage.evalInPage(`(function(){
-      var td = document.getElementById('gh-cell-code');
-      td.scrollIntoView({ block: 'center' });
-      var r = td.getBoundingClientRect();
+    const ghReqBeforeTransClick = fixtureState.requests.length;
+    const ghTransClickRaw = await ghPage.evalInPage(`(function(){
+      var trans = document.querySelector('#gh-readme-body .ai-translation');
+      if (!trans) return JSON.stringify({ ok: false, reason: 'NO_TRANS' });
+      var r = trans.getBoundingClientRect();
       var x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
       document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
-      return 'moved';
-    })()`);
-    await sleep(40);
-    await ghPage.evalInPage(`(function(){
-      var td = document.getElementById('gh-cell-code');
-      td.scrollIntoView({ block: 'center' });
-      var r = td.getBoundingClientRect();
-      var x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
       document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
       document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
       document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
-      return 'clicked';
+      return JSON.stringify({
+        ok: true,
+        pickerActive: !!document.querySelector('.ai-picker-overlay'),
+        translations: document.querySelectorAll('.ai-translation').length
+      });
     })()`);
-    let ghCodeDone = null;
-    let ghCodeLast = null;
+    let ghTransClick = null;
+    try { ghTransClick = JSON.parse(ghTransClickRaw); } catch { /* ignore */ }
+    await sleep(400);
+    const ghReqAfterTransClick = fixtureState.requests.length;
+    check('GitHub README：点击 .ai-translation 译文块立即退出、不重复翻译、零新请求',
+      !!ghTransClick && ghTransClick.ok === true && ghTransClick.pickerActive === false &&
+        ghTransClick.translations === 1 && ghReqAfterTransClick === ghReqBeforeTransClick,
+      JSON.stringify({ click: ghTransClick, before: ghReqBeforeTransClick, after: ghReqAfterTransClick }));
+
+    const ghTransParaEntered = await enterPickerOn('/github-readme', swSessionForPicker);
+    const ghTransParaShown = await waitForOverlay(ghPage);
+    await sleep(120);
+    const ghReqBeforeTransParaClick = fixtureState.requests.length;
+    const ghTransParaClickRaw = await ghPage.evalInPage(`(function(){
+      var para = document.getElementById('gh-desc');
+      var r = para.getBoundingClientRect();
+      var x = Math.round(r.left + 8), y = Math.round(r.top + r.height / 2);
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return JSON.stringify({
+        pickerActive: !!document.querySelector('.ai-picker-overlay'),
+        translations: document.querySelectorAll('.ai-translation').length
+      });
+    })()`);
+    let ghTransParaClick = null;
+    try { ghTransParaClick = JSON.parse(ghTransParaClickRaw); } catch { /* ignore */ }
+    await sleep(400);
+    const ghReqAfterTransParaClick = fixtureState.requests.length;
+    check('GitHub README：点击已翻译原文同样退出、不重复翻译、零新请求',
+      ghTransParaEntered === 'sent' && ghTransParaShown === true &&
+        !!ghTransParaClick && ghTransParaClick.pickerActive === false &&
+        ghTransParaClick.translations === 1 &&
+        ghReqAfterTransParaClick === ghReqBeforeTransParaClick,
+      JSON.stringify({ entered: ghTransParaEntered, shown: ghTransParaShown,
+        click: ghTransParaClick, before: ghReqBeforeTransParaClick, after: ghReqAfterTransParaClick }));
+
+    // 只含行内代码的单元格：悬停不出框、点击不翻译、退出、零请求、不出现 [[c0]]
+    const ghCodeEntered = await enterPickerOn('/github-readme', swSessionForPicker);
+    const ghCodeShown = await waitForOverlay(ghPage);
+    check('GitHub README：可再次进入选段模式（纯代码单元格用例）',
+      ghCodeEntered === 'sent' && ghCodeShown === true,
+      JSON.stringify({ entered: ghCodeEntered, shown: ghCodeShown }));
+    await sleep(150);
+    const ghCodeHoverRaw = await ghPage.evalInPage(`(async function(){
+      var h = window.__ptProbe;
+      var td = document.getElementById('gh-cell-code');
+      td.scrollIntoView({ block: 'center' });
+      await new Promise(function(r){ setTimeout(r, 200); });
+      var r = td.getBoundingClientRect();
+      var x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+      var hit = document.elementFromPoint(x, y);
+      await h.hover(x, y);
+      return JSON.stringify({
+        ok: true,
+        hidden: h.hidden(),
+        hitInsideCell: !!(hit && td.contains(hit))
+      });
+    })()`);
+    const ghCodeHover = typeof ghCodeHoverRaw === 'string' && ghCodeHoverRaw.startsWith('{')
+      ? JSON.parse(ghCodeHoverRaw) : null;
+    check('GitHub README：悬停只含行内代码的单元格不出框',
+      !!ghCodeHover && ghCodeHover.ok === true && ghCodeHover.hidden === true &&
+        ghCodeHover.hitInsideCell === true,
+      JSON.stringify(ghCodeHover));
+    const ghReqBeforeCodeClick = fixtureState.requests.length;
+    const ghCodeClickRaw = await ghPage.evalInPage(`(function(){
+      var td = document.getElementById('gh-cell-code');
+      var r = td.getBoundingClientRect();
+      var x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return JSON.stringify({ pickerActive: !!document.querySelector('.ai-picker-overlay') });
+    })()`);
+    let ghCodeClick = null;
+    try { ghCodeClick = JSON.parse(ghCodeClickRaw); } catch { /* ignore */ }
+    await sleep(500);
+    const ghReqAfterCodeClick = fixtureState.requests.length;
+    const ghCodeAfterRaw = await ghPage.evalInPage(`JSON.stringify({
+      translations: document.querySelectorAll('.ai-translation').length,
+      codeTranslated: document.getElementById('gh-cell-code').hasAttribute('data-ai-translated'),
+      cellTrans: document.getElementById('gh-cell-code').querySelectorAll('.ai-translation').length,
+      articleTranslated: document.getElementById('gh-readme-body').hasAttribute('data-ai-translated'),
+      cardTranslated: document.getElementById('gh-readme-card').hasAttribute('data-ai-translated')
+    })`);
+    let ghCodeAfter = null;
+    try { ghCodeAfter = JSON.parse(ghCodeAfterRaw); } catch { /* ignore */ }
+    check('GitHub README：点击只含行内代码的单元格立即退出、不翻译、零请求、请求日志不出现 [[c0]]',
+      !!ghCodeClick && ghCodeClick.pickerActive === false &&
+        ghReqAfterCodeClick === ghReqBeforeCodeClick &&
+        !!ghCodeAfter && ghCodeAfter.translations === 1 &&
+        ghCodeAfter.codeTranslated === false && ghCodeAfter.cellTrans === 0 &&
+        ghCodeAfter.articleTranslated === false && ghCodeAfter.cardTranslated === false &&
+        requestsFor('[[c0]]').length === 0 &&
+        fixtureState.requests.filter((r) => r.text.includes(GH_README_CELL_CODE)).length === 0,
+      JSON.stringify({ click: ghCodeClick, after: ghCodeAfter,
+        before: ghReqBeforeCodeClick, afterReq: ghReqAfterCodeClick,
+        placeholderReq: requestsFor('[[c0]]').length }));
+
+    // 混合行内代码单元格：正常框住；点击发出含 [[c0]] 占位符的请求一次，译文还原代码
+    const ghMixedEntered = await enterPickerOn('/github-readme', swSessionForPicker);
+    const ghMixedShown = await waitForOverlay(ghPage);
+    check('GitHub README：纯代码单元格退出后可重新进入选段模式（混合代码单元格用例）',
+      ghMixedEntered === 'sent' && ghMixedShown === true,
+      JSON.stringify({ entered: ghMixedEntered, shown: ghMixedShown }));
+    await sleep(150);
+    const ghMixedHoverRaw = await ghPage.evalInPage(`(async function(){
+      var h = window.__ptProbe;
+      var td = document.getElementById('gh-cell-mixed');
+      td.scrollIntoView({ block: 'center' });
+      await new Promise(function(r){ setTimeout(r, 200); });
+      var r = td.getBoundingClientRect();
+      var x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+      await h.hover(x, y);
+      return JSON.stringify({ ok: true, visible: !h.hidden(), matches: h.matchesId('gh-cell-mixed') });
+    })()`);
+    const ghMixedHover = typeof ghMixedHoverRaw === 'string' && ghMixedHoverRaw.startsWith('{')
+      ? JSON.parse(ghMixedHoverRaw) : null;
+    check('GitHub README：悬停混合行内代码单元格框住该单元格',
+      !!ghMixedHover && ghMixedHover.ok === true && ghMixedHover.matches === true,
+      JSON.stringify(ghMixedHover));
+    const ghReqBeforeMixedClick = fixtureState.requests.length;
+    const ghMixedClickRaw = await ghPage.evalInPage(`(function(){
+      var td = document.getElementById('gh-cell-mixed');
+      var r = td.getBoundingClientRect();
+      var x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return JSON.stringify({ pickerActive: !!document.querySelector('.ai-picker-overlay') });
+    })()`);
+    let ghMixedClick = null;
+    try { ghMixedClick = JSON.parse(ghMixedClickRaw); } catch { /* ignore */ }
+    let ghMixedDone = null;
     for (let i = 0; i < 80; i++) {
       await sleep(150);
       const raw = await ghPage.evalInPage(`(function(){
-        var td = document.getElementById('gh-cell-code');
+        var td = document.getElementById('gh-cell-mixed');
         var trans = td ? td.querySelector('.ai-translation') : null;
         var article = document.getElementById('gh-readme-body');
         var card = document.getElementById('gh-readme-card');
         return JSON.stringify({
           inserted: !!trans,
           text: trans ? String(trans.textContent || '') : '',
-          tdTranslated: td ? td.hasAttribute('data-ai-translated') : false,
+          tdTranslated: td ? td.getAttribute('data-ai-translated') : null,
           articleTranslated: article ? article.hasAttribute('data-ai-translated') : true,
           cardTranslated: card ? card.hasAttribute('data-ai-translated') : true,
           pickerActive: !!document.querySelector('.ai-picker-overlay')
@@ -2523,27 +3139,934 @@ async function main() {
       })()`);
       if (typeof raw === 'string' && raw.startsWith('{')) {
         const parsed = JSON.parse(raw);
-        ghCodeLast = parsed;
-        if (parsed.inserted) { ghCodeDone = parsed; break; }
+        if (parsed.inserted) { ghMixedDone = parsed; break; }
       }
     }
-    check('GitHub README：点击只含行内代码的单元格产生该单元格译文（不静默跳过）',
-      !!ghCodeDone && ghCodeDone.inserted === true && ghCodeDone.tdTranslated === true &&
-        String(ghCodeDone.text).includes('[译]') &&
-        String(ghCodeDone.text).includes(GH_README_CELL_CODE) &&
-        ghCodeDone.articleTranslated === false && ghCodeDone.cardTranslated === false &&
-        ghCodeDone.pickerActive === false,
-      JSON.stringify(ghCodeDone ? {
-        inserted: ghCodeDone.inserted, text: String(ghCodeDone.text).slice(0, 80),
-        tdTranslated: ghCodeDone.tdTranslated,
-        articleTranslated: ghCodeDone.articleTranslated,
-        cardTranslated: ghCodeDone.cardTranslated,
-        pickerActive: ghCodeDone.pickerActive
-      } : {
-        last: ghCodeLast,
-        codeRequests: fixtureState.requests.filter((r) => r.text === '[[c0]]').length
-      }));
+    await sleep(300);
+    const ghMixedNewReqs = fixtureState.requests.slice(ghReqBeforeMixedClick);
+    check('GitHub README：点击混合代码单元格发含 [[c0]] 的请求一次、译文还原代码、无纯占位符请求',
+      !!ghMixedClick && ghMixedClick.pickerActive === false &&
+        !!ghMixedDone && ghMixedDone.inserted === true &&
+        String(ghMixedDone.text).includes('[译]' + GH_README_CELL_MIXED_DISPLAY) &&
+        ghMixedDone.tdTranslated === 'true' &&
+        ghMixedDone.articleTranslated === false && ghMixedDone.cardTranslated === false &&
+        requestsFor(GH_README_CELL_MIXED_REQUEST).length === 1 &&
+        ghMixedNewReqs.length === 1 &&
+        requestsFor('[[c0]]').length === 0,
+      JSON.stringify({ click: ghMixedClick, done: ghMixedDone,
+        req: requestsFor(GH_README_CELL_MIXED_REQUEST).length,
+        newReqs: ghMixedNewReqs.map((r) => r.text),
+        placeholderReq: requestsFor('[[c0]]').length }));
     await cdp.send('Target.closeTarget', { targetId: ghPage.targetId });
+    await sleep(300);
+
+    // ==================== 4.3.3) 通用非 GitHub 页面（issue #99） ====================
+    // 无 article、无 markdown-body：正文内链接框住所属段落；纯链接段落/列表可框；导航/页眉页脚链接不可框；
+    // 普通 header 的标题/副标题可框；小尺寸 absolute 卡片/图注可框（废除几何一刀切）；纯代码不请求。
+    const gpPage = await openPickerPage('/generic-page', { width: 1000, height: 900 });
+    check('通用页：夹具页已加载且 page-translate 已注入',
+      gpPage.injected === true, String(gpPage.injected));
+    await installPickerProbe(gpPage);
+    const gpEntered = await enterPickerOn('/generic-page', swSessionForPicker);
+    check('通用页：已触发进入选段模式', gpEntered === 'sent', String(gpEntered));
+    const gpShown = await waitForOverlay(gpPage);
+    check('通用页：选段模式已生效（覆盖层存在）', gpShown === true, String(gpShown));
+    await sleep(150);
+    const gpHoverRaw = await gpPage.evalInPage(`(async function(){
+      var h = window.__ptProbe;
+      var nav = h.center('gp-nav-link');
+      await h.hover(nav.x, nav.y);
+      var navHidden = h.hidden();
+      var headLink = h.center('gp-head-link');
+      await h.hover(headLink.x, headLink.y);
+      var headLinkHidden = h.hidden();
+      var footLink = h.center('gp-foot-link');
+      await h.hover(footLink.x, footLink.y);
+      var footLinkHidden = h.hidden();
+      var headTitle = h.center('gp-head-title');
+      await h.hover(headTitle.x, headTitle.y);
+      var headTitleOk = h.matchesId('gp-head-title');
+      var headSub = h.center('gp-head-sub');
+      await h.hover(headSub.x, headSub.y);
+      var headSubOk = h.matchesId('gp-head-sub');
+      var link = h.center('gp-link');
+      await h.hover(link.x, link.y);
+      var paraLinkOk = h.matchesId('gp-para');
+      var linksA = h.center('gp-links-a');
+      await h.hover(linksA.x, linksA.y);
+      var pureLinksOk = h.matchesId('gp-links');
+      var refLink = h.center('gp-ref-one-link');
+      await h.hover(refLink.x, refLink.y);
+      var refListOk = h.matchesId('gp-ref-one');
+      var floatCard = h.center('gp-float');
+      await h.hover(floatCard.x, floatCard.y);
+      var floatOk = h.matchesId('gp-float');
+      var caption = h.center('gp-caption');
+      await h.hover(caption.x, caption.y);
+      var captionOk = h.matchesId('gp-caption');
+      var mixedCode = h.center('gp-mixed-code');
+      await h.hover(mixedCode.x, mixedCode.y);
+      var mixedOk = h.matchesId('gp-mixed-code');
+      var pureCode = h.center('gp-pure-code');
+      await h.hover(pureCode.x, pureCode.y);
+      var pureCodeHidden = h.hidden();
+      var codeCell = h.center('gp-cell-code');
+      await h.hover(codeCell.x, codeCell.y);
+      var codeCellHidden = h.hidden();
+      var plainCell = h.center('gp-cell-plain');
+      await h.hover(plainCell.x, plainCell.y);
+      var plainCellOk = h.matchesId('gp-cell-plain');
+      return JSON.stringify({
+        ok: true,
+        navHidden: navHidden, headLinkHidden: headLinkHidden, footLinkHidden: footLinkHidden,
+        headTitleOk: headTitleOk, headSubOk: headSubOk,
+        paraLinkOk: paraLinkOk, pureLinksOk: pureLinksOk, refListOk: refListOk,
+        floatOk: floatOk, captionOk: captionOk, mixedOk: mixedOk,
+        pureCodeHidden: pureCodeHidden, codeCellHidden: codeCellHidden, plainCellOk: plainCellOk
+      });
+    })()`);
+    const gpHover = typeof gpHoverRaw === 'string' && gpHoverRaw.startsWith('{')
+      ? JSON.parse(gpHoverRaw) : null;
+    check('通用页：顶部 nav 链接与页眉/页脚站点链接不出框；普通 header 的标题/副标题可框',
+      !!gpHover && gpHover.ok === true && gpHover.navHidden === true &&
+        gpHover.headLinkHidden === true && gpHover.footLinkHidden === true &&
+        gpHover.headTitleOk === true && gpHover.headSubOk === true,
+      JSON.stringify(gpHover && {
+        navHidden: gpHover.navHidden, headLinkHidden: gpHover.headLinkHidden,
+        footLinkHidden: gpHover.footLinkHidden, headTitleOk: gpHover.headTitleOk,
+        headSubOk: gpHover.headSubOk
+      }));
+    check('通用页：段落内链接框住整个段落；纯链接段落与纯链接列表项可框',
+      !!gpHover && gpHover.ok === true && gpHover.paraLinkOk === true &&
+        gpHover.pureLinksOk === true && gpHover.refListOk === true,
+      JSON.stringify(gpHover && {
+        paraLinkOk: gpHover.paraLinkOk, pureLinksOk: gpHover.pureLinksOk, refListOk: gpHover.refListOk
+      }));
+    check('通用页：小尺寸 absolute 普通信息卡片与图注正常可框（废除几何一刀切）',
+      !!gpHover && gpHover.ok === true && gpHover.floatOk === true && gpHover.captionOk === true,
+      JSON.stringify(gpHover && { floatOk: gpHover.floatOk, captionOk: gpHover.captionOk }));
+    check('通用页：混合行内代码段落与普通单元格可框；仅行内代码单元格/纯代码段落不出框',
+      !!gpHover && gpHover.ok === true && gpHover.mixedOk === true &&
+        gpHover.plainCellOk === true && gpHover.codeCellHidden === true &&
+        gpHover.pureCodeHidden === true,
+      JSON.stringify(gpHover && {
+        mixedOk: gpHover.mixedOk, plainCellOk: gpHover.plainCellOk,
+        codeCellHidden: gpHover.codeCellHidden, pureCodeHidden: gpHover.pureCodeHidden
+      }));
+
+    // 点击小尺寸 absolute 卡片：翻译该卡片（请求 1 条）
+    const gpReqBeforeFloat = fixtureState.requests.length;
+    await gpPage.evalInPage(`(async function(){
+      var h = window.__ptProbe;
+      var el = document.getElementById('gp-float');
+      var r = el.getBoundingClientRect();
+      var x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+      await h.hover(x, y);
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return 'clicked';
+    })()`);
+    let gpFloatDone = null;
+    for (let i = 0; i < 60; i++) {
+      await sleep(150);
+      const raw = await gpPage.evalInPage(`(function(){
+        var el = document.getElementById('gp-float');
+        var next = el ? el.nextElementSibling : null;
+        return JSON.stringify({
+          inserted: !!(next && next.classList.contains('ai-translation')),
+          text: next && next.classList.contains('ai-translation') ? String(next.textContent || '') : '',
+          pickerActive: !!document.querySelector('.ai-picker-overlay')
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        const parsed = JSON.parse(raw);
+        if (parsed.inserted) { gpFloatDone = parsed; break; }
+      }
+    }
+    const gpFloatNewReqs = fixtureState.requests.slice(gpReqBeforeFloat);
+    check('通用页：点击小尺寸 absolute 卡片翻译该卡片并退出（请求 1 条）',
+      !!gpFloatDone && gpFloatDone.inserted === true &&
+        String(gpFloatDone.text).includes('[译]' + GP_FLOAT_TEXT) &&
+        gpFloatDone.pickerActive === false &&
+        gpFloatNewReqs.length === 1 && gpFloatNewReqs[0].text === GP_FLOAT_TEXT,
+      JSON.stringify({ done: gpFloatDone, reqs: gpFloatNewReqs.map((r) => r.text) }));
+
+    // 重新进入：点击混合行内代码段落 → 请求含 [[c0]]，译文还原 npm install
+    const gpMixedEntered = await enterPickerOn('/generic-page', swSessionForPicker);
+    const gpMixedShown = await waitForOverlay(gpPage);
+    check('通用页：点击卡片退出后可重新进入选段模式（混合代码段落用例）',
+      gpMixedEntered === 'sent' && gpMixedShown === true,
+      JSON.stringify({ entered: gpMixedEntered, shown: gpMixedShown }));
+    await sleep(150);
+    const gpReqBeforeMixed = fixtureState.requests.length;
+    await gpPage.evalInPage(`(async function(){
+      var h = window.__ptProbe;
+      var el = document.getElementById('gp-mixed-code');
+      var r = el.getBoundingClientRect();
+      var x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+      await h.hover(x, y);
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return 'clicked';
+    })()`);
+    let gpMixedDone = null;
+    for (let i = 0; i < 60; i++) {
+      await sleep(150);
+      const raw = await gpPage.evalInPage(`(function(){
+        var el = document.getElementById('gp-mixed-code');
+        var next = el ? el.nextElementSibling : null;
+        return JSON.stringify({
+          inserted: !!(next && next.classList.contains('ai-translation')),
+          text: next && next.classList.contains('ai-translation') ? String(next.textContent || '') : '',
+          translated: el ? el.getAttribute('data-ai-translated') : null,
+          pickerActive: !!document.querySelector('.ai-picker-overlay')
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        const parsed = JSON.parse(raw);
+        if (parsed.inserted) { gpMixedDone = parsed; break; }
+      }
+    }
+    const gpMixedNewReqs = fixtureState.requests.slice(gpReqBeforeMixed);
+    check('通用页：点击混合行内代码段落正常占位（请求含 [[c0]] 一次）且译文还原代码',
+      !!gpMixedDone && gpMixedDone.inserted === true &&
+        String(gpMixedDone.text).includes('[译]' + GP_MIXED_CODE_DISPLAY) &&
+        gpMixedDone.translated === 'true' && gpMixedDone.pickerActive === false &&
+        gpMixedNewReqs.length === 1 &&
+        gpMixedNewReqs[0].text === GP_MIXED_CODE_REQUEST &&
+        requestsFor('[[c0]]').length === 0,
+      JSON.stringify({ done: gpMixedDone, reqs: gpMixedNewReqs.map((r) => r.text),
+        placeholderReq: requestsFor('[[c0]]').length }));
+
+    // 重新进入：悬停/点击仅含行内代码的单元格：不出框、不翻译、零请求
+    const gpCodeEntered = await enterPickerOn('/generic-page', swSessionForPicker);
+    const gpCodeShown = await waitForOverlay(gpPage);
+    check('通用页：混合代码段落退出后可重新进入选段模式（纯代码单元格用例）',
+      gpCodeEntered === 'sent' && gpCodeShown === true,
+      JSON.stringify({ entered: gpCodeEntered, shown: gpCodeShown }));
+    await sleep(150);
+    const gpCellHoverRaw = await gpPage.evalInPage(`(async function(){
+      var h = window.__ptProbe;
+      var td = document.getElementById('gp-cell-code');
+      td.scrollIntoView({ block: 'center' });
+      await new Promise(function(r){ setTimeout(r, 180); });
+      var r = td.getBoundingClientRect();
+      var x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+      var hit = document.elementFromPoint(x, y);
+      await h.hover(x, y);
+      return JSON.stringify({
+        ok: true,
+        hidden: h.hidden(),
+        hitInsideCell: !!(hit && td.contains(hit))
+      });
+    })()`);
+    const gpCellHover = typeof gpCellHoverRaw === 'string' && gpCellHoverRaw.startsWith('{')
+      ? JSON.parse(gpCellHoverRaw) : null;
+    check('通用页：悬停仅含行内代码的单元格不出框',
+      !!gpCellHover && gpCellHover.ok === true && gpCellHover.hidden === true &&
+        gpCellHover.hitInsideCell === true,
+      JSON.stringify(gpCellHover));
+    const gpReqBeforeCodeClick = fixtureState.requests.length;
+    const gpCellClickRaw = await gpPage.evalInPage(`(function(){
+      var td = document.getElementById('gp-cell-code');
+      var r = td.getBoundingClientRect();
+      var x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return JSON.stringify({ pickerActive: !!document.querySelector('.ai-picker-overlay') });
+    })()`);
+    let gpCellClick = null;
+    try { gpCellClick = JSON.parse(gpCellClickRaw); } catch { /* ignore */ }
+    await sleep(400);
+    const gpReqAfterCodeClick = fixtureState.requests.length;
+    const gpCellAfterRaw = await gpPage.evalInPage(`JSON.stringify({
+      translations: document.querySelectorAll('.ai-translation').length,
+      cellTranslated: document.getElementById('gp-cell-code').hasAttribute('data-ai-translated'),
+      cellTrans: document.getElementById('gp-cell-code').querySelectorAll('.ai-translation').length
+    })`);
+    let gpCellAfter = null;
+    try { gpCellAfter = JSON.parse(gpCellAfterRaw); } catch { /* ignore */ }
+    check('通用页：点击仅含行内代码的单元格立即退出、不翻译、零请求、不出现 [[c0]] 请求',
+      !!gpCellClick && gpCellClick.pickerActive === false &&
+        gpReqAfterCodeClick === gpReqBeforeCodeClick &&
+        !!gpCellAfter && gpCellAfter.translations === 2 &&
+        gpCellAfter.cellTranslated === false && gpCellAfter.cellTrans === 0 &&
+        requestsFor('[[c0]]').length === 0,
+      JSON.stringify({ click: gpCellClick, after: gpCellAfter,
+        before: gpReqBeforeCodeClick, afterReq: gpReqAfterCodeClick,
+        placeholderReq: requestsFor('[[c0]]').length }));
+    await cdp.send('Target.closeTarget', { targetId: gpPage.targetId });
+    await sleep(300);
+
+    // ==================== 4.3.4) 行间缝隙与留白退出（issue #99） ====================
+    const gapPage = await openPickerPage('/spacing-page', { width: 1000, height: 900 });
+    check('行间缝隙：夹具页已加载且 page-translate 已注入',
+      gapPage.injected === true, String(gapPage.injected));
+    await installPickerProbe(gapPage);
+    await enterPickerOn('/spacing-page', swSessionForPicker);
+    const gapShown = await waitForOverlay(gapPage);
+    check('行间缝隙：选段模式已生效（覆盖层存在）', gapShown === true, String(gapShown));
+    await sleep(150);
+    const gapHoverRaw = await gapPage.evalInPage(`(async function(){
+      var h = window.__ptProbe;
+      var a = document.getElementById('gap-a').getBoundingClientRect();
+      var b = document.getElementById('gap-b').getBoundingClientRect();
+      var gapSmall = b.top - a.bottom;
+      var bigA = document.getElementById('big-a').getBoundingClientRect();
+      var bigB = document.getElementById('big-b').getBoundingClientRect();
+      var gapBig = bigB.top - bigA.bottom;
+      var smallX = Math.round(a.left + a.width / 2);
+      await h.hover(smallX, Math.round(a.bottom + Math.min(2, Math.max(0.5, gapSmall / 2))));
+      var smallNearAOk = h.matchesId('gap-a');
+      await h.hover(smallX, Math.round(b.top - Math.min(2, Math.max(0.5, gapSmall / 2))));
+      var smallNearBOk = h.matchesId('gap-b');
+      var bigX = Math.round(bigA.left + bigA.width / 2);
+      var bigMidY = Math.round((bigA.bottom + bigB.top) / 2);
+      await h.hover(bigX, bigMidY);
+      var bigGapHidden = h.hidden();
+      var sideX = 5;
+      var sideY = Math.round(bigA.top + bigA.height / 2);
+      await h.hover(sideX, sideY);
+      var sideBlankHidden = h.hidden();
+      return JSON.stringify({
+        ok: true,
+        gapSmall: gapSmall,
+        gapBig: gapBig,
+        smallNearAOk: smallNearAOk,
+        smallNearBOk: smallNearBOk,
+        bigGapHidden: bigGapHidden,
+        sideBlankHidden: sideBlankHidden
+      });
+    })()`);
+    const gapHover = typeof gapHoverRaw === 'string' && gapHoverRaw.startsWith('{')
+      ? JSON.parse(gapHoverRaw) : null;
+    check('行间缝隙：flex gap 实际间距为 6px（≤8px）与 24px（>8px）',
+      !!gapHover && gapHover.ok === true &&
+        gapHover.gapSmall > 0 && gapHover.gapSmall <= 8 && gapHover.gapBig > 8,
+      JSON.stringify(gapHover && { gapSmall: gapHover.gapSmall, gapBig: gapHover.gapBig }));
+    check('行间缝隙：≤8px 段落缝隙命中紧邻段落',
+      !!gapHover && gapHover.ok === true && gapHover.smallNearAOk === true && gapHover.smallNearBOk === true,
+      JSON.stringify(gapHover && { smallNearAOk: gapHover.smallNearAOk, smallNearBOk: gapHover.smallNearBOk }));
+    check('行间缝隙：>8px 段落留白与页面侧边留白不出框（绝不跨区吸附）',
+      !!gapHover && gapHover.ok === true && gapHover.bigGapHidden === true && gapHover.sideBlankHidden === true,
+      JSON.stringify(gapHover && { bigGapHidden: gapHover.bigGapHidden, sideBlankHidden: gapHover.sideBlankHidden }));
+
+    const gapReqBeforeClick = fixtureState.requests.length;
+    const gapClickRaw = await gapPage.evalInPage(`(function(){
+      var bigA = document.getElementById('big-a').getBoundingClientRect();
+      var bigB = document.getElementById('big-b').getBoundingClientRect();
+      var x = Math.round(bigA.left + bigA.width / 2);
+      var y = Math.round((bigA.bottom + bigB.top) / 2);
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return JSON.stringify({
+        pickerActive: !!document.querySelector('.ai-picker-overlay'),
+        translations: document.querySelectorAll('.ai-translation').length
+      });
+    })()`);
+    let gapClick = null;
+    try { gapClick = JSON.parse(gapClickRaw); } catch { /* ignore */ }
+    await sleep(400);
+    const gapReqAfterClick = fixtureState.requests.length;
+    check('行间缝隙：点击 >8px 留白立即退出、零误发请求、零译文',
+      !!gapClick && gapClick.pickerActive === false && gapClick.translations === 0 &&
+        gapReqAfterClick === gapReqBeforeClick,
+      JSON.stringify({ click: gapClick, before: gapReqBeforeClick, after: gapReqAfterClick }));
+
+    await enterPickerOn('/spacing-page', swSessionForPicker);
+    const gapShown2 = await waitForOverlay(gapPage);
+    const gapSideReqBefore = fixtureState.requests.length;
+    const gapSideClickRaw = await gapPage.evalInPage(`(function(){
+      var bigA = document.getElementById('big-a').getBoundingClientRect();
+      var x = 5;
+      var y = Math.round(bigA.top + bigA.height / 2);
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return JSON.stringify({
+        pickerActive: !!document.querySelector('.ai-picker-overlay'),
+        translations: document.querySelectorAll('.ai-translation').length
+      });
+    })()`);
+    let gapSideClick = null;
+    try { gapSideClick = JSON.parse(gapSideClickRaw); } catch { /* ignore */ }
+    await sleep(300);
+    check('行间缝隙：点击页面侧边大留白立即退出、零误发请求',
+      gapShown2 === true && !!gapSideClick && gapSideClick.pickerActive === false &&
+        gapSideClick.translations === 0 && fixtureState.requests.length === gapSideReqBefore,
+      JSON.stringify({ shown: gapShown2, click: gapSideClick,
+        before: gapSideReqBefore, after: fixtureState.requests.length }));
+    await cdp.send('Target.closeTarget', { targetId: gapPage.targetId });
+    await sleep(300);
+
+    // ==================== 4.3.5) 折叠 details 与展开（issue #99） ====================
+    const detPage = await openPickerPage('/details-page', { width: 1000, height: 900 });
+    check('折叠 details：夹具页已加载且 page-translate 已注入',
+      detPage.injected === true, String(detPage.injected));
+    await installPickerProbe(detPage);
+    await enterPickerOn('/details-page', swSessionForPicker);
+    const detShown = await waitForOverlay(detPage);
+    check('折叠 details：选段模式已生效（覆盖层存在）', detShown === true, String(detShown));
+    await sleep(150);
+    const detClosedRaw = await detPage.evalInPage(`(async function(){
+      var h = window.__ptProbe;
+      var summary = document.getElementById('det-summary').getBoundingClientRect();
+      await h.hover(Math.round(summary.left + summary.width / 2), Math.round(summary.top + summary.height / 2));
+      var summaryOk = h.matchesId('det-summary');
+      var closed = document.getElementById('det-closed').getBoundingClientRect();
+      var px = Math.round(closed.left + 10);
+      var py = Math.round(closed.bottom - 8);
+      var paddingHit = document.elementFromPoint(px, py);
+      await h.hover(px, py);
+      var closedPaddingHidden = h.hidden();
+      var openPara = document.getElementById('det-open-para').getBoundingClientRect();
+      await h.hover(Math.round(openPara.left + openPara.width / 2), Math.round(openPara.top + openPara.height / 2));
+      var openParaOk = h.matchesId('det-open-para');
+      document.getElementById('det-closed').setAttribute('open', '');
+      await new Promise(function(r){ setTimeout(r, 450); });
+      var hiddenPara = document.getElementById('det-hidden').getBoundingClientRect();
+      await h.hover(Math.round(hiddenPara.left + hiddenPara.width / 2), Math.round(hiddenPara.top + hiddenPara.height / 2));
+      var expandedParaOk = h.matchesId('det-hidden');
+      return JSON.stringify({
+        ok: true,
+        summaryOk: summaryOk,
+        closedPaddingHit: !!(paddingHit && paddingHit.id === 'det-closed'),
+        closedPaddingHidden: closedPaddingHidden,
+        openParaOk: openParaOk,
+        expandedParaOk: expandedParaOk
+      });
+    })()`);
+    const detClosed = typeof detClosedRaw === 'string' && detClosedRaw.startsWith('{')
+      ? JSON.parse(detClosedRaw) : null;
+    check('折叠 details：折叠态只框 summary（下方隐藏区域不出框）；展开态内部段落可框',
+      !!detClosed && detClosed.ok === true && detClosed.summaryOk === true &&
+        detClosed.closedPaddingHit === true && detClosed.closedPaddingHidden === true &&
+        detClosed.openParaOk === true && detClosed.expandedParaOk === true,
+      JSON.stringify(detClosed));
+
+    const detRefoldRaw = await detPage.evalInPage(`(async function(){
+      var h = window.__ptProbe;
+      document.getElementById('det-closed').removeAttribute('open');
+      await new Promise(function(r){ setTimeout(r, 450); });
+      var c = h.center('det-summary');
+      await h.hover(c.x, c.y);
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: c.x, clientY: c.y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: c.x, clientY: c.y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: c.x, clientY: c.y }));
+      return 'clicked';
+    })()`);
+    let detSummaryDone = null;
+    for (let i = 0; i < 60; i++) {
+      await sleep(150);
+      const raw = await detPage.evalInPage(`(function(){
+        var summary = document.getElementById('det-summary');
+        var trans = summary ? summary.querySelector('.ai-translation') : null;
+        return JSON.stringify({
+          inserted: !!trans,
+          text: trans ? String(trans.textContent || '') : '',
+          visible: !!(trans && trans.offsetHeight > 0),
+          summaryTranslated: summary ? summary.getAttribute('data-ai-translated') : null,
+          closed: !document.getElementById('det-closed').hasAttribute('open'),
+          pickerActive: !!document.querySelector('.ai-picker-overlay')
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        const parsed = JSON.parse(raw);
+        if (parsed.inserted) { detSummaryDone = parsed; break; }
+      }
+    }
+    check('折叠 details：点击 summary 翻译并插入 summary 内部、折叠态下译文可见（请求 1 条）',
+      detRefoldRaw === 'clicked' && !!detSummaryDone && detSummaryDone.inserted === true &&
+        String(detSummaryDone.text).includes('[译]' + DETAILS_SUMMARY) &&
+        detSummaryDone.visible === true && detSummaryDone.summaryTranslated === 'true' &&
+        detSummaryDone.closed === true && detSummaryDone.pickerActive === false &&
+        requestsFor(DETAILS_SUMMARY).length === 1 &&
+        requestsFor(DETAILS_HIDDEN).length === 0,
+      JSON.stringify({ done: detSummaryDone,
+        summaryReq: requestsFor(DETAILS_SUMMARY).length,
+        hiddenReq: requestsFor(DETAILS_HIDDEN).length }));
+    await cdp.send('Target.closeTarget', { targetId: detPage.targetId });
+    await sleep(300);
+
+    // ==================== 4.3.6) 全 div SPA + 主动升降级容器（issue #99） ====================
+    const spaPage = await openPickerPage('/div-spa', { width: 1000, height: 900 });
+    check('全 div SPA：夹具页已加载且 page-translate 已注入',
+      spaPage.injected === true, String(spaPage.injected));
+    await installPickerProbe(spaPage);
+    await enterPickerOn('/div-spa', swSessionForPicker);
+    const spaShown = await waitForOverlay(spaPage);
+    check('全 div SPA：选段模式已生效（覆盖层存在）', spaShown === true, String(spaShown));
+    await sleep(150);
+
+    const spaBasicRaw = await spaPage.evalInPage(`(async function(){
+      var h = window.__ptProbe;
+      var a = h.center('spa-a');
+      await h.hover(a.x, a.y);
+      var leafOk = h.matchesId('spa-a') && h.level() === 'block' && !h.matchesId('spa-card');
+      var card = document.getElementById('spa-card').getBoundingClientRect();
+      await h.hover(Math.round(card.left + 6), Math.round(card.top + 6));
+      var cardPaddingHidden = h.hidden();
+      await h.hover(a.x, a.y);
+      var expandPrevented = h.press(']');
+      await new Promise(function(r){ setTimeout(r, 50); });
+      var expandedOk = h.matchesId('spa-card') && h.level() === 'container';
+      var topPrevented = h.press(']');
+      await new Promise(function(r){ setTimeout(r, 50); });
+      var stayTopOk = h.matchesId('spa-card') && h.level() === 'container' && topPrevented === false;
+      var shrinkPrevented = h.press('[');
+      await new Promise(function(r){ setTimeout(r, 50); });
+      var shrunkOk = h.matchesId('spa-a') && h.level() === 'block';
+      var expandPreventedArrow = h.press('ArrowDown');
+      await new Promise(function(r){ setTimeout(r, 50); });
+      var arrowExpandedOk = h.matchesId('spa-card') && h.level() === 'container';
+      var shrinkPreventedArrow = h.press('ArrowUp');
+      await new Promise(function(r){ setTimeout(r, 50); });
+      var arrowShrunkOk = h.matchesId('spa-a') && h.level() === 'block';
+      var wheelExpandPrevented = h.wheel(-120);
+      await new Promise(function(r){ setTimeout(r, 50); });
+      var wheelExpandedOk = h.matchesId('spa-card') && h.level() === 'container';
+      var wheelShrinkPrevented = h.wheel(120);
+      await new Promise(function(r){ setTimeout(r, 50); });
+      var wheelShrunkOk = h.matchesId('spa-a') && h.level() === 'block';
+      return JSON.stringify({
+        ok: true,
+        leafOk: leafOk,
+        cardPaddingHidden: cardPaddingHidden,
+        expandPrevented: expandPrevented,
+        expandedOk: expandedOk,
+        stayTopOk: stayTopOk,
+        shrinkPrevented: shrinkPrevented,
+        shrunkOk: shrunkOk,
+        arrowExpandPrevented: expandPreventedArrow,
+        arrowExpandedOk: arrowExpandedOk,
+        arrowShrinkPrevented: shrinkPreventedArrow,
+        arrowShrunkOk: arrowShrunkOk,
+        wheelExpandPrevented: wheelExpandPrevented,
+        wheelExpandedOk: wheelExpandedOk,
+        wheelShrinkPrevented: wheelShrinkPrevented,
+        wheelShrunkOk: wheelShrunkOk
+      });
+    })()`);
+    const spaBasic = typeof spaBasicRaw === 'string' && spaBasicRaw.startsWith('{')
+      ? JSON.parse(spaBasicRaw) : null;
+    check('全 div SPA：默认只框叶子文本 div（单段），不框整张卡片；卡片大留白不出框',
+      !!spaBasic && spaBasic.ok === true && spaBasic.leafOk === true &&
+        spaBasic.cardPaddingHidden === true,
+      JSON.stringify(spaBasic && { leafOk: spaBasic.leafOk, cardPaddingHidden: spaBasic.cardPaddingHidden }));
+    check('全 div SPA：按 ] 放大到卡片容器（到顶不吞键）；按 [ 缩回叶子块',
+      !!spaBasic && spaBasic.ok === true && spaBasic.expandPrevented === true &&
+        spaBasic.expandedOk === true && spaBasic.stayTopOk === true &&
+        spaBasic.shrinkPrevented === true && spaBasic.shrunkOk === true,
+      JSON.stringify(spaBasic && {
+        expandPrevented: spaBasic.expandPrevented, expandedOk: spaBasic.expandedOk,
+        stayTopOk: spaBasic.stayTopOk, shrinkPrevented: spaBasic.shrinkPrevented,
+        shrunkOk: spaBasic.shrunkOk
+      }));
+    check('全 div SPA：方向键（ArrowDown 放大 / ArrowUp 缩回）与 Alt+滚轮同样可升降级容器选区',
+      !!spaBasic && spaBasic.ok === true && spaBasic.arrowExpandPrevented === true &&
+        spaBasic.arrowExpandedOk === true && spaBasic.arrowShrinkPrevented === true &&
+        spaBasic.arrowShrunkOk === true && spaBasic.wheelExpandPrevented === true &&
+        spaBasic.wheelExpandedOk === true && spaBasic.wheelShrinkPrevented === true &&
+        spaBasic.wheelShrunkOk === true,
+      JSON.stringify(spaBasic && {
+        arrowExpandPrevented: spaBasic.arrowExpandPrevented, arrowExpandedOk: spaBasic.arrowExpandedOk,
+        arrowShrinkPrevented: spaBasic.arrowShrinkPrevented, arrowShrunkOk: spaBasic.arrowShrunkOk,
+        wheelExpandPrevented: spaBasic.wheelExpandPrevented, wheelExpandedOk: spaBasic.wheelExpandedOk,
+        wheelShrinkPrevented: spaBasic.wheelShrinkPrevented, wheelShrunkOk: spaBasic.wheelShrunkOk
+      }));
+
+    const spaResetRaw = await spaPage.evalInPage(`(async function(){
+      var h = window.__ptProbe;
+      var a = h.center('spa-a');
+      await h.hover(a.x, a.y);
+      h.press(']');
+      await new Promise(function(r){ setTimeout(r, 50); });
+      var expandedBeforeMove = h.matchesId('spa-card') && h.level() === 'container';
+      var outside = h.center('spa-outside');
+      await h.hover(outside.x, outside.y);
+      var resetToOutside = h.matchesId('spa-outside') && h.level() === 'block';
+      await h.hover(a.x, a.y);
+      h.press(']');
+      await new Promise(function(r){ setTimeout(r, 50); });
+      var expandedAgain = h.matchesId('spa-card') && h.level() === 'container';
+      await h.hover(5, a.y);
+      var farBlankHidden = h.hidden();
+      return JSON.stringify({
+        ok: true,
+        expandedBeforeMove: expandedBeforeMove,
+        resetToOutside: resetToOutside,
+        expandedAgain: expandedAgain,
+        farBlankHidden: farBlankHidden
+      });
+    })()`);
+    const spaReset = typeof spaResetRaw === 'string' && spaResetRaw.startsWith('{')
+      ? JSON.parse(spaResetRaw) : null;
+    check('全 div SPA：鼠标大幅移出放大后的容器自动重置（命中容器外块回到单块 / 远处留白隐藏）',
+      !!spaReset && spaReset.ok === true && spaReset.expandedBeforeMove === true &&
+        spaReset.resetToOutside === true && spaReset.expandedAgain === true &&
+        spaReset.farBlankHidden === true,
+      JSON.stringify(spaReset));
+
+    const spaReqBeforeBtn = fixtureState.requests.length;
+    const spaBtnRaw = await spaPage.evalInPage(`(async function(){
+      var h = window.__ptProbe;
+      var a = h.center('spa-a');
+      await h.hover(a.x, a.y);
+      h.press(']');
+      await new Promise(function(r){ setTimeout(r, 50); });
+      var expanded = !h.hidden() && h.level() === 'container';
+      var btn = h.center('spa-btn');
+      var hitBtn = document.getElementById('spa-btn').contains(document.elementFromPoint(btn.x, btn.y));
+      await h.hover(btn.x, btn.y);
+      var btnHidden = h.hidden();
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: btn.x, clientY: btn.y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: btn.x, clientY: btn.y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: btn.x, clientY: btn.y }));
+      return JSON.stringify({
+        ok: true,
+        expanded: expanded,
+        hitBtn: hitBtn,
+        btnHidden: btnHidden,
+        pickerActive: !!document.querySelector('.ai-picker-overlay'),
+        translations: document.querySelectorAll('.ai-translation').length,
+        cardTranslated: document.getElementById('spa-card').hasAttribute('data-ai-translated')
+      });
+    })()`);
+    const spaBtn = typeof spaBtnRaw === 'string' && spaBtnRaw.startsWith('{')
+      ? JSON.parse(spaBtnRaw) : null;
+    await sleep(350);
+    check('全 div SPA：容器内禁区（button）悬停隐藏、点击立即退出且不翻译整个容器、零请求',
+      !!spaBtn && spaBtn.ok === true && spaBtn.expanded === true && spaBtn.hitBtn === true &&
+        spaBtn.btnHidden === true && spaBtn.pickerActive === false &&
+        spaBtn.translations === 0 && spaBtn.cardTranslated === false &&
+        fixtureState.requests.length === spaReqBeforeBtn,
+      JSON.stringify({ btn: spaBtn, before: spaReqBeforeBtn, after: fixtureState.requests.length }));
+
+    const spaBatchEntered = await enterPickerOn('/div-spa', swSessionForPicker);
+    const spaBatchShown = await waitForOverlay(spaPage);
+    check('全 div SPA：容器内按钮退出后可重新进入选段模式（批量翻译用例）',
+      spaBatchEntered === 'sent' && spaBatchShown === true,
+      JSON.stringify({ entered: spaBatchEntered, shown: spaBatchShown }));
+    await sleep(150);
+    const spaReqBeforeBatch = fixtureState.requests.length;
+    const spaBatchClickRaw = await spaPage.evalInPage(`(async function(){
+      var h = window.__ptProbe;
+      var a = document.getElementById('spa-a').getBoundingClientRect();
+      await h.hover(Math.round(a.left + a.width / 2), Math.round(a.top + a.height / 2));
+      h.press(']');
+      await new Promise(function(r){ setTimeout(r, 50); });
+      var card = document.getElementById('spa-card').getBoundingClientRect();
+      var px = Math.round(card.left + 8), py = Math.round(card.top + 8);
+      var paddingHit = document.elementFromPoint(px, py);
+      await h.hover(px, py);
+      var keptContainer = h.matchesId('spa-card') && h.level() === 'container';
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: px, clientY: py }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: px, clientY: py }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: px, clientY: py }));
+      var toast = document.getElementById('ai-translate-toast');
+      return JSON.stringify({
+        ok: true,
+        paddingHitCard: !!(paddingHit && (paddingHit.id === 'spa-card' || paddingHit.closest('#spa-card'))),
+        keptContainer: keptContainer,
+        toastText: toast ? String(toast.textContent || '') : '',
+        pickerActive: !!document.querySelector('.ai-picker-overlay')
+      });
+    })()`);
+    const spaBatchClick = typeof spaBatchClickRaw === 'string' && spaBatchClickRaw.startsWith('{')
+      ? JSON.parse(spaBatchClickRaw) : null;
+    let spaBatchDone = null;
+    for (let i = 0; i < 80; i++) {
+      await sleep(150);
+      const raw = await spaPage.evalInPage(`(function(){
+        var card = document.getElementById('spa-card');
+        var leafs = ['spa-a', 'spa-b', 'spa-c'].map(function(id){
+          var el = document.getElementById(id);
+          var next = el ? el.nextElementSibling : null;
+          return {
+            id: id,
+            translated: el ? el.getAttribute('data-ai-translated') : null,
+            inserted: !!(next && next.classList.contains('ai-translation')),
+            text: next && next.classList.contains('ai-translation') ? String(next.textContent || '') : ''
+          };
+        });
+        return JSON.stringify({
+          translations: card.querySelectorAll('.ai-translation').length,
+          leafs: leafs,
+          cardTranslated: card.hasAttribute('data-ai-translated')
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        const parsed = JSON.parse(raw);
+        if (parsed.translations === 3) { spaBatchDone = parsed; break; }
+      }
+    }
+    await sleep(300);
+    const spaBatchNewReqs = fixtureState.requests.slice(spaReqBeforeBatch);
+    const spaBatchTexts = spaBatchNewReqs.map((r) => r.text).sort();
+    const spaExpectedTexts = [SPA_A, SPA_B, SPA_C].sort();
+    check('全 div SPA：放大到容器后悬停容器内空白仍保持容器，点击批量翻译全部 3 个叶子块（请求 3 条）',
+      !!spaBatchClick && spaBatchClick.ok === true && spaBatchClick.paddingHitCard === true &&
+        spaBatchClick.keptContainer === true &&
+        spaBatchClick.toastText.includes('正在翻译 3 个文本块') &&
+        spaBatchClick.pickerActive === false &&
+        !!spaBatchDone && spaBatchDone.translations === 3 &&
+        spaBatchDone.cardTranslated === false &&
+        spaBatchDone.leafs.every((l, idx) => l.translated === 'true' && l.inserted === true &&
+          l.text.includes('[译]' + [SPA_A, SPA_B, SPA_C][idx])) &&
+        spaBatchNewReqs.length === 3 &&
+        JSON.stringify(spaBatchTexts) === JSON.stringify(spaExpectedTexts),
+      JSON.stringify({ click: spaBatchClick, done: spaBatchDone, reqs: spaBatchTexts }));
+    await cdp.send('Target.closeTarget', { targetId: spaPage.targetId });
+    await sleep(300);
+
+    // ==================== 4.3.7) 长页滚动对齐 + fixed 祖先卡片（issue #99） ====================
+    const longPage = await openPickerPage('/long-page', { width: 1000, height: 900 });
+    check('长页滚动：夹具页已加载且 page-translate 已注入',
+      longPage.injected === true, String(longPage.injected));
+    await installPickerProbe(longPage);
+    await enterPickerOn('/long-page', swSessionForPicker);
+    const longShown = await waitForOverlay(longPage);
+    check('长页滚动：选段模式已生效（覆盖层存在）', longShown === true, String(longShown));
+    await sleep(150);
+    const longReqBefore = fixtureState.requests.length;
+    const longScrollRaw = await longPage.evalInPage(`(async function(){
+      var h = window.__ptProbe;
+      var a = document.getElementById('long-a').getBoundingClientRect();
+      var b = document.getElementById('long-b').getBoundingClientRect();
+      var x = Math.round(a.left + 60);
+      var y = Math.round(a.top + a.height / 2);
+      await h.hover(x, y);
+      var beforeScrollOk = h.matchesId('long-a');
+      var delta = Math.round((b.top + b.height / 2) - y);
+      window.scrollBy(0, delta);
+      await new Promise(function(r){ setTimeout(r, 300); });
+      var afterScrollY = window.scrollY;
+      var hitAfterScroll = document.elementFromPoint(x, y);
+      var afterScrollOk = h.matchesId('long-b');
+      var fixedPara = document.getElementById('fixed-para');
+      var fr = fixedPara.getBoundingClientRect();
+      await h.hover(Math.round(fr.left + fr.width / 2), Math.round(fr.top + fr.height / 2));
+      var fixedBeforeOk = h.matchesId('fixed-para');
+      var fixedTopBefore = fixedPara.getBoundingClientRect().top;
+      window.scrollBy(0, 160);
+      await new Promise(function(r){ setTimeout(r, 300); });
+      var scrollY2 = window.scrollY;
+      var fixedTopAfter = fixedPara.getBoundingClientRect().top;
+      var fixedAfterOk = h.matchesId('fixed-para');
+      return JSON.stringify({
+        ok: true,
+        beforeScrollOk: beforeScrollOk,
+        afterScrollY: afterScrollY,
+        hitAfterScrollB: !!(hitAfterScroll && hitAfterScroll.id === 'long-b'),
+        afterScrollOk: afterScrollOk,
+        fixedBeforeOk: fixedBeforeOk,
+        fixedTopBefore: fixedTopBefore,
+        fixedTopAfter: fixedTopAfter,
+        scrollY2: scrollY2,
+        fixedAfterOk: fixedAfterOk
+      });
+    })()`);
+    const longScroll = typeof longScrollRaw === 'string' && longScrollRaw.startsWith('{')
+      ? JSON.parse(longScrollRaw) : null;
+    check('长页滚动：滚动后按最后指针重新命中，高亮框仍与目标块对齐（不留在旧文档位置）',
+      !!longScroll && longScroll.ok === true && longScroll.beforeScrollOk === true &&
+        longScroll.afterScrollY > 0 && longScroll.hitAfterScrollB === true &&
+        longScroll.afterScrollOk === true,
+      JSON.stringify(longScroll && {
+        beforeScrollOk: longScroll.beforeScrollOk,
+        afterScrollY: longScroll.afterScrollY,
+        hitAfterScrollB: longScroll.hitAfterScrollB,
+        afterScrollOk: longScroll.afterScrollOk
+      }));
+    check('长页滚动：fixed 祖先卡片内段落滚动后保持视口位置且高亮框持续对齐',
+      !!longScroll && longScroll.ok === true && longScroll.fixedBeforeOk === true &&
+        Math.abs(longScroll.fixedTopAfter - longScroll.fixedTopBefore) <= 1 &&
+        longScroll.scrollY2 > longScroll.afterScrollY &&
+        longScroll.fixedAfterOk === true,
+      JSON.stringify(longScroll && {
+        fixedBeforeOk: longScroll.fixedBeforeOk,
+        fixedTopBefore: longScroll.fixedTopBefore,
+        fixedTopAfter: longScroll.fixedTopAfter,
+        scrollY2: longScroll.scrollY2,
+        fixedAfterOk: longScroll.fixedAfterOk
+      }));
+    await sleep(200);
+    check('长页滚动：滚动/悬停不产生任何翻译请求',
+      fixtureState.requests.length === longReqBefore,
+      `before=${longReqBefore} after=${fixtureState.requests.length}`);
+
+    const longClickReqBefore = fixtureState.requests.length;
+    await longPage.evalInPage(`(async function(){
+      var h = window.__ptProbe;
+      var p = document.getElementById('fixed-para');
+      var r = p.getBoundingClientRect();
+      var x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+      await h.hover(x, y);
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return 'clicked';
+    })()`);
+    let longFixedDone = null;
+    for (let i = 0; i < 60; i++) {
+      await sleep(150);
+      const raw = await longPage.evalInPage(`(function(){
+        var p = document.getElementById('fixed-para');
+        var next = p ? p.nextElementSibling : null;
+        return JSON.stringify({
+          inserted: !!(next && next.classList.contains('ai-translation')),
+          text: next && next.classList.contains('ai-translation') ? String(next.textContent || '') : '',
+          translated: p ? p.getAttribute('data-ai-translated') : null,
+          pickerActive: !!document.querySelector('.ai-picker-overlay')
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        const parsed = JSON.parse(raw);
+        if (parsed.inserted) { longFixedDone = parsed; break; }
+      }
+    }
+    const longNewReqs = fixtureState.requests.slice(longClickReqBefore);
+    check('长页滚动：点击 fixed 卡片段落翻译该段并退出（请求 1 条）',
+      !!longFixedDone && longFixedDone.inserted === true &&
+        String(longFixedDone.text).includes('[译]' + FIXED_PARA) &&
+        longFixedDone.translated === 'true' && longFixedDone.pickerActive === false &&
+        longNewReqs.length === 1 && longNewReqs[0].text === FIXED_PARA,
+      JSON.stringify({ done: longFixedDone, reqs: longNewReqs.map((r) => r.text) }));
+    await cdp.send('Target.closeTarget', { targetId: longPage.targetId });
+    await sleep(300);
+
+    // ==================== 4.3.9) FAB 菜单交互 + picker 守卫（原 interaction-guards 源码守卫 → e2e） ====================
+    const setShowFabViaSw = async (value) => {
+      const res = await cdp.send('Runtime.evaluate', {
+        expression: `chrome.storage.sync.set({ showPageTranslateFab: ${value} }).then(function(){ return 'ok'; })`,
+        returnByValue: true,
+        awaitPromise: true,
+      }, swSessionForPicker);
+      return res.result?.result?.value;
+    };
+    check('FAB：开启 showPageTranslateFab 配置', (await setShowFabViaSw(true)) === 'ok');
+    const fabPage = await openPickerPage('/interactions');
+    check('FAB：夹具页已加载且 page-translate 已注入',
+      fabPage.injected === true, String(fabPage.injected));
+    let fabReady = false;
+    for (let i = 0; i < 60; i++) {
+      await sleep(150);
+      if ((await fabPage.evalInPage(`!!document.querySelector('.ai-translate-fab')`)) === true) {
+        fabReady = true;
+        break;
+      }
+    }
+    check('FAB：配置开启后页面出现悬浮按钮', fabReady === true, String(fabReady));
+    const fabMenuRaw = await fabPage.evalInPage(`(async function(){
+      function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+      var fab = document.querySelector('.ai-translate-fab');
+      if (!fab) return JSON.stringify({ ok: false, reason: 'NO_FAB' });
+      var closeBtn = fab.querySelector('.ai-translate-fab-close');
+      var cs = closeBtn ? getComputedStyle(closeBtn) : null;
+      var closeSize = cs ? { w: parseFloat(cs.width), h: parseFloat(cs.height) } : null;
+      fab.click();
+      await sleep(20);
+      var menu = document.querySelector('.ai-fab-menu');
+      var labels = menu ? [].map.call(menu.querySelectorAll('.ai-fab-menu-label'), function(el){ return el.textContent; }) : [];
+      var openedByClick = !!menu && menu.querySelectorAll('.ai-fab-menu-item').length >= 3;
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await sleep(20);
+      var closedByEsc = !document.querySelector('.ai-fab-menu');
+      fab.click();
+      await sleep(20);
+      document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      await sleep(20);
+      var closedByOutside = !document.querySelector('.ai-fab-menu');
+      return JSON.stringify({
+        ok: true, closeSize: closeSize, openedByClick: openedByClick, labels: labels,
+        closedByEsc: closedByEsc, closedByOutside: closedByOutside
+      });
+    })()`);
+    const fabMenu = typeof fabMenuRaw === 'string' && fabMenuRaw.startsWith('{')
+      ? JSON.parse(fabMenuRaw) : null;
+    check('FAB：点击打开菜单（含整页/文本选区/图片选区），Esc 与点击外部均可关闭',
+      !!fabMenu && fabMenu.ok === true && fabMenu.openedByClick === true &&
+        fabMenu.labels.includes('翻译整页') &&
+        fabMenu.labels.includes('文本选区翻译') &&
+        fabMenu.labels.includes('图片选区翻译') &&
+        fabMenu.closedByEsc === true && fabMenu.closedByOutside === true,
+      JSON.stringify(fabMenu));
+    check('FAB：关闭按钮可点击区域 ≥24px',
+      !!fabMenu && !!fabMenu.closeSize &&
+        fabMenu.closeSize.w >= 24 && fabMenu.closeSize.h >= 24,
+      JSON.stringify(fabMenu && fabMenu.closeSize));
+
+    // picker 激活时点击 FAB/菜单/toast 不算点空白；关闭 FAB 连带清理菜单且不退出 picker；点页面空白才退出
+    await enterPickerOn('/interactions', swSessionForPicker);
+    let fabPickerShown = false;
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      if ((await fabPage.evalInPage(`!!document.querySelector('.ai-picker-overlay')`)) === true) {
+        fabPickerShown = true;
+        break;
+      }
+    }
+    const fabGuardRaw = await fabPage.evalInPage(`(async function(){
+      function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+      var fab = document.querySelector('.ai-translate-fab');
+      if (!fab) return JSON.stringify({ ok: false, reason: 'NO_FAB' });
+      fab.click();
+      await sleep(20);
+      var menuWhilePicker = !!document.querySelector('.ai-fab-menu');
+      var activeAfterFabClick = !!document.querySelector('.ai-picker-overlay');
+      var toast = document.getElementById('ai-translate-toast');
+      if (toast) {
+        toast.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        toast.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      }
+      var activeAfterToast = !!document.querySelector('.ai-picker-overlay');
+      var closeBtn = fab.querySelector('.ai-translate-fab-close');
+      closeBtn.click();
+      await sleep(20);
+      var fabRemoved = !document.querySelector('.ai-translate-fab');
+      var menuCleaned = !document.querySelector('.ai-fab-menu');
+      var activeAfterCloseFab = !!document.querySelector('.ai-picker-overlay');
+      var x = 12, y = window.innerHeight - 12;
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return JSON.stringify({
+        ok: true,
+        activeAfterFabClick: activeAfterFabClick,
+        menuWhilePicker: menuWhilePicker,
+        activeAfterToast: activeAfterToast,
+        fabRemoved: fabRemoved,
+        menuCleaned: menuCleaned,
+        activeAfterCloseFab: activeAfterCloseFab,
+        activeAfterBlankClick: !!document.querySelector('.ai-picker-overlay')
+      });
+    })()`);
+    const fabGuard = typeof fabGuardRaw === 'string' && fabGuardRaw.startsWith('{')
+      ? JSON.parse(fabGuardRaw) : null;
+    check('FAB + picker 守卫：点击 FAB/菜单/toast 不退出 picker，关闭 FAB 连带清菜单，点空白退出',
+      fabPickerShown === true && !!fabGuard && fabGuard.ok === true &&
+        fabGuard.activeAfterFabClick === true && fabGuard.menuWhilePicker === true &&
+        fabGuard.activeAfterToast === true && fabGuard.fabRemoved === true &&
+        fabGuard.menuCleaned === true && fabGuard.activeAfterCloseFab === true &&
+        fabGuard.activeAfterBlankClick === false,
+      JSON.stringify(fabGuard));
+    await cdp.send('Target.closeTarget', { targetId: fabPage.targetId });
+    check('FAB：恢复 showPageTranslateFab 默认关闭配置', (await setShowFabViaSw(false)) === 'ok');
+    await sleep(300);
+
+    // 恢复「预翻译」开关（后续侧边栏/PDF 用例沿用默认配置）
+    check('恢复「预翻译」开关（GitHub / 通用页 / SPA / 长页用例结束）',
+      (await setPrefetchViaSw(true)) === 'ok');
+    await sleep(300);
+
 
     // ==================== 4.4) 侧边栏流式（spec #72「侧边栏流式」） ====================
     // 侧边栏页当普通标签页打开（与既有 PDF viewer 用例同一手法）：sidepanel.html 不依赖
@@ -3255,6 +4778,47 @@ async function main() {
       skelBlankTrigger === 'sent' && skelBlankPickerShown === true &&
         !!skelBlank && skelBlank.pickable === false && skelBlank.active === false,
       JSON.stringify({ trigger: skelBlankTrigger, shown: skelBlankPickerShown, blank: skelBlank }));
+
+    // 骨架样式契约（原 pending-skeleton.test.js CSS 源码正则 → 真实计算样式）：
+    // 正常模式有扫光动画；减少动态效果下静止且保留静态可见提示。
+    await cdp.send('Emulation.setEmulatedMedia',
+      { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] }, skelPage.sessionId);
+    const skelNormalStyleRaw = await skelPage.evalInPage(`(function(){
+      var probe = document.createElement('div');
+      probe.setAttribute('data-ai-translated', 'pending');
+      probe.textContent = 'probe';
+      document.body.appendChild(probe);
+      var cs = getComputedStyle(probe);
+      var out = { backgroundImage: cs.backgroundImage, animationName: cs.animationName };
+      probe.remove();
+      return JSON.stringify(out);
+    })()`);
+    await cdp.send('Emulation.setEmulatedMedia',
+      { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }, skelPage.sessionId);
+    const skelReducedStyleRaw = await skelPage.evalInPage(`(function(){
+      var probe = document.createElement('div');
+      probe.setAttribute('data-ai-translated', 'pending');
+      probe.textContent = 'probe';
+      document.body.appendChild(probe);
+      var cs = getComputedStyle(probe);
+      var out = { animationName: cs.animationName, boxShadow: cs.boxShadow, backgroundImage: cs.backgroundImage };
+      probe.remove();
+      return JSON.stringify(out);
+    })()`);
+    await cdp.send('Emulation.setEmulatedMedia', { features: [] }, skelPage.sessionId);
+    const skelNormalStyle = typeof skelNormalStyleRaw === 'string' && skelNormalStyleRaw.startsWith('{')
+      ? JSON.parse(skelNormalStyleRaw) : null;
+    const skelReducedStyle = typeof skelReducedStyleRaw === 'string' && skelReducedStyleRaw.startsWith('{')
+      ? JSON.parse(skelReducedStyleRaw) : null;
+    check('区块骨架样式：pending 块有可见的扫光渐变与动画（不依赖内联样式）',
+      !!skelNormalStyle && String(skelNormalStyle.backgroundImage).includes('linear-gradient') &&
+        skelNormalStyle.animationName === 'ai-translate-pending-sweep',
+      JSON.stringify(skelNormalStyle));
+    check('区块骨架样式：减少动态效果下动画静止且保留静态可见提示',
+      !!skelReducedStyle && skelReducedStyle.animationName === 'none' &&
+        String(skelReducedStyle.boxShadow).includes('inset'),
+      JSON.stringify(skelReducedStyle));
+
     await cdp.send('Target.closeTarget', { targetId: skelPage.targetId });
 
     // ==================== 4.6) 内容脚本交互（ticket #93） ====================
@@ -3271,6 +4835,93 @@ async function main() {
       window.addEventListener('unhandledrejection', function(e){
         window.__e2eErrors.push('rejection: ' + ((e.reason && e.reason.message) || e.reason));
       });
+      return 'ok';
+    })()`);
+
+    // 弹窗拖动：rAF 合帧生效 + pointercancel 撤销拖动（原 interaction-guards 源码守卫 → e2e）
+    const popupDragRaw = await iw(`(async function(){
+      function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+      createTranslatorPopup('drag source');
+      renderCompletedText('DRAG_RESULT');
+      await sleep(300); // 等弹窗入场动画（scale 0.96 → 1）结束再量基线
+      var popup = document.getElementById('ai-translator-popup');
+      if (!popup) return JSON.stringify({ ok: false, reason: 'NO_POPUP' });
+      var rect0 = popup.getBoundingClientRect();
+      var hx = Math.round(rect0.left + Math.min(60, rect0.width / 3));
+      var hy = Math.round(rect0.top + 18);
+      var target = popup.querySelector('.translator-header');
+      target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: hx, clientY: hy }));
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: hx - 80, clientY: hy }));
+      await sleep(40);
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: hx - 80, clientY: hy }));
+      var rect1 = popup.getBoundingClientRect();
+      var moved = Math.abs(rect1.left - rect0.left) > 10 || Math.abs(rect1.top - rect0.top) > 10;
+      // pointercancel 必须复位拖动状态：再按下后取消，后续移动不再带动弹窗
+      var hx2 = Math.round(rect1.left + Math.min(60, rect1.width / 3));
+      var hy2 = Math.round(rect1.top + 18);
+      var target2 = popup.querySelector('.translator-header');
+      target2.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: hx2, clientY: hy2 }));
+      document.dispatchEvent(new Event('pointercancel', { bubbles: true }));
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: hx2 + 200, clientY: hy2 + 150 }));
+      await sleep(40);
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: hx2 + 200, clientY: hy2 + 150 }));
+      var rect2 = popup.getBoundingClientRect();
+      var cancelHeld = Math.abs(rect2.left - rect1.left) <= 1 && Math.abs(rect2.top - rect1.top) <= 1;
+      return JSON.stringify({
+        ok: true, moved: moved, cancelHeld: cancelHeld,
+        before: { left: rect0.left, top: rect0.top }, after: { left: rect1.left, top: rect1.top },
+        errors: window.__e2eErrors.slice()
+      });
+    })()`);
+    const popupDrag = typeof popupDragRaw === 'string' && popupDragRaw.startsWith('{')
+      ? JSON.parse(popupDragRaw) : null;
+    check('弹窗拖动：拖动后位置变化且不产生未捕获异常',
+      !!popupDrag && popupDrag.ok === true && popupDrag.moved === true &&
+        popupDrag.errors.length === 0,
+      JSON.stringify(popupDrag));
+    check('弹窗拖动：pointercancel 后拖动状态复位，后续移动不再带动弹窗',
+      !!popupDrag && popupDrag.ok === true && popupDrag.cancelHeld === true,
+      JSON.stringify(popupDrag && { cancelHeld: popupDrag.cancelHeld, after: popupDrag.after }));
+
+    // 窗口 resize 后弹窗必须被重新夹回视口内
+    await iw(`(async function(){
+      function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+      var popup = document.getElementById('ai-translator-popup');
+      if (!popup) return 'no-popup';
+      var r = popup.getBoundingClientRect();
+      var hx = Math.round(r.left + Math.min(60, r.width / 3));
+      var hy = Math.round(r.top + 18);
+      var target = popup.querySelector('.translator-header');
+      target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: hx, clientY: hy }));
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: window.innerWidth - 5, clientY: window.innerHeight - 5 }));
+      await sleep(40);
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: window.innerWidth - 5, clientY: window.innerHeight - 5 }));
+      return 'moved';
+    })()`);
+    await cdp.send('Emulation.setDeviceMetricsOverride',
+      { width: 420, height: 520, deviceScaleFactor: 1, mobile: false }, interactionPage.sessionId);
+    await sleep(400);
+    const popupClampRaw = await iw(`(function(){
+      var popup = document.getElementById('ai-translator-popup');
+      if (!popup) return JSON.stringify({ ok: false, reason: 'NO_POPUP' });
+      var r = popup.getBoundingClientRect();
+      return JSON.stringify({
+        ok: true, left: r.left, top: r.top, right: r.right, bottom: r.bottom,
+        innerWidth: window.innerWidth, innerHeight: window.innerHeight
+      });
+    })()`);
+    const popupClamp = typeof popupClampRaw === 'string' && popupClampRaw.startsWith('{')
+      ? JSON.parse(popupClampRaw) : null;
+    check('弹窗 resize：窗口尺寸变化后弹窗被夹回视口内',
+      !!popupClamp && popupClamp.ok === true &&
+        popupClamp.left >= 1 && popupClamp.top >= 1 &&
+        popupClamp.right <= popupClamp.innerWidth + 1 &&
+        popupClamp.bottom <= popupClamp.innerHeight + 1,
+      JSON.stringify(popupClamp));
+    await cdp.send('Emulation.clearDeviceMetricsOverride', {}, interactionPage.sessionId);
+    await sleep(300);
+    await iw(`(function(){
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
       return 'ok';
     })()`);
 
@@ -3728,6 +5379,64 @@ async function main() {
     check('PDF 骨架：点空白退出后可重新进入选段模式',
       !!pdfReenterTrigger && pdfReenterTrigger.lastError === null && pdfReenterShown === true,
       JSON.stringify({ trigger: pdfReenterTrigger, shown: pdfReenterShown }));
+
+    // (6.1.1b) PDF picker 悬停覆盖层 + 滚动/resize/DOM 变更守卫（HTML 引擎在 PDF 下必须保持为空）
+    const pdfGuardRaw = await slowEval(`(async function(){
+      function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+      window.__pdfGuardErrors = [];
+      var onErr = function(e){ window.__pdfGuardErrors.push('error: ' + (e.message || e.error || e)); };
+      var onRej = function(e){ window.__pdfGuardErrors.push('rejection: ' + ((e.reason && e.reason.message) || e.reason)); };
+      window.addEventListener('error', onErr);
+      window.addEventListener('unhandledrejection', onRej);
+      var page = document.querySelector('#viewerContainer .page');
+      var paras = page ? window.__ptDebug.collectPdfParagraphs(page) : [];
+      var target = null;
+      for (var i = 0; i < paras.length; i++) {
+        if (String(paras[i].text).indexOf('[delay]') >= 0) { target = paras[i]; break; }
+      }
+      if (!page || !target) return JSON.stringify({ ok: false, reason: 'NO_TARGET' });
+      var pr = page.getBoundingClientRect();
+      var bl = page.clientLeft || 0, bt = page.clientTop || 0;
+      var x = Math.round(pr.left + bl + (target.left + target.right) / 2);
+      var y = Math.round(pr.top + bt + (target.top + target.bottom) / 2);
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      await sleep(70);
+      var overlay = document.querySelector('.ai-picker-overlay');
+      var shown = !!overlay && getComputedStyle(overlay).display !== 'none';
+      var or = overlay ? overlay.getBoundingClientRect() : null;
+      var aligned = shown && overlay &&
+        Math.abs(parseFloat(overlay.style.left) -
+          (pr.left + bl + target.left + window.scrollX)) <= 2 &&
+        Math.abs(parseFloat(overlay.style.top) -
+          (pr.top + bt + target.top + window.scrollY)) <= 2 &&
+        Math.abs(parseFloat(overlay.style.width) -
+          Math.max(4, target.right - target.left)) <= 2;
+      var vc = document.getElementById('viewerContainer');
+      if (vc) vc.dispatchEvent(new Event('scroll'));
+      window.dispatchEvent(new Event('resize'));
+      var probe = document.createElement('div');
+      probe.id = 'pdf-picker-guard-probe';
+      document.body.appendChild(probe);
+      probe.remove();
+      await sleep(120);
+      var activeAfter = !!document.querySelector('.ai-picker-overlay');
+      window.removeEventListener('error', onErr);
+      window.removeEventListener('unhandledrejection', onRej);
+      return JSON.stringify({
+        ok: true, shown: shown, aligned: aligned, activeAfter: activeAfter,
+        errors: window.__pdfGuardErrors.slice()
+      });
+    })()`);
+    const pdfGuard = typeof pdfGuardRaw === 'string' && pdfGuardRaw.startsWith('{')
+      ? JSON.parse(pdfGuardRaw) : null;
+    check('PDF 悬停：悬停文本层段落显示高亮覆盖层且坐标匹配段落框',
+      !!pdfGuard && pdfGuard.ok === true && pdfGuard.shown === true && pdfGuard.aligned === true,
+      JSON.stringify(pdfGuard));
+    check('PDF 守卫：picker 激活时滚动/resize/DOM 变更无异常、不误退出、不产生新请求',
+      !!pdfGuard && pdfGuard.ok === true && pdfGuard.activeAfter === true &&
+        pdfGuard.errors.length === 0 &&
+        requestsFor(slowPara ? slowPara.text : '').length === 0,
+      JSON.stringify({ guard: pdfGuard, requests: requestsFor(slowPara ? slowPara.text : '').length }));
 
     const pdfInsertProbeInstalled = await installInsertionProbe(slowEval, '.ai-pdf-translation');
     check('PDF 骨架：一次性插入探针已安装', pdfInsertProbeInstalled === 'ok', String(pdfInsertProbeInstalled));
@@ -4594,6 +6303,80 @@ async function main() {
       wmRepeatOk === true,
       JSON.stringify({ initialPixels: wmInitialPixels, rounds: wmRepeatDetail }));
     await cdp.send('Target.closeTarget', { targetId: wmViewer.targetId });
+
+    // (6.3.1) PDF FAB 菜单：文本层「翻译本页」/「还原 PDF 译文」（原 pdf-experience 源码守卫 → e2e）
+    const swFabPdfSession = await attachSwSessionForPdf();
+    const setPdfFabConfig = async (value) => {
+      const res = await cdp.send('Runtime.evaluate', {
+        expression: `chrome.storage.sync.set({ showPageTranslateFab: ${value} }).then(function(){ return 'ok'; })`,
+        returnByValue: true,
+        awaitPromise: true,
+      }, swFabPdfSession);
+      return res.result?.result?.value;
+    };
+    check('PDF FAB：开启 showPageTranslateFab 配置', (await setPdfFabConfig(true)) === 'ok');
+    const fabPdfViewer = await openPdfViewer('/test.pdf');
+    let fabPdfReady = false;
+    for (let i = 0; i < 60; i++) {
+      await sleep(200);
+      if ((await fabPdfViewer.eval(`!!document.querySelector('.ai-translate-fab')`)) === true) {
+        fabPdfReady = true;
+        break;
+      }
+    }
+    check('PDF FAB：配置开启后 PDF 页出现悬浮按钮',
+      fabPdfViewer.ready === true && fabPdfReady === true,
+      JSON.stringify({ ready: fabPdfViewer.ready, fab: fabPdfReady }));
+    const fabPdfMenuRaw = await fabPdfViewer.eval(`(function(){
+      var fab = document.querySelector('.ai-translate-fab');
+      if (!fab) return JSON.stringify({ ok: false, reason: 'NO_FAB' });
+      fab.click();
+      var menu = document.querySelector('.ai-fab-menu');
+      var labels = menu ? [].map.call(menu.querySelectorAll('.ai-fab-menu-label'), function(el){ return el.textContent; }) : [];
+      var items = menu ? [].slice.call(menu.querySelectorAll('.ai-fab-menu-item')) : [];
+      var target = items.find(function(it){ return String(it.textContent).indexOf('翻译本页') >= 0; });
+      if (target) target.click();
+      return JSON.stringify({ ok: true, labels: labels, clicked: !!target });
+    })()`);
+    const fabPdfMenu = typeof fabPdfMenuRaw === 'string' && fabPdfMenuRaw.startsWith('{')
+      ? JSON.parse(fabPdfMenuRaw) : null;
+    check('PDF FAB：菜单提供「翻译本页」与「还原 PDF 译文」并可点击',
+      !!fabPdfMenu && fabPdfMenu.ok === true &&
+        fabPdfMenu.labels.includes('翻译本页') &&
+        fabPdfMenu.labels.includes('还原 PDF 译文') &&
+        fabPdfMenu.clicked === true,
+      JSON.stringify(fabPdfMenu));
+    let fabPdfOverlays = 0;
+    for (let i = 0; i < 80; i++) {
+      await sleep(150);
+      const count = Number(await fabPdfViewer.eval(`document.querySelectorAll('.ai-pdf-translation').length`));
+      if (count > 0) { fabPdfOverlays = count; break; }
+    }
+    check('PDF FAB：点击「翻译本页」产出原位译文浮层', fabPdfOverlays > 0, `overlays=${fabPdfOverlays}`);
+    const fabPdfRevertRaw = await fabPdfViewer.eval(`(function(){
+      var fab = document.querySelector('.ai-translate-fab');
+      if (!fab) return JSON.stringify({ ok: false, reason: 'NO_FAB' });
+      fab.click();
+      var menu = document.querySelector('.ai-fab-menu');
+      var items = menu ? [].slice.call(menu.querySelectorAll('.ai-fab-menu-item')) : [];
+      var target = items.find(function(it){ return String(it.textContent).indexOf('还原 PDF 译文') >= 0; });
+      if (target) target.click();
+      return JSON.stringify({ ok: true, clicked: !!target });
+    })()`);
+    const fabPdfRevert = typeof fabPdfRevertRaw === 'string' && fabPdfRevertRaw.startsWith('{')
+      ? JSON.parse(fabPdfRevertRaw) : null;
+    let fabPdfAfterRevert = -1;
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      fabPdfAfterRevert = Number(await fabPdfViewer.eval(`document.querySelectorAll('.ai-pdf-translation').length`));
+      if (fabPdfAfterRevert === 0) break;
+    }
+    check('PDF FAB：点击「还原 PDF 译文」清除全部浮层',
+      !!fabPdfRevert && fabPdfRevert.ok === true && fabPdfRevert.clicked === true &&
+        fabPdfAfterRevert === 0,
+      JSON.stringify({ revert: fabPdfRevert, overlays: fabPdfAfterRevert }));
+    await cdp.send('Target.closeTarget', { targetId: fabPdfViewer.targetId });
+    check('PDF FAB：恢复 showPageTranslateFab 默认关闭配置', (await setPdfFabConfig(false)) === 'ok');
 
   } finally {
     try {

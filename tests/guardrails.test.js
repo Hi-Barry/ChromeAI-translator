@@ -27,7 +27,8 @@ const RUNTIME_SCRIPTS = [
   'background.js',
   'http-request.js',
   'builtin-ai-core.js',
-  'builtin-ai-inject.js'
+  'builtin-ai-inject.js',
+  'picker-engine.js'
 ];
 
 test('运行期脚本不得直接使用 console.log（必须经 debugLog）', () => {

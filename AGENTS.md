@@ -1,6 +1,6 @@
 # 仓库指南
 
-> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.11.2（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
+> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.11.3（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
 
 ---
 
@@ -61,6 +61,7 @@ manifest.json
  │    ├── delta-buffer.js — 增量合并缓冲（50ms 节流，完成时整段写一次）
  │    ├── prefetch-policy.js — 预取策略（shouldPrefetch/decide：码点 ≤100 门槛 + 开关/生效模式门控；createPrefetchGuard：进行中/已完成去重状态机；getSharedLimiter：全页共享 6 路总并发、其中预取最多 2 路）
  │    ├── code-fragments.js — 内联 <code> 占位符（翻译前占位、译文还原）
+ │    ├── picker-engine.js — 区块选区引擎（双模式加载，纯逻辑）：三级语义块（显式原子语义块 / 隐式叶子文本块 / 可升级分组容器）、控件附属文本与隐藏文本过滤（aria-labelledby/describedby 引用 id 的 O(1) Set）、可翻译文本提取（行内 <code> 占位 + 自然语言校验，纯代码跳过）、快照几何命中（8px 行间容差，绝不远距离吸附）与容器主动升降级（2..30 块，避开 nav/main/站点外壳）
  │    ├── toast.js — 页面轻提示唯一实现（Toast.show，info/warn/error 三色）
  │    └── message-utils.js — 消息协议（handleTabMessage 广播核对 / isExtensionPage）
  │    （共享模块只在唯一的 content_scripts[0] 中按依赖顺序声明一次；重复声明会重复执行，
@@ -75,7 +76,10 @@ manifest.json
  │    ├── window.__aiTranslatorShow* — 供 image-translate.js 直接调用弹窗
  │    └── 共享 CacheContext（LRU 100 + chrome.storage.local），增量经 DeltaBuffer 50ms 合并渲染
  │
- ├── page-translate.js (注入所有页) — 区块选区翻译 (FAB+Picker)
+ ├── page-translate.js (注入所有页) — 区块选区翻译编排 (FAB+Picker)
+ │    ├── PickerEngine 接线：进入选区模式即建快照索引（collectBlocks），悬停只做内存几何命中（pickAtPoint）；
+ │    │    滚动/缩放防抖 refreshRects、DOM 变更防抖重建快照；[ / ] / ↑↓ 或 Alt+滚轮 expandSelection 主动升降级；
+ │    │    整页翻译与选区点击、选段预取共用引擎的语义块识别与 extractText（缓存键同源）
  │    ├── chrome.runtime.sendMessage → background 翻译请求（一次性，区块不流式）
  │    ├── picker 单块与 PDF 段落先插进行中骨架，译文仍一次性插入
  │    └── 共享 CacheContext + RequestGeneration；translateBlocks() 每批 5 块，每个请求都经全页共享限流器（总并发 6、预取最多 2）
@@ -94,7 +98,7 @@ manifest.json
  │    └── chrome.storage.sync CRUD（含「流式输出」开关）
  │
  └── pdf-viewer.html+init.js — PDF.js 完整 Viewer
-      ├── 通过 <script> 直接加载 config.js / content.js / page-translate.js / image-translate.js / stream-channel.js / delta-buffer.js 等（非 content_scripts）
+      ├── 通过 <script> 直接加载 config.js / content.js / picker-engine.js / page-translate.js / image-translate.js / stream-channel.js / delta-buffer.js 等（非 content_scripts）
       └── 去水印：右键菜单 'pdf-toggle-watermark' ↔ background 'toggle-watermark'/'update-watermark-menu'
 ```
 
@@ -135,7 +139,7 @@ manifest.json
 - **普通页 vs 扩展页**：`sendTabTrigger()` 检测 `tab.url.startsWith('chrome-extension://')`，普通页用 `chrome.tabs.sendMessage`，扩展页用 `chrome.runtime.sendMessage`（广播，接收方用 `chrome.tabs.getCurrent()` 核对 `_targetTabId`）。
 - **content.js ↔ image-translate.js**：直接调用 `window.__aiTranslatorShowImagePopup/Error/Loading`（同一 content script 隔离世界，无 IPC 往返；CustomEvent 兜底路径已删除）。
 - **page-translate.js → image-translate.js**：FAB 菜单通过 `window.dispatchEvent(new CustomEvent('ai-translator:trigger-image-picker'))` 触发。
-- **content_scripts 只有一个入口**：共享模块与页面脚本按依赖顺序在 `manifest.json` 的同一条 `content_scripts[0]` 中声明一次（`config → text-split → translation-cache → cache-context → request-generation → message-utils → stream-channel → delta-buffer → prefetch-policy → code-fragments → toast → content/page/image`）。重复声明会重复执行（`translation-cache` 重跑会重置 LRU），`tests/code-health.test.js` 守卫这份顺序。
+- **content_scripts 只有一个入口**：共享模块与页面脚本按依赖顺序在 `manifest.json` 的同一条 `content_scripts[0]` 中声明一次（`config → text-split → translation-cache → cache-context → request-generation → message-utils → stream-channel → delta-buffer → prefetch-policy → code-fragments → toast → content → picker-engine → page-translate → image-translate`）。重复声明会重复执行（`translation-cache` 重跑会重置 LRU），`tests/code-health.test.js` 守卫这份顺序（含 `picker-engine.js` 必须在 `code-fragments.js` 之后、`page-translate.js` 之前）。
 - **长连接 vs 广播**：流式调用一律走长连接；扩展页（PDF viewer）里的 `_targetTabId` 广播核对只服务一次性 `trigger-*` 消息。
 - **config.js 多重加载**：service worker 用 `importScripts`，options/sidepanel 用 `<script>`，content script 在 manifest 中声明。确保所有修改兼容三种上下文。
 
@@ -153,7 +157,11 @@ manifest.json
   │     └── 完成后整段写一次并写入 localStorage 历史
   │
   ├── FAB/快捷键 → page-translate.js → Picker Mode（不流式）
-  │     └── click block → CacheContext → 'translate' → insertTranslation()
+  │     └── picker-engine 快照索引 → 悬停内存命中（pickAtPoint）/ 主动升降级（expandSelection）
+  │           → click block → CacheContext → 'translate' → insertTranslation()
+  │
+  ├── 整页翻译 → page-translate.js → PickerEngine.collectBlocks(body) → 批量 translateBlocks()
+  │     └── 与选区点击/选段预取共用语义块识别、附属控件剔除、纯代码跳过与文本提取
   │
   └── 截图 → image-translate.js
         ├── PDF canvas → 裁剪灰度化
@@ -187,7 +195,7 @@ manifest.json
 # 纯逻辑模块测试（Node 内置 runner，零 npm 依赖）:
 node --test
 
-# 浏览器冒烟测试（真实 Chrome + 内置 mock，零 npm 依赖；当前 172 条 check 断言）:
+# 浏览器冒烟测试（真实 Chrome + 内置 mock，零 npm 依赖；断言随票增长）:
 node scripts/e2e/smoke.mjs                 # 默认 headless
 node scripts/e2e/smoke.mjs --headed        # 可见窗口排查
 CHROME_PATH=/path/to/chrome node scripts/e2e/smoke.mjs
@@ -290,7 +298,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | Service Worker | 无持久状态，每次请求重新 `loadConfig()` | background.js |
 | Service Worker | `recentRedirects` Map（PDF 去重，5s 窗口，max 100，内存） | background.js |
 | content.js IIFE 闭包 | `selectedText`, `currentPopup`, `userConfig`, `popupCache`, `popupPhase`, `streamClient`, 增量写入器等 | content.js |
-| page-translate.js IIFE 闭包 | `pickerActive`, `currentPick`, `fabDismissed`, `blockCache`, `pageAllTranslating` 等 | page-translate.js |
+| page-translate.js IIFE 闭包 | `pickerActive`, `currentPick`（PickerEngine Selection）, `pickerEngine` 快照, `fallbackPickerEngine`, `fabDismissed`, `blockCache`, `pageAllTranslating` 等 | page-translate.js |
 | image-translate.js IIFE 闭包 | `pickerActive`, `isDragging` 等 | image-translate.js |
 | sidepanel.js 全局 | `_resultText`, `_resultMode`, `_stream`（active/pinned）, `_streamRequest`, `dom` 引用 | sidepanel.js |
 | 持久化配置 | `chrome.storage.sync`（27 个键） | 全局 |
@@ -307,7 +315,8 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | `manifest.json` | MV3 清单：权限、content_scripts（单入口、依赖顺序）、background、快捷键、side_panel |
 | `background.js` | Service Worker：翻译路由/执行、PDF 拦截、右键菜单、侧边栏 |
 | `content.js` | Content Script：文本选择弹窗、CSS 适配、拖动/缩放（缓存经缓存上下文模块）；选区入口只接受 `event.isTrusted === true` 的真实 mouseup（合成事件不弹图标、不预取） |
-| `page-translate.js` | 区块翻译引擎：Picker Mode、FAB 三项菜单、`translateBlocks()` 批量（每批 5 块，请求经全页共享限流器） |
+| `page-translate.js` | 区块选区翻译编排：Picker Mode 生命周期（事件、覆盖层、滚动/缩放刷新、DOM 变更防抖重建、rAF 合帧）、FAB 三项菜单、PDF 文本层段落模型、整页收集与 `translateBlocks()` 批量（每批 5 块，请求经全页共享限流器）；语义块识别/文本提取/命中/升降级全部委托 `picker-engine.js` |
+| `picker-engine.js` | 区块选区引擎（共享纯逻辑，双模式加载，node 可测）：三级语义块（显式原子语义块 / 隐式叶子文本块 / 可升级分组容器 2..30 块，避开 nav/main/站点外壳）、控件附属文本与隐藏文本过滤（`aria-labelledby`/`aria-describedby` 引用 id 建 O(1) `Set`）、可翻译文本提取（行内 `<code>` 占位 + 自然语言校验，纯代码跳过）、快照索引与 8px 行间容差命中（禁区立即返回空，绝不远距离吸附）、容器主动升降级（`expandSelection`）；`extractText` 供选区点击、整页翻译与选段预取同源取文本。声明顺序守卫见 `tests/code-health.test.js`（manifest 与 pdf-viewer.html 各一次，`code-fragments.js` 之后、`page-translate.js` 之前） |
 | `image-translate.js` | 截图 OCR 翻译：PDF canvas/ captureVisibleTab/ 页面元素三种截图 |
 | `text-split.js` | 共享纯逻辑：句子切分（中英文标点 + 缩写豁免）与 2000 字符阈值 |
 | `code-fragments.js` | 内联 `<code>` 占位符模块：翻译前占位、译文还原，混合块中代码片段保持原样 |
@@ -414,8 +423,8 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 
 > **UI/交互结论必须来自实测**：视觉、布局、动画、命中区域等判断以 `scripts/e2e/smoke.mjs` 或浏览器实测数据为准，不得只凭阅读 CSS 下结论——本仓库审计中仅凭 CSS 阅读得出的 4 条判断经实测后被证伪。
 
-- **测试设施**：`node --test` 覆盖纯逻辑与源码级守卫（`tests/` 目录，零 npm 依赖，当前 448 条）。`tests/code-health.test.js` 守卫 toast 单实现 / manifest 单入口且脚本顺序固定 / pdf-viewer 脚本顺序 / 选中文本不进控制台 / AGENTS.md 版本号与 manifest 一致。
-- **浏览器 e2e（172 条 `check()` 断言，随票增长）**：`node scripts/e2e/smoke.mjs` 用真实 Chrome + 内置 mock 端点跑装载、设置页、选区/流式/降级、整页、PDF 全链路，零 npm 依赖，退出码 0 表示全绿。
+- **测试设施**：`node --test` 覆盖纯逻辑与源码级守卫（`tests/` 目录，零 npm 依赖）。`tests/code-health.test.js` 守卫 toast 单实现 / manifest 单入口且脚本顺序固定（含 `picker-engine.js` 的声明位置）/ pdf-viewer 脚本顺序 / 选中文本不进控制台 / AGENTS.md 版本号与 manifest 一致；`tests/guardrails.test.js` 守卫运行期脚本日志门控（`picker-engine.js` 也在名单内，不得裸 `console.log`）与文档规则。区块选区引擎的公开行为契约在 `tests/picker-engine.test.js`（语义块收集/文本提取与纯代码校验/aria 引用 O(1) 过滤/8px 几何命中与禁区/折叠 `<details>`/小尺寸绝对定位卡片放行/容器升降级边界与外壳排除/热路径零样式读取与长文档索引性能）；页面接线在 `tests/picker-integration.test.js`（点击单块/容器批量、升降级键与滚轮、空白退出、进入/退出生命周期）；选段预取同源与取消语义在 `tests/picker-prefetch.test.js`。
+- **浏览器 e2e（`check()` 断言随票增长）**：`node scripts/e2e/smoke.mjs` 用真实 Chrome + 内置 mock 端点跑装载、设置页、选区/流式/降级、整页、PDF 全链路，零 npm 依赖，退出码 0 表示全绿。区块选区真机用例覆盖：GitHub README 复合结构（正文内链接/纯链接段落/混合与纯行内代码单元格/页签栏/控件外壳/tooltip/大留白点击退出且零请求/已翻译原文与译文块禁区/rAF 尾帧落位）、通用页（小尺寸绝对定位卡片放行、导航链接排除、纯代码不出框零请求）、全 `div` SPA（默认只框叶子 `div`、`]`/`[` 与 ↑↓/Alt+滚轮升降级、移出容器自动重置、放大后批量翻译）、长页滚动与 fixed 祖先对齐，以及控件附属文本在选区/整页/预取均不外发。
   - `CHROME_PATH` 指定浏览器；`--headed` 打开可见窗口排查。
   - 并行跑多个 worktree 时必须分开端口：`E2E_CDP_PORT`（调试端口，默认 9333）与 `E2E_FIXTURE_PORT`（mock 端点，默认 8899），否则互相抢占。
   - SSE 分片 mock 的延迟开关：`E2E_STREAM_DELAY_MS`（分片间隔，默认 120）与 `E2E_STREAM_TAIL_MS`（尾包前等待，默认 500）；拉长可让「首个增量早于完成」的断言不受调度抖动影响。夹具按文本标记选行为：`[stream]`/`[burst]` 正常分片（后者密集分片）、`[think]` 先推理后正文、`[abortmid]` 吐两片后断连（仅首次请求，第二次用于验证重试）、`[sseempty]` 声明流式但为空、`[slow]` 稀疏分片（把「进行中」拖过 8 秒）、`[prefail]` mock 直接返回 400、`[delay]` 延迟 2 秒返回普通 JSON（制造「预取在途、用户已点」窗口）、预取用例 `[prefetch]`/`[prefetch-long]`（>100 码点）/`[prefetch-off]`（开关关闭）、选段模式夹具 `[pk-a]`/`[pk-b]`/`[pk-c]`（首屏三个短块）、`[pk-long]`（超门槛）、`[pk-far]`（首屏之外，`margin-top` 拉到 2400px）。
@@ -443,7 +452,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 7. **`splitSentences` 中文切分依赖 `text-split.js` 共享模块** — 英文缩写（Mr./U.S.）有豁免表，中文句末标点直接切；阈值 `SPLIT_THRESHOLD=2000` 内整段单请求。
 8. **`_targetTabId` 广播机制** — 一次性 `trigger-*` 消息的接收方统一用 `MessageUtils.handleTabMessage`，新增扩展页/接收方不要再手写 `tabs.getCurrent` 核对；流式长连接天然一对一，不走广播。
 9. **chrome.storage.sync 写入配额** — 弹窗位置已存 local；宽高写入 1.5s 防抖。
-10. **纯逻辑共享模块（`text-split.js`/`sse-parser.js`/`translation-cache.js`/`cache-context.js`/`injectable-tabs.js`/`request-generation.js`/`http-request.js`/`remote-assembly.js`/`stream-channel.js`/`delta-buffer.js`/`prefetch-policy.js`/`code-fragments.js`/`toast.js`/`message-utils.js`）双模式加载** — top-level 无 chrome/DOM 依赖；浏览器用全局 var 绑定，node 用 `module.exports`；改动后必须跑 `node --test` 且同步更新 `manifest.json` content_scripts 与 `pdf-viewer.html` 的 `<script>` 列表。`injectable-tabs.js` 是例外：它只服务 Service Worker，只加进 `background.js` 的 `importScripts`，**不要**加进上面两份脚本列表。
+10. **纯逻辑共享模块（`text-split.js`/`sse-parser.js`/`translation-cache.js`/`cache-context.js`/`injectable-tabs.js`/`request-generation.js`/`http-request.js`/`remote-assembly.js`/`stream-channel.js`/`delta-buffer.js`/`prefetch-policy.js`/`code-fragments.js`/`picker-engine.js`/`toast.js`/`message-utils.js`）双模式加载** — top-level 无 chrome/DOM 依赖；浏览器用全局 var 绑定，node 用 `module.exports`；改动后必须跑 `node --test` 且同步更新 `manifest.json` content_scripts 与 `pdf-viewer.html` 的 `<script>` 列表。`injectable-tabs.js` 是例外：它只服务 Service Worker，只加进 `background.js` 的 `importScripts`，**不要**加进上面两份脚本列表。
 11. **共享模块只在唯一的 content_scripts 入口按依赖顺序声明一次** — 重复声明会重复执行（`translation-cache.js` 重跑会重置 LRU）；新模块要同时加进 `manifest.json`、`pdf-viewer.html` 的 `<script>` 列表和 `tests/code-health.test.js` 的顺序断言（只服务 Service Worker 的 `injectable-tabs.js` 例外，见上一条）。
 12. **流式中途超时/断流：保留半截，半截不写缓存** — 已渲染文本灰化留在原处（可选中复制），下方出现错误条与「重试」；缓存只在成功 resolve 时回填，半截只存在于界面。出现增量后禁止降级重发（会重复渲染并白烧配额）；中止来自客户端 cancel（弹窗关闭、重新翻译/清除、预取被更新的选中取代、选段模式退出 / PDF 翻页）与长连接断开，整页/PDF 批量仍走代际语义（丢弃陈旧结果，不逐条中止）。
 13. **预取结果只进内存、命中才落盘** — `withCache(..., { memoryOnly: true })` 只写 LRU；同键真实请求加入在途 Promise 或真实命中时才提升为正式条目写持久层——**点击命中的那条会正常写入持久缓存**，只有始终未点击的产物才只留内存。预取失败完全静默；触发点只有翻译图标出现与进入选段模式，**不做「选中即发」**（用户放弃选中的比例不低，那等于无意图外发）。选段模式只在首屏、光标附近取 ≤3 个短块；PDF 只取当前页，翻页/退出即中止旧页与在途。排队中还没发车就被取消的预取，调用方要 `forgetInFlight(text)` 作废在途条目（见第 4 条）。
@@ -455,13 +464,21 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
     文字胶囊，也没有底部操作条与语言胶囊）。实测固定 320px 高时正文区 292px（旧布局 ~213px）。
     两个约束：① 图标按钮必须 `mousedown` 调 `stopPropagation()`（否则弹窗开始拖动）；② 按钮组
     自身走 flex，别用绝对定位摆（历史上偏移算错就会互相叠压，有守卫测试）。
-16. **整页翻译不得碰「控件附属文本」** — `page-translate.js` 的 `isNonContentText()` 负责排除
-    `role="tooltip"` / `aria-hidden` / `sr-only` / 绝对定位小浮层：这类文本平时靠 `clip`、`1px×1px`、
-    透明或 hover 藏着，`isVisible()` 拦不住，一旦被当正文翻译就会在控件旁插出带边框的块级译文，
-    直接炸版式（实测案例：文档站代码块的「复制代码到剪贴板」按钮）。收集与 picker 两条路径都要过它。
-    ⚠️ 类名子串选择器（`[class*="clipboard"]`/`[class*="tooltip"]`）**只能 matches 元素自身**，
-    不能 `closest` 查祖先：GitHub 把整个 README 包在 `.js-snippet-clipboard-copy-unpositioned` 里，
-    祖先匹配会让 README 整块被跳过（picker 不出框、整页翻译漏译，已踩过一次）。有守卫测试。
+16. **“控件附属文本”过滤与隐藏文本剔除统一收口在 `picker-engine.js`** — 语义块收集、文本提取、
+    选区悬停命中与选段预取共用同一套过滤规则（`isSubtreeExcluded` / `isElementHiddenWith`）：
+    排除 `hidden`、`aria-hidden="true"`、`role="tooltip"`、`data-component="Tooltip"`、自身类名匹配
+    `sr-only` / `visually-hidden` / `screen-reader` / `element-invisible` / `cdk-visually-hidden` 或含 `tooltip`
+    的子树、扩展自身 UI、`data-ai-translated` 已翻译块、`<pre>` 代码块、媒体元素与交互控件；
+    样式层排除 `display:none`、`visibility:hidden/collapse`、`opacity:0`、`font-size < 1px`、透明文字色、
+    `clip: rect(0,0,0,0)`、`clip-path: inset(50%)` 与宽高均 `< 4px` 的微尺寸隐藏叶（`display:contents`
+    或含元素子节点时不做微盒判定）。这类文本平时靠 `clip`、`1px×1px`、透明或 hover 藏着，一旦被当正文
+    翻译就会在控件旁插出带边框的块级译文（实测案例：文档站代码块的「复制代码到剪贴板」按钮）。
+    `aria-labelledby` / `aria-describedby` 引用的目标 `id` 在每次建快照时**整树扫描一次**收进 `Set`，
+    之后判断只需 O(1) 查表（禁止在鼠标移动/子树遍历里做全文档选择器查询）。
+    ⚠️ 已**移除**“绝对/固定定位且尺寸偏小、字数偏少一律排除”的一刀切几何规则：正常可见的悬浮小卡片、
+    图注只要不命中上述语义/可见性规则就照常可框可译；真正的 Tooltip 未触发时本就隐藏或带 tooltip 语义。
+    ⚠️ 类名子串匹配**只能看元素自身**（`classFlags`），不能沿祖先 `closest`：GitHub 把整个 README 包在
+    `.js-snippet-clipboard-copy-unpositioned` 里，祖先匹配会让 README 整块被跳过（已踩过一次）。有测试。
 17. **用户文本不得进控制台** — 不要用 `console.log` 打印选中文本/请求体；统一用 `debugLog()`（默认关闭，`chrome.storage.sync.set({debugLog:true})` 开启）。
 
 ---

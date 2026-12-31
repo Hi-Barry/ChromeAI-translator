@@ -154,8 +154,34 @@ test('content_scripts 只有一个入口，且按依赖顺序显式列出全部�
   const js = manifest.content_scripts[0].js;
   const order = ['config.js', 'text-split.js', 'translation-cache.js', 'cache-context.js',
     'request-generation.js', 'message-utils.js', 'stream-channel.js', 'delta-buffer.js',
-    'prefetch-policy.js', 'code-fragments.js', 'toast.js', 'content.js', 'page-translate.js',
-    'image-translate.js'];
+    'prefetch-policy.js', 'code-fragments.js', 'toast.js', 'content.js', 'picker-engine.js',
+    'page-translate.js', 'image-translate.js'];
   assert.deepStrictEqual(js, order, '脚本必须按依赖顺序声明');
   assert.strictEqual(new Set(js).size, js.length, '同一脚本不得声明两次');
+});
+
+test('picker-engine.js：manifest 与 pdf-viewer.html 各声明一次，位于 code-fragments 之后、page-translate 之前', () => {
+  const manifestJs = readManifest().content_scripts[0].js;
+  assert.strictEqual(manifestJs.filter((f) => f === 'picker-engine.js').length, 1,
+    'picker-engine.js 只允许在唯一 content_scripts 入口声明一次');
+  const mEngine = manifestJs.indexOf('picker-engine.js');
+  const mCode = manifestJs.indexOf('code-fragments.js');
+  const mPage = manifestJs.indexOf('page-translate.js');
+  assert.ok(mCode >= 0 && mCode < mEngine, 'manifest 中 code-fragments.js 必须在 picker-engine.js 之前');
+  assert.ok(mPage > mEngine, 'manifest 中 picker-engine.js 必须在 page-translate.js 之前');
+
+  const scripts = pdfViewerScripts();
+  assert.strictEqual(scripts.filter((f) => f === 'picker-engine.js').length, 1,
+    'pdf-viewer.html 应加载且只加载一次 picker-engine.js');
+  const vEngine = scripts.indexOf('picker-engine.js');
+  const vCode = scripts.indexOf('code-fragments.js');
+  const vPage = scripts.indexOf('page-translate.js');
+  const vContent = scripts.indexOf('content.js');
+  assert.ok(vCode >= 0 && vCode < vEngine, 'pdf-viewer.html 中 code-fragments.js 必须在 picker-engine.js 之前');
+  assert.ok(vContent >= 0 && vContent < vEngine, 'pdf-viewer.html 中 content.js 必须在 picker-engine.js 之前');
+  assert.ok(vPage > vEngine, 'pdf-viewer.html 中 picker-engine.js 必须在 page-translate.js 之前');
+
+  const { PickerEngine } = require('../picker-engine.js');
+  assert.strictEqual(typeof PickerEngine.createPickerEngine, 'function',
+    'picker-engine.js 应能在无 DOM 的 Node 环境加载');
 });
