@@ -1119,6 +1119,36 @@ test('可升级容器边界：2..30 个块、1 与 31 不可升级', () => {
   assert.strictEqual(env.engine.expandSelection(env.engine.pickAtPoint(50, 10), +1).level, 0);
 });
 
+test('长 README：正文 article 超过 30 块仍可升级到整篇（含 tablist 的外层卡片仍排除）', () => {
+  const paras = [];
+  for (let i = 0; i < 40; i++) {
+    paras.push(el('p', { id: 'rp-' + i }, ['Readme paragraph number ' + i + ' with enough content.'],
+      rect(10, 90 + i * 30, 600, 24)));
+  }
+  const article = el('article', { id: 'readme-body' }, paras, rect(0, 80, 700, 1300));
+  const wrap = el('div', { id: 'readme-wrap' }, [article], rect(0, 80, 700, 1300));
+  const tabs = el('div', { id: 'readme-tabs', role: 'tablist' }, [
+    el('a', { id: 'readme-tab', role: 'tab', href: '#readme' }, ['README'], rect(10, 10, 80, 20))
+  ], rect(0, 0, 700, 40));
+  const button = el('button', { id: 'readme-copy' }, ['Copy'], rect(600, 10, 60, 24));
+  const card = el('div', { id: 'readme-card' }, [tabs, button, wrap], rect(0, 0, 720, 1400));
+
+  const fx = makeEngine([card], { bodyRect: rect(0, 0, 1280, 1600) });
+  const blocks = fx.engine.collectBlocks(fx.body);
+  assert.strictEqual(blocks.length, 40);
+  const firstBlock = blockOf(fx.engine, paras[0]);
+  assert.deepStrictEqual(firstBlock.containers, [article],
+    '超过 30 块的正文 article 仍入容器链；含 tablist 的外层卡片与同块集包装 div 被排除');
+  const picked = fx.engine.pickAtPoint(50, 100);
+  assert.strictEqual(picked.element, paras[0]);
+  const expanded = fx.engine.expandSelection(picked, +1);
+  assert.strictEqual(expanded.kind, 'container');
+  assert.strictEqual(expanded.element, article);
+  assert.strictEqual(expanded.blocks.length, 40);
+  assert.strictEqual(expanded.canExpand, false);
+  assert.strictEqual(fx.engine.expandSelection(expanded, -1).element, paras[0]);
+});
+
 test('容器外壳排除：含 nav/tablist/站点 header 的祖先不可升级，普通 header 不阻止升级', () => {
   const i1a = el('p', { id: 'i1a' }, ['Alpha one'], rect(0, 100, 300, 20));
   const i1b = el('p', { id: 'i1b' }, ['Beta two'], rect(0, 130, 300, 20));

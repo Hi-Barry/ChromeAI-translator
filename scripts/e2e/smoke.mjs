@@ -99,6 +99,9 @@ const GH_README_LINKS_TEXT = `${GH_README_LINKS_A} · ${GH_README_LINKS_B}`;
 const GH_README_CELL_MIXED_CODE = 'npm install';
 const GH_README_CELL_MIXED_REQUEST = `Run [[c0]] to start.`;
 const GH_README_CELL_MIXED_DISPLAY = `Run ${GH_README_CELL_MIXED_CODE} to start.`;
+// 长 README 夹具：真实 GitHub README 往往有上百个原子块（段落/表格单元格），
+// 额外加 32 个段落使整篇超过普通分组容器的 30 块上限，回归「按 ] 放大到整篇 article」。
+const GH_README_EXTRA_COUNT = 32;
 // 超过预取码点门槛（>100），避免选段预取顺带发请求干扰「tooltip 不出框」断言
 const GH_CLASS_TOOLTIP_TEXT =
   'Copy code to clipboard from the header actions of this snippet block (long tooltip label kept beyond the prefetch threshold).';
@@ -469,6 +472,12 @@ function startFixture() {
 </div>
 </body></html>`;
 
+  // 长 README 夹具：article 内额外放 32 个段落（见顶部 GH_README_EXTRA_COUNT 说明），
+  // 使整篇超过普通分组容器的 30 块上限，验证「按 ] / Alt+滚轮放大仍能选到整篇 README article」。
+  const ghReadmeExtraHtml = Array.from({ length: GH_README_EXTRA_COUNT }, (_, i) =>
+    `<p id="gh-extra-${i}">README extra paragraph ${i} for long article container expansion.</p>`
+  ).join('\n      ');
+
   // GitHub 风格 README 夹具（issue #95）：main 包住卡片 + 侧栏（复刻真实 GitHub 结构：
   // main 里除 README 外还有页签栏、文件列表/侧栏）+ 外层卡片 + 页签栏 + 带 clipboard 类名的
   // 正文包装 div + article.markdown-body（标题/段落/链接/普通单元格/只含行内代码的单元格）+
@@ -522,6 +531,7 @@ function startFixture() {
           </tr>
         </tbody>
       </table>
+      ${ghReadmeExtraHtml}
     </article>
   </div>
 </div>
@@ -3157,6 +3167,114 @@ async function main() {
         req: requestsFor(GH_README_CELL_MIXED_REQUEST).length,
         newReqs: ghMixedNewReqs.map((r) => r.text),
         placeholderReq: requestsFor('[[c0]]').length }));
+
+    // 长 README（>30 个原子块）：悬停普通段落按 ] 必须能放大到整篇 article（而不是被 30 块上限挡掉），
+    // 按 [ 缩回单段；再放大后点击批量翻译容器内全部未翻译段落。
+    const ghLongEntered = await enterPickerOn('/github-readme', swSessionForPicker);
+    const ghLongShown = await waitForOverlay(ghPage);
+    check('长 README：可重新进入选段模式（整篇容器放大用例）',
+      ghLongEntered === 'sent' && ghLongShown === true,
+      JSON.stringify({ entered: ghLongEntered, shown: ghLongShown }));
+    await sleep(150);
+    const ghLongExpandRaw = await ghPage.evalInPage(`(async function(){
+      var h = window.__ptProbe;
+      var extra = document.getElementById('gh-extra-0');
+      extra.scrollIntoView({ block: 'center' });
+      await new Promise(function(r){ setTimeout(r, 250); });
+      var r = extra.getBoundingClientRect();
+      await h.hover(Math.round(r.left + 8), Math.round(r.top + r.height / 2));
+      var hoverOk = h.matchesId('gh-extra-0');
+      var expanded = h.press(']');
+      var containerOk = h.matchesId('gh-readme-body');
+      var levelExpanded = h.level();
+      var shrunk = h.press('[');
+      var blockOk = h.matchesId('gh-extra-0');
+      var levelBlock = h.level();
+      var expandedAgain = h.press(']');
+      var containerAgainOk = h.matchesId('gh-readme-body');
+      return JSON.stringify({
+        ok: true, hoverOk: hoverOk, expanded: expanded, containerOk: containerOk,
+        levelExpanded: levelExpanded, shrunk: shrunk, blockOk: blockOk,
+        levelBlock: levelBlock, expandedAgain: expandedAgain,
+        containerAgainOk: containerAgainOk
+      });
+    })()`);
+    const ghLongExpand = typeof ghLongExpandRaw === 'string' && ghLongExpandRaw.startsWith('{')
+      ? JSON.parse(ghLongExpandRaw) : null;
+    check('长 README：悬停段落按 ] 放大到整篇 article、按 [ 缩回单段、再按 ] 回到整篇',
+      !!ghLongExpand && ghLongExpand.ok === true && ghLongExpand.hoverOk === true &&
+        ghLongExpand.expanded === true && ghLongExpand.containerOk === true &&
+        ghLongExpand.levelExpanded === 'container' && ghLongExpand.shrunk === true &&
+        ghLongExpand.blockOk === true && ghLongExpand.levelBlock === 'block' &&
+        ghLongExpand.expandedAgain === true && ghLongExpand.containerAgainOk === true,
+      JSON.stringify(ghLongExpand));
+
+    const ghLongReqBefore = fixtureState.requests.length;
+    await ghPage.evalInPage(`(function(){
+      var h = window.__ptProbe;
+      var extra = document.getElementById('gh-extra-0');
+      var r = extra.getBoundingClientRect();
+      var x = Math.round(r.left + 8), y = Math.round(r.top + r.height / 2);
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+      return 'clicked';
+    })()`);
+    let ghLongState = null;
+    for (let i = 0; i < 120; i++) {
+      await sleep(150);
+      const raw = await ghPage.evalInPage(`(function(){
+        var allTranslated = true;
+        var allHaveBox = true;
+        for (var i = 0; i < ${GH_README_EXTRA_COUNT}; i++) {
+          var el = document.getElementById('gh-extra-' + i);
+          if (!el) { allTranslated = false; allHaveBox = false; break; }
+          if (el.getAttribute('data-ai-translated') !== 'true') allTranslated = false;
+          var next = el.nextElementSibling;
+          if (!next || !next.classList.contains('ai-translation')) allHaveBox = false;
+        }
+        var article = document.getElementById('gh-readme-body');
+        var card = document.getElementById('gh-readme-card');
+        return JSON.stringify({
+          pickerActive: !!document.querySelector('.ai-picker-overlay'),
+          allTranslated: allTranslated,
+          allHaveBox: allHaveBox,
+          translations: document.querySelectorAll('.ai-translation').length,
+          articleMarked: article ? article.hasAttribute('data-ai-translated') : true,
+          cardMarked: card ? card.hasAttribute('data-ai-translated') : true,
+          tabMarked: document.getElementById('gh-tab-readme').hasAttribute('data-ai-translated')
+        });
+      })()`);
+      if (typeof raw === 'string' && raw.startsWith('{')) {
+        const parsed = JSON.parse(raw);
+        ghLongState = parsed;
+        if (parsed.allTranslated && parsed.allHaveBox && parsed.pickerActive === false) break;
+      }
+    }
+    await sleep(300);
+    const ghLongNewReqs = fixtureState.requests.slice(ghLongReqBefore);
+    const ghLongAllRequests = [];
+    for (let i = 0; i < GH_README_EXTRA_COUNT; i++) {
+      ghLongAllRequests.push(`README extra paragraph ${i} for long article container expansion.`);
+    }
+    const ghLongExtraCounts = ghLongAllRequests.map((t) => ghLongNewReqs.filter((r) => r.text === t).length);
+    check('长 README：放大到整篇后点击会批量翻译全部额外段落（每段恰好请求 1 次）',
+      !!ghLongState && ghLongState.pickerActive === false &&
+        ghLongState.allTranslated === true && ghLongState.allHaveBox === true &&
+        ghLongExtraCounts.every((n) => n === 1),
+      JSON.stringify({ state: ghLongState,
+        reqCounts: { min: Math.min(...ghLongExtraCounts), max: Math.max(...ghLongExtraCounts) },
+        newReqTotal: ghLongNewReqs.length }));
+    check('长 README：整篇批量翻译不误标记外层 article/卡片/页签栏',
+      !!ghLongState && ghLongState.articleMarked === false &&
+        ghLongState.cardMarked === false && ghLongState.tabMarked === false,
+      JSON.stringify(ghLongState && {
+        articleMarked: ghLongState.articleMarked,
+        cardMarked: ghLongState.cardMarked,
+        tabMarked: ghLongState.tabMarked
+      }));
+
     await cdp.send('Target.closeTarget', { targetId: ghPage.targetId });
     await sleep(300);
 
