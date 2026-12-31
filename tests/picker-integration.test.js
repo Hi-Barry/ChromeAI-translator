@@ -354,8 +354,8 @@ test('enterPickerMode：非 PDF 进入时创建引擎快照、监听 scroll/resi
   assert.ok(observed.options.attributeFilter.includes('aria-describedby'));
 
   assert.strictEqual(h.toasts.length, 1);
-  assert.ok(h.toasts[0][0].includes('[ / ]'), '轻提示文案必须告知升降级操作方式');
-  assert.ok(h.toasts[0][0].includes('Esc') && h.toasts[0][0].includes('空白'), '轻提示文案必须告知点空白或 Esc 退出');
+  assert.ok(!h.toasts[0][0].includes('[ / ]'), '轻提示保持简单，不再要求用户记快捷键');
+  assert.ok(h.toasts[0][0].includes('Esc') && h.toasts[0][0].includes('空白'), '轻提示文案必须告知点区域外空白或 Esc 退出');
   assert.deepStrictEqual(h.prefetchCalls, ['prefetch']);
 });
 

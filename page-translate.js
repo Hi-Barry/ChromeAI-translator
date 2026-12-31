@@ -1020,7 +1020,7 @@ var fabMenuHideTimer = null;
       }
     }
 
-    Toast.show('点击区块翻译 · [ / ] 调整范围 · 点空白或 Esc 退出', 'info');
+    Toast.show('点击选区翻译 · 点区域外空白或 Esc 退出', 'info');
     debugLog(LOG_PREFIX, 'Picker mode entered');
     // 进入即预取：首屏内、光标附近最多 3 个短块（失败静默，不影响点选）
     startPickerPrefetch();

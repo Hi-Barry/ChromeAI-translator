@@ -1004,10 +1004,64 @@ var PickerEngine = (function () {
     }
 
     function selectionViewportRect(selection, scrollNow) {
+      if (selection && selection.fixedAnchored) {
+        return normalizeRect(selection.rect);
+      }
       if (selection && selection.docRect) {
         return subScrollRect(selection.docRect, scrollNow);
       }
       return normalizeRect(selection && selection.rect);
+    }
+
+    function regionViewportRect(region, scrollNow) {
+      if (!region) return null;
+      if (region.fixedAnchored) return cloneRect(region.rect);
+      return subScrollRect(region.rect, scrollNow);
+    }
+
+    /**
+     * 按“区域（可升级容器）”构造选区：鼠标落在容器自身/内边距/行间空白时，
+     * 命中其所在容器并整块批量翻译（block 级别仍是默认精确命中）。
+     */
+    function makeContainerSelection(region, scrollNow, anchorElement) {
+      if (!region || !snapshot) return null;
+      var snap = snapshot;
+      var list = region.blocks;
+      if (!list || !list.length) return null;
+      var block = null;
+      if (anchorElement) {
+        var candidate = snap.blockMap.get(anchorElement);
+        if (candidate && containerHasElement(list, anchorElement)) block = candidate;
+      }
+      if (!block) {
+        for (var i = 0; i < list.length; i++) {
+          var candidateBlock = snap.blockMap.get(list[i].element);
+          if (candidateBlock && candidateBlock.containers.indexOf(region.element) !== -1) {
+            block = candidateBlock;
+            break;
+          }
+        }
+      }
+      if (!block) return null;
+      var level = block.containers.indexOf(region.element) + 1;
+      if (level <= 0) return null;
+      var viewRect = regionViewportRect(region, scrollNow);
+      if (!viewRect) return null;
+      var docRect = addScrollRect(viewRect, scrollNow);
+      var selection = {
+        kind: 'container',
+        element: region.element,
+        anchorBlock: block.element,
+        blocks: list.map(function (b) { return b.element; }),
+        level: level,
+        rect: viewRect,
+        docRect: docRect,
+        fixedAnchored: !!region.fixedAnchored,
+        canExpand: level < block.containers.length,
+        canShrink: level > 0
+      };
+      selectionSnapshots.set(selection, snap);
+      return selection;
     }
 
     function refreshContainerSelection(oldSelection, scrollNow) {
@@ -1019,10 +1073,17 @@ var PickerEngine = (function () {
       if (!container) return null;
       var blocks = snapshot.containerBlocksMap.get(container);
       if (!blocks) return null;
-      var docRect = oldSelection.docRect
-        ? cloneRect(oldSelection.docRect)
-        : addScrollRect(normalizeRect(oldSelection.rect), scrollNow);
-      var viewRect = subScrollRect(docRect, scrollNow);
+      var region = snapshot.containerRegionMap && snapshot.containerRegionMap.get(container);
+      var viewRect = region ? regionViewportRect(region, scrollNow) : null;
+      if (!viewRect) {
+        var fallbackRect = oldSelection.fixedAnchored
+          ? normalizeRect(oldSelection.rect)
+          : (oldSelection.docRect
+            ? subScrollRect(oldSelection.docRect, scrollNow)
+            : normalizeRect(oldSelection.rect));
+        viewRect = fallbackRect;
+      }
+      var docRect = addScrollRect(viewRect, scrollNow);
       var selection = {
         kind: 'container',
         element: container,
@@ -1031,6 +1092,7 @@ var PickerEngine = (function () {
         level: level,
         rect: viewRect,
         docRect: docRect,
+        fixedAnchored: region ? !!region.fixedAnchored : !!oldSelection.fixedAnchored,
         canExpand: level < block.containers.length,
         canShrink: level > 0
       };
@@ -1245,11 +1307,37 @@ var PickerEngine = (function () {
         blockRec.block.containers = chain;
       }
 
+      // 4) 区域容器（命中空白/内边距时归属的选区）：只保留容器链上真正生效的容器，
+      // 同块集去重后不在任何块容器链上的等价内层容器交给外层容器代表。
+      var chainContainers = new Set();
+      for (var q = 0; q < records.length; q++) {
+        var chainList = records[q].block.containers;
+        for (var q2 = 0; q2 < chainList.length; q2++) chainContainers.add(chainList[q2]);
+      }
+      var containers = [];
+      var containerRegionMap = new Map();
+      containerBlocksMap.forEach(function (list, element) {
+        if (!chainContainers.has(element)) return;
+        var style = ctx.getStyle(element);
+        var fixed = style.position === 'fixed' || hasFixedAncestor(element);
+        var rawRect = ctx.getRect(element);
+        var region = {
+          element: element,
+          blocks: list,
+          rect: fixed ? cloneRect(rawRect) : addScrollRect(rawRect, scrollNow),
+          fixedAnchored: !!fixed
+        };
+        containers.push(region);
+        containerRegionMap.set(element, region);
+      });
+
       var snap = {
         root: root,
         blocks: blocks,
         blockMap: blockMap,
         containerBlocksMap: containerBlocksMap,
+        containerRegionMap: containerRegionMap,
+        containers: containers,
         excludedRoots: excludedRoots,
         hiddenLeafSet: hiddenLeafSet,
         ariaIds: ariaIds,
@@ -1312,8 +1400,6 @@ var PickerEngine = (function () {
       if (!snapshot) return null;
       var snap = snapshot;
       var scrollNow = getScroll();
-      var current = pickOptions.currentSelection || null;
-      var oldSelection = (current && isSelectionValid(current)) ? current : null;
 
       // 1) 真实顶层命中
       var hit = env.hitTest(x, y);
@@ -1322,7 +1408,7 @@ var PickerEngine = (function () {
       if (!hit || hit.nodeType !== 1) return null;
       if (!isWithinRoot(hit, snap.root)) return null;
 
-      // 2) 禁区判定（先于一切容器保持）
+      // 2) 禁区判定（先于一切区域命中）
       var node = hit;
       while (node && node !== doc.body) {
         if (snap.excludedRoots.has(node)) return null;
@@ -1331,7 +1417,7 @@ var PickerEngine = (function () {
         node = node.parentElement;
       }
 
-      // 3) 直接祖先归属查找
+      // 3) 直接祖先归属查找：指针落在原子文本块上 → 精准框该块
       node = hit;
       var directBlock = null;
       var sawStandaloneLink = false;
@@ -1346,28 +1432,24 @@ var PickerEngine = (function () {
       }
 
       if (directBlock) {
-        if (oldSelection && oldSelection.kind === 'container') {
-          var containerBlocks = snap.containerBlocksMap.get(oldSelection.element);
-          if (containerBlocks && containerHasElement(containerBlocks, directBlock.element)) {
-            var containerRect = selectionViewportRect(oldSelection, scrollNow);
-            if (insideExpandedRect(x, y, containerRect, CONTAINER_KEEP_MARGIN_PX)) {
-              return refreshContainerSelection(oldSelection, scrollNow);
-            }
-          }
-        }
         return makeBlockSelection(directBlock, scrollNow);
       }
       if (sawStandaloneLink) return null;
 
-      // 4) 容器本身 / 容器内空白保持（仅旧容器选区内 + 24px 外扩容差）
-      if (oldSelection && oldSelection.kind === 'container' && isSelectionValid(oldSelection)) {
-        var keepRect = selectionViewportRect(oldSelection, scrollNow);
-        if (insideExpandedRect(x, y, keepRect, CONTAINER_KEEP_MARGIN_PX)) {
-          return refreshContainerSelection(oldSelection, scrollNow);
+      // 4) 空白/内边距/行间归属区域：指针没落在原子块上时，按 DOM 归属命中最近的容器选区
+      // （指针在哪就框哪：段落文字 → 单段；段落间空白/内边距 → 所在容器/整篇 article；
+      //  页面空白/容器外 → 继续走 8px 容差或返回 null）
+      node = hit;
+      while (node && node !== doc.body) {
+        var region = snap.containerRegionMap && snap.containerRegionMap.get(node);
+        if (region) {
+          var regionSelection = makeContainerSelection(region, scrollNow, null);
+          if (regionSelection) return regionSelection;
         }
+        node = node.parentElement;
       }
 
-      // 5) 8px 垂直容差（绝不跨区吸附）
+      // 6) 8px 垂直容差（绝不跨区吸附）
       var docX = x + scrollNow.x;
       var docY = y + scrollNow.y;
       var normalHit = queryTolerance(snap.docSorted, snap.docPrefixMaxBottom, docX, docY, EDGE_TOLERANCE_PX);
@@ -1520,6 +1602,16 @@ var PickerEngine = (function () {
         var rawRect = normalizeRect(env.rectOf(el));
         block.fixedAnchored = fixed;
         block.rect = fixed ? rawRect : addScrollRect(rawRect, scrollNow);
+      }
+      var containers = snap.containers || [];
+      for (var c = 0; c < containers.length; c++) {
+        var region = containers[c];
+        var regionEl = region.element;
+        if (!regionEl || regionEl.isConnected === false) continue;
+        var regionFixed = computeFixed(regionEl);
+        var regionRaw = normalizeRect(env.rectOf(regionEl));
+        region.fixedAnchored = regionFixed;
+        region.rect = regionFixed ? regionRaw : addScrollRect(regionRaw, scrollNow);
       }
       buildIndices(snap);
     }

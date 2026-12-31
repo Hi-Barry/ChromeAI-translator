@@ -1,6 +1,6 @@
 # 仓库指南
 
-> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.11.4（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
+> 自动生成于 2026-07-31。Chrome 扩展 (MV3) 双语翻译助手，当前版本 v1.11.5（以 `manifest.json` 为准，由 tests/code-health.test.js 校验）。
 
 ---
 
@@ -61,7 +61,7 @@ manifest.json
  │    ├── delta-buffer.js — 增量合并缓冲（50ms 节流，完成时整段写一次）
  │    ├── prefetch-policy.js — 预取策略（shouldPrefetch/decide：码点 ≤100 门槛 + 开关/生效模式门控；createPrefetchGuard：进行中/已完成去重状态机；getSharedLimiter：全页共享 6 路总并发、其中预取最多 2 路）
  │    ├── code-fragments.js — 内联 <code> 占位符（翻译前占位、译文还原）
- │    ├── picker-engine.js — 区块选区引擎（双模式加载，纯逻辑）：三级语义块（显式原子语义块 / 隐式叶子文本块 / 可升级分组容器）、控件附属文本与隐藏文本过滤（aria-labelledby/describedby 引用 id 的 O(1) Set）、可翻译文本提取（行内 <code> 占位 + 自然语言校验，纯代码跳过）、快照几何命中（8px 行间容差，绝不远距离吸附）与容器主动升降级（普通分组容器 2..30 块，正文根 ARTICLE / role=article 最多 500 块以便整篇 README 一次放大；避开 nav/main/站点外壳）
+ │    ├── picker-engine.js — 区块选区引擎（双模式加载，纯逻辑）：三级语义块（显式原子语义块 / 隐式叶子文本块 / 可升级分组容器）、控件附属文本与隐藏文本过滤（aria-labelledby/describedby 引用 id 的 O(1) Set）、可翻译文本提取（行内 <code> 占位 + 自然语言校验，纯代码跳过）、按指针位置命中区域（文字→原子块；容器留白/内边距/段落缝隙→按 DOM 归属命中所在容器区域；容器外空白→8px 行间容差或 null，绝不远距离吸附）与点击区域逐段批量翻译（普通分组容器 2..30 块，正文根 ARTICLE / role=article 最多 500 块以便整篇 README 一次框选；避开 nav/main/站点外壳）
  │    ├── toast.js — 页面轻提示唯一实现（Toast.show，info/warn/error 三色）
  │    └── message-utils.js — 消息协议（handleTabMessage 广播核对 / isExtensionPage）
  │    （共享模块只在唯一的 content_scripts[0] 中按依赖顺序声明一次；重复声明会重复执行，
@@ -77,8 +77,9 @@ manifest.json
  │    └── 共享 CacheContext（LRU 100 + chrome.storage.local），增量经 DeltaBuffer 50ms 合并渲染
  │
  ├── page-translate.js (注入所有页) — 区块选区翻译编排 (FAB+Picker)
- │    ├── PickerEngine 接线：进入选区模式即建快照索引（collectBlocks），悬停只做内存几何命中（pickAtPoint）；
- │    │    滚动/缩放防抖 refreshRects、DOM 变更防抖重建快照；[ / ] / ↑↓ 或 Alt+滚轮 expandSelection 主动升降级；
+ │    ├── PickerEngine 接线：进入选区模式即建快照索引（collectBlocks），悬停只做内存几何命中（pickAtPoint）：
+ │    │    指针在文字上框单段，在容器留白/内边距/段落缝隙上自动框所在容器，点击区域逐段批量翻译；
+ │    │    滚动/缩放防抖 refreshRects、DOM 变更防抖重建快照；[ / ] / ↑↓ 或 Alt+滚轮 expandSelection 仍可手动升降级；
  │    │    整页翻译与选区点击、选段预取共用引擎的语义块识别与 extractText（缓存键同源）
  │    ├── chrome.runtime.sendMessage → background 翻译请求（一次性，区块不流式）
  │    ├── picker 单块与 PDF 段落先插进行中骨架，译文仍一次性插入
@@ -157,8 +158,8 @@ manifest.json
   │     └── 完成后整段写一次并写入 localStorage 历史
   │
   ├── FAB/快捷键 → page-translate.js → Picker Mode（不流式）
-  │     └── picker-engine 快照索引 → 悬停内存命中（pickAtPoint）/ 主动升降级（expandSelection）
-  │           → click block → CacheContext → 'translate' → insertTranslation()
+  │     └── picker-engine 快照索引 → 悬停内存命中（pickAtPoint：文字=原子块，容器留白=容器区域）
+  │           → click region → CacheContext → 'translate' → 逐段 insertTranslation()
   │
   ├── 整页翻译 → page-translate.js → PickerEngine.collectBlocks(body) → 批量 translateBlocks()
   │     └── 与选区点击/选段预取共用语义块识别、附属控件剔除、纯代码跳过与文本提取
@@ -316,7 +317,7 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 | `background.js` | Service Worker：翻译路由/执行、PDF 拦截、右键菜单、侧边栏 |
 | `content.js` | Content Script：文本选择弹窗、CSS 适配、拖动/缩放（缓存经缓存上下文模块）；选区入口只接受 `event.isTrusted === true` 的真实 mouseup（合成事件不弹图标、不预取） |
 | `page-translate.js` | 区块选区翻译编排：Picker Mode 生命周期（事件、覆盖层、滚动/缩放刷新、DOM 变更防抖重建、rAF 合帧）、FAB 三项菜单、PDF 文本层段落模型、整页收集与 `translateBlocks()` 批量（每批 5 块，请求经全页共享限流器）；语义块识别/文本提取/命中/升降级全部委托 `picker-engine.js` |
-| `picker-engine.js` | 区块选区引擎（共享纯逻辑，双模式加载，node 可测）：三级语义块（显式原子语义块 / 隐式叶子文本块 / 可升级分组容器：普通容器 2..30 块，正文根 ARTICLE / role=article 最多 500 块，避开 nav/main/站点外壳）、控件附属文本与隐藏文本过滤（`aria-labelledby`/`aria-describedby` 引用 id 建 O(1) `Set`）、可翻译文本提取（行内 `<code>` 占位 + 自然语言校验，纯代码跳过）、快照索引与 8px 行间容差命中（禁区立即返回空，绝不远距离吸附）、容器主动升降级（`expandSelection`）；`extractText` 供选区点击、整页翻译与选段预取同源取文本。声明顺序守卫见 `tests/code-health.test.js`（manifest 与 pdf-viewer.html 各一次，`code-fragments.js` 之后、`page-translate.js` 之前） |
+| `picker-engine.js` | 区块选区引擎（共享纯逻辑，双模式加载，node 可测）：三级语义块（显式原子语义块 / 隐式叶子文本块 / 可升级分组容器：普通容器 2..30 块，正文根 ARTICLE / role=article 最多 500 块，避开 nav/main/站点外壳）、控件附属文本与隐藏文本过滤（`aria-labelledby`/`aria-describedby` 引用 id 建 O(1) `Set`）、可翻译文本提取（行内 `<code>` 占位 + 自然语言校验，纯代码跳过）、快照索引与区域命中（指针在文字上→原子块；在容器留白/内边距/段落缝隙上→按 DOM 归属命中所在容器并整块逐段翻译；容器外空白→8px 行间容差或 null，禁区立即返回空，绝不远距离吸附）、手动升降级（`expandSelection`，快捷键保留为可选能力）；`extractText` 供选区点击、整页翻译与选段预取同源取文本。声明顺序守卫见 `tests/code-health.test.js`（manifest 与 pdf-viewer.html 各一次，`code-fragments.js` 之后、`page-translate.js` 之前） |
 | `image-translate.js` | 截图 OCR 翻译：PDF canvas/ captureVisibleTab/ 页面元素三种截图 |
 | `text-split.js` | 共享纯逻辑：句子切分（中英文标点 + 缩写豁免）与 2000 字符阈值 |
 | `code-fragments.js` | 内联 `<code>` 占位符模块：翻译前占位、译文还原，混合块中代码片段保持原样 |
@@ -423,8 +424,8 @@ google-chrome --headless --pack-extension=./ChromeAI-translator \
 
 > **UI/交互结论必须来自实测**：视觉、布局、动画、命中区域等判断以 `scripts/e2e/smoke.mjs` 或浏览器实测数据为准，不得只凭阅读 CSS 下结论——本仓库审计中仅凭 CSS 阅读得出的 4 条判断经实测后被证伪。
 
-- **测试设施**：`node --test` 覆盖纯逻辑与源码级守卫（`tests/` 目录，零 npm 依赖）。`tests/code-health.test.js` 守卫 toast 单实现 / manifest 单入口且脚本顺序固定（含 `picker-engine.js` 的声明位置）/ pdf-viewer 脚本顺序 / 选中文本不进控制台 / AGENTS.md 版本号与 manifest 一致；`tests/guardrails.test.js` 守卫运行期脚本日志门控（`picker-engine.js` 也在名单内，不得裸 `console.log`）与文档规则。区块选区引擎的公开行为契约在 `tests/picker-engine.test.js`（语义块收集/文本提取与纯代码校验/aria 引用 O(1) 过滤/8px 几何命中与禁区/折叠 `<details>`/小尺寸绝对定位卡片放行/容器升降级边界与外壳排除/热路径零样式读取与长文档索引性能）；页面接线在 `tests/picker-integration.test.js`（点击单块/容器批量、升降级键与滚轮、空白退出、进入/退出生命周期）；选段预取同源与取消语义在 `tests/picker-prefetch.test.js`。
-- **浏览器 e2e（`check()` 断言随票增长）**：`node scripts/e2e/smoke.mjs` 用真实 Chrome + 内置 mock 端点跑装载、设置页、选区/流式/降级、整页、PDF 全链路，零 npm 依赖，退出码 0 表示全绿。区块选区真机用例覆盖：GitHub README 复合结构（正文内链接/纯链接段落/混合与纯行内代码单元格/页签栏/控件外壳/tooltip/大留白点击退出且零请求/已翻译原文与译文块禁区/rAF 尾帧落位）、通用页（小尺寸绝对定位卡片放行、导航链接排除、纯代码不出框零请求）、全 `div` SPA（默认只框叶子 `div`、`]`/`[` 与 ↑↓/Alt+滚轮升降级、移出容器自动重置、放大后批量翻译）、长页滚动与 fixed 祖先对齐，以及控件附属文本在选区/整页/预取均不外发。
+- **测试设施**：`node --test` 覆盖纯逻辑与源码级守卫（`tests/` 目录，零 npm 依赖）。`tests/code-health.test.js` 守卫 toast 单实现 / manifest 单入口且脚本顺序固定（含 `picker-engine.js` 的声明位置）/ pdf-viewer 脚本顺序 / 选中文本不进控制台 / AGENTS.md 版本号与 manifest 一致；`tests/guardrails.test.js` 守卫运行期脚本日志门控（`picker-engine.js` 也在名单内，不得裸 `console.log`）与文档规则。区块选区引擎的公开行为契约在 `tests/picker-engine.test.js`（语义块收集/文本提取与纯代码校验/aria 引用 O(1) 过滤/区域命中：文字=原子块、容器留白=容器区域、容器外空白=null、8px 容器外容差与禁区/折叠 `<details>`/小尺寸绝对定位卡片放行/容器升降级边界与外壳排除/热路径零样式读取与长文档索引性能）；页面接线在 `tests/picker-integration.test.js`（点击单块/容器批量、升降级键与滚轮、空白退出、进入/退出生命周期）；选段预取同源与取消语义在 `tests/picker-prefetch.test.js`。
+- **浏览器 e2e（`check()` 断言随票增长）**：`node scripts/e2e/smoke.mjs` 用真实 Chrome + 内置 mock 端点跑装载、设置页、选区/流式/降级、整页、PDF 全链路，零 npm 依赖，退出码 0 表示全绿。区块选区真机用例覆盖：GitHub README 复合结构（正文内链接/纯链接段落/混合与纯行内代码单元格/页签栏/控件外壳/tooltip/容器留白与段落缝隙归属容器并批量逐段翻译/页面内容区域外空白点击退出且零请求/已翻译原文与译文块禁区/rAF 尾帧落位）、通用页（小尺寸绝对定位卡片放行、导航链接排除、纯代码不出框零请求）、全 `div` SPA（悬停文字框单段、卡片留白归属卡片容器、`]`/`[` 与 ↑↓/Alt+滚轮升降级仍可用、移出容器自动重置、点击容器批量翻译）、长页滚动与 fixed 祖先对齐，以及控件附属文本在选区/整页/预取均不外发。
   - `CHROME_PATH` 指定浏览器；`--headed` 打开可见窗口排查。
   - 并行跑多个 worktree 时必须分开端口：`E2E_CDP_PORT`（调试端口，默认 9333）与 `E2E_FIXTURE_PORT`（mock 端点，默认 8899），否则互相抢占。
   - SSE 分片 mock 的延迟开关：`E2E_STREAM_DELAY_MS`（分片间隔，默认 120）与 `E2E_STREAM_TAIL_MS`（尾包前等待，默认 500）；拉长可让「首个增量早于完成」的断言不受调度抖动影响。夹具按文本标记选行为：`[stream]`/`[burst]` 正常分片（后者密集分片）、`[think]` 先推理后正文、`[abortmid]` 吐两片后断连（仅首次请求，第二次用于验证重试）、`[sseempty]` 声明流式但为空、`[slow]` 稀疏分片（把「进行中」拖过 8 秒）、`[prefail]` mock 直接返回 400、`[delay]` 延迟 2 秒返回普通 JSON（制造「预取在途、用户已点」窗口）、预取用例 `[prefetch]`/`[prefetch-long]`（>100 码点）/`[prefetch-off]`（开关关闭）、选段模式夹具 `[pk-a]`/`[pk-b]`/`[pk-c]`（首屏三个短块）、`[pk-long]`（超门槛）、`[pk-far]`（首屏之外，`margin-top` 拉到 2400px）。
