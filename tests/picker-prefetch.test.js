@@ -27,8 +27,9 @@ const { CacheContext } = require('../cache-context.js');
 function extractFunction(name) {
   const src = read('page-translate.js');
   const marker = 'function ' + name + '(';
-  const start = src.indexOf(marker);
+  let start = src.indexOf(marker);
   assert.notStrictEqual(start, -1, `page-translate.js 缺少顶层函数 ${name}()`);
+  if (src.slice(start - 6, start) === 'async ') start -= 6;
   const open = src.indexOf('{', start);
   let depth = 0;
   for (let i = open; i < src.length; i++) {
@@ -443,78 +444,350 @@ test('编排：翻页只放弃上一页的预取，新页照常预取；旧页�
 
 // ==================== 接线（源码级守卫；端到端行为由 scripts/e2e/smoke.mjs 证明） ====================
 
-test('接线：进入选段模式即预取，退出/取消/还原即中止在途预取', () => {
-  const enter = extractFunction('enterPickerMode');
-  assert.match(enter, /startPickerPrefetch\(\)/, 'enterPickerMode 必须发起首屏预取');
-  const exit = extractFunction('exitPickerMode');
-  assert.match(exit, /stopPickerPrefetch\(\)/, 'exitPickerMode 必须取消在途预取');
-  const revert = extractFunction('revertAll');
-  assert.match(revert, /stopPickerPrefetch\(\)/, '还原整页同样要中止在途预取');
+test('接线：还原整页时退出选区模式并中止在途预取（行为）', () => {
+  const activeCalls = [];
+  const revertActive = compile('revertAll', {
+    pickerActive: true,
+    exitPickerMode: () => activeCalls.push('exit'),
+    pageGeneration: { invalidate: () => activeCalls.push('invalidate') },
+    stopPickerPrefetch: () => activeCalls.push('stopPrefetch'),
+    revertPdfTranslations: () => activeCalls.push('revertPdf'),
+    document: { querySelectorAll: () => [] },
+    debugLog() {},
+    LOG_PREFIX: '[test]'
+  });
+  revertActive();
+  assert.deepStrictEqual(activeCalls, ['exit', 'invalidate', 'stopPrefetch', 'revertPdf'],
+    '还原整页必须先干净退出选区模式，再作废代际并中止在途预取');
+
+  const idleCalls = [];
+  const revertIdle = compile('revertAll', {
+    pickerActive: false,
+    exitPickerMode: () => idleCalls.push('exit'),
+    pageGeneration: { invalidate: () => idleCalls.push('invalidate') },
+    stopPickerPrefetch: () => idleCalls.push('stopPrefetch'),
+    revertPdfTranslations: () => idleCalls.push('revertPdf'),
+    document: { querySelectorAll: () => [] },
+    debugLog() {},
+    LOG_PREFIX: '[test]'
+  });
+  revertIdle();
+  assert.deepStrictEqual(idleCalls, ['invalidate', 'stopPrefetch', 'revertPdf'],
+    '未进入选区模式时只还原并中止预取');
 });
 
-test('接线：点击先接管预取再翻译（否则退出模式会把点击命中的那次请求掐掉）', () => {
-  const click = extractFunction('onPickerClick');
-  const adoptAt = click.indexOf('adoptPickerPrefetch');
-  assert.notStrictEqual(adoptAt, -1, '点击路径必须接管预取');
-  assert.ok(adoptAt < click.indexOf('translatePickedBlock('),
-    '接管必须在发起翻译之前：接管后该请求不再被退出模式取消');
-  assert.ok(adoptAt < click.indexOf('translatePdfParagraph('),
-    'PDF 段落路径同样要先接管');
+test('接线：点击先冲刷命中 → 接管预取 → 发起翻译 → 退出模式（过期选区只退出零请求）', async () => {
+  const selection = { kind: 'block', anchorBlock: { id: 'b' } };
+  const makeClick = (overrides = {}) => compile('onPickerClick', Object.assign({
+    pickerActive: true,
+    isPdfViewerPage: () => false,
+    currentPdfPara: null,
+    flushPendingPickerMove: (x, y) => overrides._calls.push(['flush', x, y]),
+    pickerEngine: { isSelectionValid: (s) => s === selection },
+    currentPick: selection,
+    adoptPickerPrefetchSelection: (s) => overrides._calls.push(['adopt', s]),
+    translatePickedSelection: (s) => {
+      overrides._calls.push(['translate', s]);
+      return Promise.resolve({ translated: 1 });
+    },
+    exitPickerMode: () => overrides._calls.push(['exit']),
+    Toast: { show() {} },
+    console: { warn() {} },
+    LOG_PREFIX: '[test]'
+  }, overrides.deps || {}));
+  const event = () => ({ target: null, clientX: 12, clientY: 34, preventDefault() {}, stopPropagation() {} });
+
+  const calls = [];
+  makeClick({ _calls: calls })(event());
+  await Promise.resolve();
+  assert.deepStrictEqual(calls.map((c) => c[0]),
+    ['flush', 'adopt', 'translate', 'exit'],
+    '接管必须在发起翻译之前：接管后该请求不再被退出模式取消；清空选区后退出');
+  assert.deepStrictEqual(calls[0], ['flush', 12, 34]);
+
+  const staleCalls = [];
+  makeClick({
+    _calls: staleCalls,
+    deps: { pickerEngine: { isSelectionValid: () => false }, currentPick: selection }
+  })(event());
+  await Promise.resolve();
+  assert.deepStrictEqual(staleCalls.map((c) => c[0]), ['flush', 'exit'],
+    '快照重建后的过期选区不得翻译旧元素：只退出、零请求');
+
+  const blankCalls = [];
+  makeClick({ _calls: blankCalls, deps: { currentPick: null } })(event());
+  await Promise.resolve();
+  assert.deepStrictEqual(blankCalls.map((c) => c[0]), ['flush', 'exit'],
+    '点空白只退出，不接管、不翻译');
 });
 
-test('接线：预取复用全页共享限流器 + content.js 建好的那一条长连接', () => {
-  const src = read('page-translate.js');
-  assert.match(src, /PrefetchPolicy\.getSharedLimiter\(\)/, '必须复用 #77 的全页共享限流器');
-  assert.doesNotMatch(src, /PrefetchPolicy\.createLimiter\(/, '不得自建并发池（会把 2 路预算变成 4 路）');
-  assert.match(src, /window\.__aiTranslatorStreamClient/, '预取必须复用 content.js 暴露的长连接客户端');
-  assert.doesNotMatch(src, /StreamChannel\.createClient\(/,
-    '不得另开第二条长连接（会绕过共享在途表/取消语义，也没有必要开两条端口）');
-
-  // 加载顺序保证 content.js 先建好客户端；PDF viewer 直接加载脚本同样成立
-  const content = read('content.js');
-  assert.match(content, /window\.__aiTranslatorStreamClient\s*=\s*streamClient/,
-    'content.js 必须把共享客户端暴露到这个全局');
-  assert.match(content, /StreamChannel\.createClient\(/, '客户端由 content.js 负责创建');
-  const manifestJs = JSON.parse(read('manifest.json')).content_scripts.flatMap((entry) => entry.js);
-  const manifestContentAt = manifestJs.indexOf('content.js');
-  const manifestPageAt = manifestJs.indexOf('page-translate.js');
-  // 先各自断言存在：文件整体缺失时 -1 < 任何下标会假通过
-  assert.notStrictEqual(manifestContentAt, -1, 'manifest 必须声明 content.js');
-  assert.notStrictEqual(manifestPageAt, -1, 'manifest 必须声明 page-translate.js');
-  assert.ok(manifestContentAt < manifestPageAt,
-    'manifest 中 content.js 必须先于 page-translate.js');
-  const html = read('pdf-viewer.html');
-  const htmlContentAt = html.indexOf('src="content.js"');
-  const htmlPageAt = html.indexOf('src="page-translate.js"');
-  assert.notStrictEqual(htmlContentAt, -1, 'pdf-viewer.html 必须加载 content.js');
-  assert.notStrictEqual(htmlPageAt, -1, 'pdf-viewer.html 必须加载 page-translate.js');
-  assert.ok(htmlContentAt < htmlPageAt,
-    'pdf-viewer.html 中 content.js 必须先于 page-translate.js');
+test('接线：PDF 点击路径先接管预取再翻译段落并退出', async () => {
+  const calls = [];
+  const click = compile('onPickerClick', {
+    pickerActive: true,
+    isPdfViewerPage: () => true,
+    currentPdfPara: { pageEl: {}, para: { text: 'PDF text' } },
+    adoptPickerPrefetchTexts: (texts) => calls.push(['adopt', texts]),
+    translatePdfParagraph: (pageEl, para, blocks, options) => {
+      calls.push(['translatePdf', blocks, options]);
+      return Promise.resolve();
+    },
+    exitPickerMode: () => calls.push(['exit']),
+    Toast: { show() {} },
+    console: { warn() {} },
+    LOG_PREFIX: '[test]'
+  });
+  click({ target: null, preventDefault() {}, stopPropagation() {} });
+  await Promise.resolve();
+  assert.deepStrictEqual(calls.map((c) => c[0]), ['adopt', 'translatePdf', 'exit']);
+  assert.deepStrictEqual(calls[0][1], ['PDF text']);
+  assert.deepStrictEqual(calls[1][2], { pending: true });
 });
 
-test('接线：HTML 候选复用 collectLeafTextBlocks + buildTranslatableText（与点击同一把缓存键）', () => {
-  const fn = extractFunction('collectPickerPrefetchCandidates');
-  assert.match(fn, /collectLeafTextBlocks\(document\.body\)/, '候选必须复用块枚举设施');
-  assert.match(fn, /buildTranslatableText\(/, '候选文本必须来自与点击完全相同的文本构造');
-  assert.match(fn, /rankPickerPrefetchCandidates\(/, '候选必须经过视口/光标排序');
+test('接线：预取复用全页共享限流器与 content.js 的长连接客户端（行为）', async () => {
+  const sharedLimiter = { run() {}, bump() {} };
+  const requestFn = () => {};
+  const captured = [];
+  const get = compile('getPickerPrefetcher', {
+    pickerPrefetcher: null,
+    createPickerPrefetcher: (deps) => {
+      captured.push(deps);
+      return { prefetch() {}, adopt() {}, cancelAll() {}, cancelPage() {} };
+    },
+    blockCache: { withCache() {}, forgetInFlight() {} },
+    pickerPrefetchLimiter: sharedLimiter,
+    PICKER_PREFETCH_MAX: 3,
+    decidePickerPrefetch: () => ({ prefetch: true, reason: 'ok' }),
+    pickerPrefetchConfig: { translationMode: 'remote' },
+    pickerPrefetchRequest: requestFn
+  });
+  const first = get();
+  const second = get();
+  assert.strictEqual(first, second, '预取编排器惰性单例');
+  assert.strictEqual(captured.length, 1);
+  assert.strictEqual(captured[0].limiter, sharedLimiter, '必须复用全页共享限流器（不自建并发池）');
+  assert.strictEqual(captured[0].request, requestFn);
+  assert.strictEqual(captured[0].max, 3);
+  assert.strictEqual(typeof captured[0].decide, 'function');
+
+  // pickerPrefetchRequest：复用 content.js 暴露的那一条长连接，并带出实际生效模式
+  const modes = [];
+  const requests = [];
+  const client = {
+    request(text, options) {
+      requests.push({ text, options });
+      return {
+        promise: Promise.resolve({ translation: 'translated', mode: 'remote' }),
+        cancel() {}
+      };
+    }
+  };
+  const req = compile('pickerPrefetchRequest', {
+    window: { __aiTranslatorStreamClient: client },
+    recordResponseMode: (mode) => modes.push(mode)
+  });
+  const handle = req('Hello');
+  assert.deepStrictEqual(requests, [{ text: 'Hello', options: {} }]);
+  assert.deepStrictEqual(await handle.promise, { translation: 'translated', mode: 'remote' });
+  assert.deepStrictEqual(modes, ['remote']);
+  assert.strictEqual(typeof handle.cancel, 'function');
 });
 
-test('接线：PDF 只取当前页，翻页放弃旧页并按同一规则取新页', () => {
-  const pdfCandidates = extractFunction('collectPdfPickerPrefetchCandidates');
-  assert.match(pdfCandidates, /collectPdfParagraphs\(/, 'PDF 候选必须复用段落模型（点击就用它）');
-  const start = extractFunction('startPickerPrefetch');
-  assert.match(start, /currentPdfPage\(/, 'PDF 预取必须限定当前页');
-  const turn = extractFunction('onPdfPageChange');
-  assert.match(turn, /prefetchPickerPage\(/, '翻页后按同一规则为新页预取');
-  const page = extractFunction('prefetchPickerPage');
-  assert.match(page, /cancelPage\(/, '换页必须先放弃旧页的在途预取');
-  assert.match(page, /prefetch\(/, '新页按同一规则重新取 ≤3 块');
-  assert.match(page, /collectPdfPickerPrefetchCandidates\(/, '新页候选仍只来自该页自身');
+test('接线：HTML 候选直接读取引擎快照（与点击同源文本；普通块换算视口、fixed 块用视口坐标）', () => {
+  const blocks = [
+    { element: {}, order: 0, text: 'One [[c0]]', codeFragments: ['--fix'], fixedAnchored: false,
+      rect: { left: 40, top: 160, right: 400, bottom: 180, width: 360, height: 20 } },
+    { element: {}, order: 1, text: 'Fixed block', codeFragments: [], fixedAnchored: true,
+      rect: { left: 40, top: 40, right: 400, bottom: 60, width: 360, height: 20 } },
+    { element: {}, order: 2, text: 'Below fold', codeFragments: [], fixedAnchored: false,
+      rect: { left: 40, top: 1200, right: 400, bottom: 1220, width: 360, height: 20 } },
+    { element: {}, order: 3, text: 'Off screen X', codeFragments: [], fixedAnchored: false,
+      rect: { left: 900, top: 160, right: 1100, bottom: 180, width: 200, height: 20 } }
+  ];
+  const fn = compile('collectPickerPrefetchCandidates', {
+    pickerEngine: { getBlocks: () => blocks },
+    window: { innerWidth: 800, innerHeight: 600, scrollX: 0, scrollY: 100 },
+    pickerCursor: null,
+    rankPickerPrefetchCandidates: rank
+  });
+  const result = fn();
+  assert.deepStrictEqual(result.map((c) => c.text), ['One [[c0]]', 'Fixed block']);
+  assert.strictEqual(result[0].top, 60, '普通块文档坐标必须减去滚动偏移换算为视口坐标');
+  assert.strictEqual(result[0].left, 40);
+  assert.deepStrictEqual(result[0].codeFragments, ['--fix'], '代码片段与点击提取保持同一份');
+  assert.strictEqual(result[1].top, 40, 'fixed 祖先上下文块直接使用视口坐标');
+  assert.strictEqual(result[0].order, 0);
+
+  const empty = compile('collectPickerPrefetchCandidates', { pickerEngine: null })();
+  assert.deepStrictEqual(empty, [], '没有引擎快照时不产生候选');
 });
 
-test('点击命中：单块与 PDF 段落都有内存缓存快速路径（不出「正在翻译」、不重复请求）', () => {
-  const leaf = extractFunction('translateSingleBlock');
-  assert.match(leaf, /blockCache\.getCache\(text/, '块翻译必须先查内存缓存并直接插入');
-  const pdf = extractFunction('translatePdfParagraph');
-  assert.match(pdf, /blockCache\.getCache\(para\.text/, 'PDF 段落同样先查内存缓存');
+test('接线：点击接管预取按选区 blocks 取引擎文本（容器可一次接管多块）', () => {
+  const seen = [];
+  const blocks = [
+    { element: 'a', text: 'Alpha' },
+    { element: 'b', text: 'Beta' }
+  ];
+  const fn = compile('adoptPickerPrefetchSelection', {
+    pickerPrefetcher: {},
+    pickerEngine: {
+      getBlocks: () => blocks,
+      extractText: (el) => ({ text: 'fresh:' + el })
+    },
+    adoptPickerPrefetchTexts: (texts) => seen.push(texts)
+  });
+  fn({ blocks: ['a', 'b', 'c'] });
+  assert.deepStrictEqual(seen, [['Alpha', 'Beta', 'fresh:c']]);
+  seen.length = 0;
+  fn(null);
+  assert.deepStrictEqual(seen, []);
+});
+
+test('接线：PDF 预取候选只来自当前页段落模型（行为）', () => {
+  const paras = [
+    { text: 'Keep this paragraph on page one', left: 10, top: 20, right: 100, bottom: 40 },
+    { text: 'x', left: 0, top: 0, right: 1, bottom: 1 },
+    { text: 'Short table cell', left: 0, top: 50, right: 10, bottom: 60 }
+  ];
+  const pageEl = { getBoundingClientRect: () => ({ left: 100, top: 200 }) };
+  const fn = compile('collectPdfPickerPrefetchCandidates', {
+    collectPdfParagraphs: (page) => { assert.strictEqual(page, pageEl); return paras; },
+    MIN_TEXT_LENGTH: 2,
+    isTranslatablePdfBlock: (p) => p.text !== 'Short table cell',
+    pickerCursor: null,
+    rankPickerPrefetchCandidates: rank,
+    window: { innerWidth: 800, innerHeight: 600 }
+  });
+  const result = fn(pageEl);
+  assert.deepStrictEqual(result.map((c) => c.text), ['Keep this paragraph on page one']);
+  assert.strictEqual(result[0].left, 110);
+  assert.strictEqual(result[0].top, 220);
+  assert.strictEqual(result[0].codeFragments, null);
+  assert.deepStrictEqual(fn(null), [], '没有页面时不产生候选');
+});
+
+test('接线：PDF 翻页先取消旧页在途预取再按新页候选重新预取（行为）', () => {
+  const cancelled = [];
+  const prefetched = [];
+  const candidates = [{ text: 'Page two', codeFragments: null }];
+  const make = (previousKey) => compile('prefetchPickerPage', {
+    pickerPrefetchPage: previousKey,
+    pickerPrefetcher: { cancelPage: (key) => cancelled.push(key) },
+    getPickerPrefetcher: () => ({ prefetch: (list, key) => prefetched.push([list, key]) }),
+    collectPdfPickerPrefetchCandidates: () => candidates
+  });
+  const pageEl = { id: 'page-2' };
+  make('pdf:1')(pageEl, 'pdf:2');
+  assert.deepStrictEqual(cancelled, ['pdf:1'], '换页必须先放弃旧页的在途预取');
+  assert.deepStrictEqual(prefetched, [[candidates, 'pdf:2']], '新页候选只来自该页自身');
+  cancelled.length = 0;
+  prefetched.length = 0;
+  make('pdf:2')(pageEl, 'pdf:2');
+  assert.deepStrictEqual(cancelled, [], '同一页不重复 cancelPage');
+  assert.deepStrictEqual(prefetched, [[candidates, 'pdf:2']]);
+});
+
+test('接线：进入选区模式的预取按模式分流（PDF 当前页 / HTML 引擎快照）', async () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const pdfPages = [];
+  const pdfPage = { id: 'page-1' };
+  const pdfStart = compile('startPickerPrefetch', {
+    pickerPrefetchPage: 'old',
+    bindPdfPageWatch: () => {},
+    window: { loadConfig: () => Promise.resolve({ prefetchTranslation: true }) },
+    pickerActive: true,
+    isPdfViewerPage: () => true,
+    currentPdfPage: () => pdfPage,
+    pdfPageKey: () => 'pdf:1',
+    prefetchPickerPage: (page, key) => pdfPages.push([page, key]),
+    pickerPrefetchConfig: null,
+    pickerPrefetcher: null,
+    getPickerPrefetcher: () => ({ prefetch() {} }),
+    collectPickerPrefetchCandidates: () => []
+  });
+  pdfStart();
+  await tick();
+  assert.deepStrictEqual(pdfPages, [[pdfPage, 'pdf:1']], 'PDF 只预取当前页');
+
+  const htmlCalls = [];
+  const htmlCandidates = [{ text: 'HTML block', codeFragments: [] }];
+  const htmlStart = compile('startPickerPrefetch', {
+    pickerPrefetchPage: 'old',
+    bindPdfPageWatch: () => {},
+    window: { loadConfig: () => Promise.resolve({ prefetchTranslation: true }) },
+    pickerActive: true,
+    isPdfViewerPage: () => false,
+    currentPdfPage: () => null,
+    pdfPageKey: () => '',
+    prefetchPickerPage: () => { throw new Error('HTML 不应走 PDF 预取'); },
+    pickerPrefetchConfig: null,
+    pickerPrefetcher: null,
+    getPickerPrefetcher: () => ({ prefetch: (list, key) => htmlCalls.push([list, key]) }),
+    collectPickerPrefetchCandidates: () => htmlCandidates
+  });
+  htmlStart();
+  await tick();
+  assert.deepStrictEqual(htmlCalls, [[htmlCandidates, 'html']], 'HTML 用引擎快照候选');
+});
+
+test('接线：PDF 翻页防抖后旧页取消、新页预取，同页滚动不重复发（行为）', () => {
+  const prefetched = [];
+  const make = (currentKey) => compile('onPdfPageChange', {
+    pickerActive: true,
+    isPdfViewerPage: () => true,
+    pdfPageWatchTimer: null,
+    setTimeout: (fn) => { fn(); return 1; },
+    clearTimeout: () => {},
+    pickerPrefetchConfig: { prefetchTranslation: true },
+    currentPdfPage: () => ({ id: 'page-2' }),
+    pdfPageKey: () => 'pdf:2',
+    pickerPrefetchPage: currentKey,
+    prefetchPickerPage: (page, key) => prefetched.push(key)
+  });
+  make('pdf:1')();
+  assert.deepStrictEqual(prefetched, ['pdf:2']);
+  prefetched.length = 0;
+  make('pdf:2')();
+  assert.deepStrictEqual(prefetched, [], '同页内滚动不产生新请求');
+});
+
+test('点击命中（行为）：单块与 PDF 段落都有内存缓存快速路径（不出骨架、不重复请求）', async () => {
+  const inserted = [];
+  let withCacheCalls = 0;
+  const single = compile('translateSingleBlock', {
+    getExtractEngine: () => ({
+      extractText: () => ({ text: 'Cached text', codeFragments: [], translatable: true })
+    }),
+    blockCache: {
+      getCache: () => 'cached translation',
+      withCache: () => { withCacheCalls++; return Promise.resolve(); }
+    },
+    CodeFragments: { restore: (t) => t },
+    insertTranslation: (el, text) => inserted.push(text),
+    pageActualMode: ''
+  });
+  const blockEl = { hasAttribute: () => false, setAttribute() {}, removeAttribute() {} };
+  await single(blockEl, {});
+  assert.strictEqual(withCacheCalls, 0, '单块命中内存缓存不得重复请求');
+  assert.deepStrictEqual(inserted, ['cached translation']);
+
+  const pdfInserted = [];
+  let pdfWithCacheCalls = 0;
+  const pdf = compile('translatePdfParagraph', {
+    MIN_TEXT_LENGTH: 2,
+    findExistingPdfBox: () => null,
+    pageGeneration: { epoch: () => 1, isCurrent: () => true },
+    blockCache: {
+      getCache: () => 'cached pdf translation',
+      withCache: () => { pdfWithCacheCalls++; return Promise.resolve(); }
+    },
+    createPdfPendingSkeleton: () => { throw new Error('缓存命中不得创建骨架'); },
+    pickerPrefetchLimiter: { run: (fn) => fn() },
+    translateWithSplitting: async () => ({ translation: 'x', mode: 'remote' }),
+    insertPdfTranslationBox: (pageEl, para, translation) => { pdfInserted.push(translation); return {}; },
+    pageActualMode: ''
+  });
+  await pdf({}, { text: 'PDF cached paragraph' }, null, { pending: true });
+  assert.strictEqual(pdfWithCacheCalls, 0, 'PDF 段落命中内存缓存不得重复请求');
+  assert.deepStrictEqual(pdfInserted, ['cached pdf translation']);
 });

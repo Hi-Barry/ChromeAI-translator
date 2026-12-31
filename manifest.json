@@ -43,6 +43,7 @@
         "code-fragments.js",
         "toast.js",
         "content.js",
+        "picker-engine.js",
         "page-translate.js",
         "image-translate.js"
       ],
